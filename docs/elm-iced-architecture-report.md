@@ -95,6 +95,12 @@ Fine in `view()`: iteration, filtering, formatting, conditional rendering. Never
 
 (Pure per-feature modules — `pages/home.rs` owning its state + update + view — work only in multi-page apps with isolated per-page state. Ferrocull is single-screen; that pattern doesn't apply.)
 
+## 5. iced 0.14 gotchas
+
+- **Zero-size children vanish.** `column!`/`row!` skip a child whose width or height is `Length::Fixed(0.0)`: no state, no layout, no events, and one fewer spacing gap. A zero-size probe uses `Shrink` (`Space::new().width(Fill)`).
+- **A scrollable report after a reflow is not user intent.** `on_scroll` stays silent while the content fits its viewport, so reports arrive late and bundled; on a reflow iced clamps the offset against the new content before reporting. A position that must survive a reflow is a persisted row ordinal (`grid_anchor`, `scroll_reaction`).
+- **`crisp` snaps in physical pixels.** Each quad and image rounds to the device grid after the scale factor, so fractional or whole-logical-pixel geometry drifts by a pixel at some widths and scales. Keep repeating geometry on whole physical pixels (`grid_metrics`).
+
 ## Sources
 
 - [The Elm Architecture](https://guide.elm-lang.org/architecture/) · [Html.lazy optimization](https://guide.elm-lang.org/optimization/lazy.html)

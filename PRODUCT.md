@@ -37,6 +37,7 @@ Warm, professional, invisible. The "Darkroom Editorial" aesthetic (warm neutrals
 3. **The photograph is the interface.** Chrome stays quiet and warm-neutral so the image dominates; UI color (amber accent, label colors) marks state, never decoration.
 4. **Keyboard-first, always.** The mouse is optional; a design that requires pointing has failed the primary user.
 5. **Professional, not glossy.** Density, consistency, and restraint over novelty — familiarity a pro can trust.
+6. **Nothing implicit.** A normal action does exactly what the current visible settings say. State the photographer did not just enter (persisted records, remembered decisions, fallbacks) gets its own named action (a separate "Complete backups", not an Ingest that reuses a stored destination), or the divergence shows before acting.
 
 ## Accessibility & Inclusion
 
