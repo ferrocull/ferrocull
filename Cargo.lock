@@ -1254,7 +1254,6 @@ dependencies = [
  "image",
  "rayon",
  "rfd",
- "sipper 0.2.1",
  "tokio",
  "tracing",
 ]
@@ -1902,7 +1901,7 @@ dependencies = [
  "iced_core",
  "iced_futures",
  "raw-window-handle",
- "sipper 0.1.0",
+ "sipper",
  "thiserror 2.0.21",
 ]
 
@@ -3934,16 +3933,6 @@ name = "sipper"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bccb4192828b3d9a08e0b5a73f17795080dfb278b50190216e3ae2132cf4f95"
-dependencies = [
- "futures",
- "pin-project-lite",
-]
-
-[[package]]
-name = "sipper"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd9862a04ccfd6a22a4a2da230e9c273f9349ae4d1ffa0392f59d6f8a93777f5"
 dependencies = [
  "futures",
  "pin-project-lite",

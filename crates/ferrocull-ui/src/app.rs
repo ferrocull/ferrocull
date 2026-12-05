@@ -29,12 +29,12 @@ use iced::{
     Color, Element, Fill, Function, Length, Subscription, Task, Theme,
     futures::SinkExt,
     keyboard::{self, Event as KeyboardEvent, Key, Modifiers},
+    task::sipper,
     widget::{
         Row, Space, button, center, column, container, mouse_area, opaque, progress_bar,
         responsive, row, scrollable, stack, text, tooltip,
     },
 };
-use sipper::sipper;
 
 use crate::{
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
