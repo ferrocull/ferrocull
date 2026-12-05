@@ -291,6 +291,10 @@ fn decode_photo_scaled(data: &[u8], target: u32) -> Result<DynamicImage, Error> 
 /// This avoids fully decoding a 45MP JPEG to build a 256px thumbnail; the
 /// remaining fractional resize is left to `resize_fast`. Returns an
 /// `ImageRgb8`, so downstream `into_rgb8` is a no-op move.
+///
+/// libjpeg-turbo rather than the `image` crate: `image` decodes JPEG through
+/// zune-jpeg, which has no scaled decode as of 0.5 (its 1x1 and 4x4 IDCTs are a
+/// sparsity shortcut that still emits full 8x8 blocks).
 fn decode_jpeg_scaled(jpeg: &[u8], target: u32) -> Result<DynamicImage, Error> {
     let mut decompressor =
         turbojpeg::Decompressor::new().map_err(|e| Error::JpegDecode(e.to_string()))?;
