@@ -89,7 +89,7 @@ This deliberately inverts the common Rust advice to avoid `expect()`: a broken i
 
 ## Keyboard shortcuts and vocabulary
 
-Match Photo Mechanic for both shortcuts and user-facing terminology. Rationale: [ADR-0001](docs/adr/0001-photo-mechanic-vocabulary.md). Canonical terms: [`GLOSSARY.md`](GLOSSARY.md).
+Match Photo Mechanic for both shortcuts and user-facing terminology. Rationale: [ADR-0001](docs/adr/0001-photo-mechanic-vocabulary.md). Canonical terms: [`GLOSSARY.md`](GLOSSARY.md). Before binding a new chord, confirm it is free in [Photo Mechanic's shortcut list](https://docs.camerabits.com/support/solutions/articles/48000317772).
 
 ## Architecture
 
