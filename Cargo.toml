@@ -106,6 +106,14 @@ unsafe_code = "deny"
 [workspace.lints.rustdoc]
 all = "warn"
 
+# Line tables keep file:line in panic backtraces at a fraction of the
+# size and link time of full debug info.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 strip = "symbols"
 lto = true
