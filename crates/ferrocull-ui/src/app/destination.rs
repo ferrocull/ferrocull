@@ -11,8 +11,7 @@ use ferrocull_core::{
     ingest::{self, FileResult, execute_ingest},
     media::Item,
 };
-use iced::Task;
-use sipper::sipper;
+use iced::{Task, task::sipper};
 
 use super::{Ferrocull, Modal, pick_folder};
 use crate::messages::{
