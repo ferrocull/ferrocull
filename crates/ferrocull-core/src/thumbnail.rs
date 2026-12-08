@@ -17,10 +17,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::TimeZone;
 use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image};
 use ferrocull_media::{FileCategory, categorize_extension};
 use image::{DynamicImage, ImageEncoder, ImageError, RgbImage};
+use jiff::{civil, tz::TimeZone};
 
 use crate::media::{CaptureSettings, CaptureTime};
 
@@ -186,8 +186,8 @@ fn parse_capture_time_from_exif(exif: &exif::Exif) -> Option<CaptureTime> {
             _ => None,
         });
 
-    let ndt = chrono::NaiveDateTime::parse_from_str(&datetime_str, "%Y-%m-%d %H:%M:%S")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&datetime_str, "%Y:%m:%d %H:%M:%S"))
+    let local = civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", &datetime_str)
+        .or_else(|_| civil::DateTime::strptime("%Y:%m:%d %H:%M:%S", &datetime_str))
         .ok()?;
 
     // Parse subseconds - normalize to nanoseconds (max 9 digits)
@@ -201,12 +201,10 @@ fn parse_capture_time_from_exif(exif: &exif::Exif) -> Option<CaptureTime> {
         })
         .unwrap_or(0);
 
-    let local_dt = chrono::Local.from_local_datetime(&ndt);
-    let second = local_dt
-        .single()
-        .or_else(|| local_dt.earliest())
-        .or_else(|| local_dt.latest())?
-        .with_timezone(&chrono::Utc);
+    let second = TimeZone::system()
+        .to_ambiguous_timestamp(local)
+        .compatible()
+        .ok()?;
 
     Some(CaptureTime::new(second, nanos))
 }

@@ -153,16 +153,16 @@ fn pill<Message: 'static>(mark: Mark, size: f32) -> Element<'static, Message> {
 mod tests {
     use std::path::PathBuf;
 
-    use chrono::{TimeZone, Utc};
     use ferrocull_core::{
         FileCategory,
         media::{CaptureSettings, CaptureTime, Item},
     };
+    use jiff::Timestamp;
 
     use super::{Mark, TagState, marks};
 
     fn item(rating: i8, is_ingested: bool) -> Item {
-        let second = Utc.with_ymd_and_hms(2024, 1, 1, 12, 0, 0).unwrap();
+        let second = "2024-01-01T12:00:00Z".parse::<Timestamp>().unwrap();
         Item {
             path: PathBuf::from("/cards/A/DSC_0001.NEF"),
             size: 0,

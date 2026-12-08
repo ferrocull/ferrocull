@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Datelike, Utc};
+use jiff::Timestamp;
 use quick_xml::{
     events::{BytesEnd, BytesPI, BytesStart, Event},
     reader::Reader,
@@ -25,7 +25,7 @@ pub struct Metadata {
     /// XMP color label, or `None` if unclassified.
     pub color_label: Option<ColorLabel>,
     pub original_filename: Option<String>,
-    pub capture_date: Option<DateTime<Utc>>,
+    pub capture_date: Option<Timestamp>,
 }
 
 /// Generates XMP sidecar content.
@@ -68,7 +68,7 @@ pub fn generate_xmp(metadata: &Metadata) -> Vec<u8> {
     }
 
     if let Some(date) = metadata.capture_date {
-        let date_str = format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day());
+        let date_str = date.strftime("%Y-%m-%d").to_string();
         desc.push_attribute(("xmp:CreateDate", date_str.as_str()));
     }
 

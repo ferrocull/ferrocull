@@ -14,7 +14,6 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-chrono = "0.4"
 dirs = "7"
 ferrocull-core = { path = "crates/ferrocull-core" }
 ferrocull-devices = { path = "crates/ferrocull-devices" }
@@ -22,6 +21,7 @@ ferrocull-media = { path = "crates/ferrocull-media" }
 ferrocull-ui = { path = "crates/ferrocull-ui" }
 iced = { version = "0.14", features = ["tokio"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+jiff = "1"
 kamadak-exif = "0.6"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }

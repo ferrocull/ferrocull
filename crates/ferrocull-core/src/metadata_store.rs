@@ -161,8 +161,8 @@ pub fn ingest_payload(media_file: &MediaFile) -> Option<Metadata> {
 mod tests {
     use std::path::PathBuf;
 
-    use chrono::Utc;
     use ferrocull_media::FileCategory;
+    use jiff::Timestamp;
 
     use super::*;
     use crate::xmp::{self, write_sidecar};
@@ -174,7 +174,7 @@ mod tests {
     fn media_file(rating: i8, color_label: Option<ColorLabel>) -> MediaFile {
         MediaFile {
             path: PathBuf::from("/cards/DCIM/IMG_0001.CR2"),
-            datetime: Utc::now(),
+            datetime: Timestamp::now(),
             media_type: FileCategory::Raw,
             paired_files: Vec::new(),
             sidecars: Vec::new(),
@@ -304,13 +304,11 @@ mod tests {
 
     #[test]
     fn ingest_history_is_keyed_by_fingerprint_not_path() {
-        use chrono::DateTime;
-
         use crate::{fingerprint::ingest_fingerprint, media::CaptureTime};
 
         let mut store = store();
         let capture = CaptureTime::new(
-            DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("valid timestamp"),
+            Timestamp::from_second(1_700_000_000).expect("valid timestamp"),
             0,
         );
 
@@ -398,8 +396,6 @@ mod tests {
     /// else is fixed, so two calls differing only in path stand for the same
     /// card mounted somewhere else.
     fn frame(path: &str, size: u64) -> crate::media::Item {
-        use chrono::DateTime;
-
         use crate::media::{CaptureSettings, CaptureTime};
 
         crate::media::Item {
@@ -407,7 +403,7 @@ mod tests {
             size,
             media_type: FileCategory::Raw,
             capture_time: CaptureTime::new(
-                DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("valid timestamp"),
+                Timestamp::from_second(1_700_000_000).expect("valid timestamp"),
                 0,
             ),
             capture_settings: CaptureSettings::default(),

@@ -1,9 +1,12 @@
-use chrono::{NaiveDate, NaiveTime};
 use ferrocull_core::{Pattern, RenderContext};
 use iced::{
     Element, Fill,
     alignment::Horizontal,
     widget::{button, column, container, pick_list, row, stack, text, text_input},
+};
+use jiff::{
+    civil::{Date, Time},
+    tz::TimeZone,
 };
 
 use crate::{
@@ -29,9 +32,11 @@ const PICKER_STRIP_WIDTH: f32 = 28.0;
 /// One-line reference of every token the pattern engine understands.
 const TOKEN_REFERENCE: &str = "{YYYY} {MM} {DD} {HH} {MIN} {SS} {filename} {ext} {EXT} {seq} {camera_make} {camera_model} {jobcode} {iso} {aperture} {shutter} {focal}";
 
-fn sample_context(today: NaiveDate) -> RenderContext {
+fn sample_context(today: Date) -> RenderContext {
     RenderContext {
-        datetime: today.and_time(NaiveTime::MIN).and_utc(),
+        datetime: TimeZone::UTC
+            .to_timestamp(today.to_datetime(Time::midnight()))
+            .expect("midnight of today in timestamp range"),
         filename: String::from("IMG_1234"),
         extension: String::from("jpg"),
         camera_make: Some(String::from("Canon")),
@@ -164,7 +169,7 @@ pub(crate) fn rename_panel(
     photo_pattern: &str,
     video_pattern: &str,
     saved_patterns: &[String],
-    today: NaiveDate,
+    today: Date,
 ) -> Element<'static, Message> {
     let photo_parsed = Pattern::parse(photo_pattern);
     let video_parsed = Pattern::parse(video_pattern);

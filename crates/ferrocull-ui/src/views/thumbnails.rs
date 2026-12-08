@@ -5,7 +5,6 @@ use std::{
     path::PathBuf,
 };
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
 use ferrocull_core::{
     ColorLabel,
     media::{Item, SortKey, SortOrder},
@@ -17,6 +16,7 @@ use iced::{
         scrollable, sensor, text,
     },
 };
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use super::rating::{StarEvent, star_rating_row};
 use crate::{
@@ -31,14 +31,14 @@ use crate::{
 #[derive(Clone)]
 #[expect(
     variant_size_differences,
-    reason = "BurstToggle carries a DateTime<Utc>; boxing would add an alloc per UI event"
+    reason = "BurstToggle carries a Timestamp; boxing would add an alloc per UI event"
 )]
 enum CellEvent {
     Clicked,
     DoubleClicked,
     Rated(i8),
     StarHover(Option<i8>),
-    BurstToggle(DateTime<Utc>),
+    BurstToggle(Timestamp),
 }
 
 /// What happened in the grid (enriched with idx/path by the cell builder closure).
@@ -50,7 +50,7 @@ pub(crate) enum Event {
     Hover(Option<usize>),
     Rated(PathBuf, i8),
     StarHover(Option<i8>),
-    BurstToggle(DateTime<Utc>),
+    BurstToggle(Timestamp),
     /// Wheel scrolled over the grid — the parent snaps row-by-row.
     Wheel(iced::mouse::ScrollDelta),
     /// Viewport report from the scrollable: absolute y offset plus the
@@ -683,23 +683,25 @@ pub(crate) fn row_end(rows: &[RowStart], row: usize, total: usize) -> usize {
 }
 
 /// The Local capture date a card is grouped under.
-pub(crate) fn capture_date(item: &Item) -> NaiveDate {
-    item.capture_time.second.with_timezone(&Local).date_naive()
+pub(crate) fn capture_date(item: &Item) -> Date {
+    TimeZone::system()
+        .to_datetime(item.capture_time.second)
+        .date()
 }
 
 /// Formats a date for display as a section header.
 /// "Today", "Yesterday", weekday name for this week, or "Jan 5" for older.
-fn format_date_header(date: NaiveDate, today: NaiveDate) -> Cow<'static, str> {
+fn format_date_header(date: Date, today: Date) -> Cow<'static, str> {
     if date == today {
         "Today".into()
-    } else if date == today.pred_opt().expect("today is NaiveDate::MIN") {
+    } else if date == today.yesterday().expect("today is Date::MIN") {
         "Yesterday".into()
     } else {
-        let days_ago = (today - date).num_days();
+        let days_ago = (today - date).get_days();
         if days_ago > 0 && days_ago < 7 {
-            date.format("%A").to_string().into()
+            date.strftime("%A").to_string().into()
         } else {
-            date.format("%b %-d").to_string().into()
+            date.strftime("%b %-d").to_string().into()
         }
     }
 }
@@ -738,7 +740,7 @@ pub(crate) fn thumbnail_grid<'a>(
     tag_state: impl Fn(usize) -> TagState + 'a,
     burst_status: impl Fn(usize) -> Option<BurstStatus> + 'a,
     loaded_thumbs: &'a HashMap<PathBuf, image::Handle>,
-    today: NaiveDate,
+    today: Date,
     thumbnail_size: u32,
     window_scale: f32,
     sort_order: SortOrder,
@@ -950,7 +952,7 @@ fn build_sections<'a>(
     cols: usize,
     cell: CellGeometry,
     grouped: bool,
-    today: NaiveDate,
+    today: Date,
     row_window: (usize, usize),
     build_cell: &dyn Fn(usize) -> Element<'a, Event>,
 ) -> Element<'a, Event> {
@@ -1744,20 +1746,22 @@ mod tests {
 
     #[test]
     fn date_sections_split_into_contiguous_same_day_runs() {
-        use chrono::{TimeZone, Utc};
         use ferrocull_core::{
             FileCategory,
             media::{CaptureSettings, CaptureTime, Item},
         };
+        use jiff::{civil, tz::TimeZone};
 
         // 24h apart at the same UTC time-of-day → distinct Local dates in any
         // zone; equal instants share a date. So the runs hold timezone-agnostic.
-        let item_on_day = |day: u32| Item {
+        let item_on_day = |day: i8| Item {
             path: format!("/x/{day}").into(),
             size: 0,
             media_type: FileCategory::Raw,
             capture_time: CaptureTime::new(
-                Utc.with_ymd_and_hms(2024, 1, day, 12, 0, 0).unwrap(),
+                TimeZone::UTC
+                    .to_timestamp(civil::datetime(2024, 1, day, 12, 0, 0, 0))
+                    .unwrap(),
                 0,
             ),
             capture_settings: CaptureSettings::default(),

@@ -81,14 +81,14 @@ pub(crate) fn badge<Message: Clone + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, TimeZone, Utc};
+    use jiff::Timestamp;
 
     use super::{BurstStatus, cell_label, strip_label};
 
-    fn key() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2024, 5, 1, 10, 14, 22)
-            .single()
-            .expect("unambiguous test timestamp")
+    fn key() -> Timestamp {
+        "2024-05-01T10:14:22Z"
+            .parse::<Timestamp>()
+            .expect("valid test timestamp")
     }
 
     fn collapsed() -> BurstStatus {

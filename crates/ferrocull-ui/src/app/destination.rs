@@ -438,16 +438,15 @@ impl Ferrocull {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
     use ferrocull_core::media::{CaptureSettings, CaptureTime};
+    use jiff::Timestamp;
 
     use super::{Cell, FileCategory, Item, PathBuf, Pattern, item_to_media_file};
 
     fn item(capture_settings: CaptureSettings) -> Item {
-        let second = Utc
-            .with_ymd_and_hms(2024, 5, 1, 10, 14, 22)
-            .single()
-            .expect("unambiguous test timestamp");
+        let second = "2024-05-01T10:14:22Z"
+            .parse::<Timestamp>()
+            .expect("valid test timestamp");
         Item {
             path: PathBuf::from("/cards/A/IMG_1234.CR3"),
             size: 0,

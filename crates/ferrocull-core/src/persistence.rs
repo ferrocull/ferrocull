@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -300,7 +300,7 @@ impl MediaDatabase {
         checksum: &str,
         dest: &Path,
     ) -> Result<(), Error> {
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_string();
         let dest_str = dest.to_string_lossy();
 
         self.conn
@@ -328,7 +328,7 @@ impl MediaDatabase {
 
     /// Sets the rating for a frame. Valid range: `-1..=5` (`-1` rejected, `0` unrated, `1..=5` stars).
     pub fn set_rating(&mut self, fingerprint: &str, rating: i8) -> Result<(), Error> {
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_string();
 
         self.conn
             .execute(
@@ -350,7 +350,7 @@ impl MediaDatabase {
         label: Option<ColorLabel>,
     ) -> Result<(), Error> {
         let db_value = label.map_or(0u8, u8::from);
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_string();
 
         self.conn
             .execute(
@@ -367,7 +367,7 @@ impl MediaDatabase {
     /// transaction so tagging a long range costs one commit rather than one per
     /// frame.
     pub fn set_tagged(&mut self, fingerprints: &[String], tagged: bool) -> Result<(), Error> {
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_string();
         let tx = self.conn.transaction().map_err(db_err("begin tag write"))?;
         {
             let mut stmt = tx
@@ -438,7 +438,7 @@ impl MediaDatabase {
     /// Inserts or replaces a profile by name.
     pub fn save_profile(&mut self, name: &str, profile: &Profile) -> Result<(), Error> {
         let payload = serde_json::to_string(profile).map_err(serde_err("serialize profile"))?;
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_string();
 
         self.conn
             .execute(

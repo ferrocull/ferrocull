@@ -8,8 +8,8 @@
 //! record entries and hand them back in LIFO order, moving each one between the
 //! undo and redo halves as it is applied.
 
-use chrono::{DateTime, Utc};
 use ferrocull_core::ColorLabel;
+use jiff::Timestamp;
 
 /// Most entries retained per stack; pushing beyond this drops the oldest.
 const LIMIT: usize = 32;
@@ -68,7 +68,7 @@ pub(crate) enum Action {
     /// rather than re-toggling — a stale re-toggle would desync after a rebuild
     /// reset the burst's expansion independently of the undo stack.
     Burst {
-        key: DateTime<Utc>,
+        key: Timestamp,
         expanded_before: bool,
         expanded_after: bool,
         focus_before: Option<usize>,

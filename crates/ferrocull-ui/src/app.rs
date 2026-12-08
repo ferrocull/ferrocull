@@ -340,8 +340,8 @@ struct Ferrocull {
     /// local storage, well under iced's 16ms frame budget.
     metadata: metadata_store::Store,
     sections: SectionState,
-    expanded_years: BTreeSet<i32>,
-    expanded_months: BTreeSet<(i32, u32)>,
+    expanded_years: BTreeSet<i16>,
+    expanded_months: BTreeSet<(i16, i8)>,
     /// Shared thumbnail disk cache, opened once at startup. Cloned into each
     /// blocking thumbnail-load task so no task re-opens the cache (a `dirs`
     /// lookup + `create_dir_all` per thumbnail otherwise).
@@ -376,7 +376,7 @@ struct Ferrocull {
     preview_generation: u64,
     view_mode: ViewMode,
     /// Current date for "Today"/"Yesterday" headers. Updated on each message.
-    today: chrono::NaiveDate,
+    today: jiff::civil::Date,
     /// OS window scale factor, tracked via `window::Event::Rescaled` — the
     /// thumbnail grid floors cell widths to whole physical pixels with it.
     window_scale: f32,
@@ -536,7 +536,7 @@ impl Default for Ferrocull {
             preview_loading: HashMap::new(),
             preview_generation: 0,
             view_mode: ViewMode::Grid,
-            today: chrono::Local::now().date_naive(),
+            today: jiff::ZonedDateTime::now().date(),
             window_scale: 1.0,
             grid_scroll_y: 0.0,
             grid_area_width: None,
@@ -1419,7 +1419,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Tick => {
-            state.today = chrono::Local::now().date_naive();
+            state.today = jiff::ZonedDateTime::now().date();
             // Storage device changes arrive via the `device_events`
             // subscription; the tick only refreshes the date and OS theme.
             Task::perform(

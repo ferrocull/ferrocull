@@ -20,7 +20,7 @@ pub mod xmp;
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Threads reading media file bodies from the source device concurrently.
 /// Scans and ingest copies are I/O-bound, and storage throughput collapses
@@ -43,7 +43,7 @@ pub use profiles::{IngestConfig, NamedProfile, Profile};
 #[derive(Debug, Clone)]
 pub struct MediaFile {
     pub path: PathBuf,
-    pub datetime: DateTime<Utc>,
+    pub datetime: Timestamp,
     pub media_type: FileCategory,
     pub paired_files: Vec<PathBuf>,
     pub sidecars: Vec<PathBuf>,

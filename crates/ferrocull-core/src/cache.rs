@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use twox_hash::XxHash3_128;
 
 use crate::media::{CaptureSettings, CaptureTime};
@@ -251,8 +251,8 @@ fn write_entry(path: PathBuf, bytes: &[u8]) -> Result<PathBuf, Error> {
 }
 
 /// Serializes capture time and settings for a `{key}.meta` sidecar, one value
-/// per line: whole seconds, the timestamp's subsecond nanos, the capture
-/// subsecond nanos, then exposure time, aperture, ISO, focal length, camera
+/// per line: whole seconds, the timestamp's subsecond nanos (signed, as
+/// jiff reports them), the capture subsecond nanos, then exposure time, aperture, ISO, focal length, camera
 /// make, and camera model. An absent setting writes an empty line, so the line
 /// count is fixed. Make and model are single-line by construction (the EXIF
 /// parse drops any value spanning lines), so they cannot shift the layout.
@@ -263,8 +263,8 @@ fn format_meta(capture_time: CaptureTime, settings: &CaptureSettings) -> String 
 
     format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
-        capture_time.second.timestamp(),
-        capture_time.second.timestamp_subsec_nanos(),
+        capture_time.second.as_second(),
+        capture_time.second.subsec_nanosecond(),
         capture_time.subsec_nanos,
         optional(settings.exposure_time),
         optional(settings.aperture),
@@ -295,7 +295,7 @@ fn parse_meta(contents: &str) -> Option<(CaptureTime, CaptureSettings)> {
 
     let mut lines = contents.lines();
     let secs: i64 = lines.next()?.parse().ok()?;
-    let timestamp_subsec_nanos: u32 = lines.next()?.parse().ok()?;
+    let timestamp_subsec_nanos: i32 = lines.next()?.parse().ok()?;
     let subsec_nanos: u32 = lines.next()?.parse().ok()?;
     let settings = CaptureSettings {
         exposure_time: optional(lines.next()?).ok()?,
@@ -305,7 +305,7 @@ fn parse_meta(contents: &str) -> Option<(CaptureTime, CaptureSettings)> {
         make: text(lines.next()?),
         model: text(lines.next()?),
     };
-    let second = DateTime::<Utc>::from_timestamp(secs, timestamp_subsec_nanos)?;
+    let second = Timestamp::new(secs, timestamp_subsec_nanos).ok()?;
     Some((CaptureTime::new(second, subsec_nanos), settings))
 }
 
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn sidecar_round_trips_capture_settings() {
         let capture = CaptureTime::new(
-            DateTime::<Utc>::from_timestamp(1_714_558_462, 0).expect("valid timestamp"),
+            Timestamp::from_second(1_714_558_462).expect("valid timestamp"),
             450_000_000,
         );
         let settings = CaptureSettings {
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn sidecar_round_trips_settings_that_are_all_absent() {
         let capture = CaptureTime::new(
-            DateTime::<Utc>::from_timestamp(1_714_558_462, 0).expect("valid timestamp"),
+            Timestamp::from_second(1_714_558_462).expect("valid timestamp"),
             0,
         );
         let settings = CaptureSettings::default();
@@ -477,10 +477,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("create tempdir");
         let cache = ThumbnailCache::open_at(dir.path().join("thumbnails")).expect("open cache");
 
-        let capture = CaptureTime::new(
-            DateTime::<Utc>::from_timestamp(1, 0).expect("valid timestamp"),
-            0,
-        );
+        let capture = CaptureTime::new(Timestamp::from_second(1).expect("valid timestamp"), 0);
         cache
             .put("key", b"jpeg", capture, &CaptureSettings::default())
             .expect("put");
@@ -505,10 +502,7 @@ mod tests {
     fn relocate_moves_both_namespaces() {
         let old = tempfile::tempdir().expect("old root");
         let new = tempfile::tempdir().expect("new root");
-        let capture = CaptureTime::new(
-            DateTime::<Utc>::from_timestamp(1, 0).expect("valid timestamp"),
-            0,
-        );
+        let capture = CaptureTime::new(Timestamp::from_second(1).expect("valid timestamp"), 0);
 
         let thumbs = ThumbnailCache::open_in_root(old.path()).expect("open thumbs");
         let previews = PreviewCache::open_in_root(old.path()).expect("open previews");
