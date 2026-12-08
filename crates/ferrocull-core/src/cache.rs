@@ -252,10 +252,11 @@ fn write_entry(path: PathBuf, bytes: &[u8]) -> Result<PathBuf, Error> {
 
 /// Serializes capture time and settings for a `{key}.meta` sidecar, one value
 /// per line: whole seconds, the timestamp's subsecond nanos (signed, as
-/// jiff reports them), the capture subsecond nanos, then exposure time, aperture, ISO, focal length, camera
-/// make, and camera model. An absent setting writes an empty line, so the line
-/// count is fixed. Make and model are single-line by construction (the EXIF
-/// parse drops any value spanning lines), so they cannot shift the layout.
+/// jiff reports them), the capture subsecond nanos, then exposure time,
+/// aperture, ISO, focal length, camera make, and camera model. An absent
+/// setting writes an empty line, so the line count is fixed. Make and model
+/// are single-line by construction (the EXIF parse drops any value spanning
+/// lines), so they cannot shift the layout.
 fn format_meta(capture_time: CaptureTime, settings: &CaptureSettings) -> String {
     fn optional<T: std::fmt::Display>(value: Option<T>) -> String {
         value.map_or_else(String::new, |v| v.to_string())
