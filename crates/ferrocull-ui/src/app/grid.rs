@@ -1,11 +1,11 @@
 use std::{collections::HashSet, path::Path, rc::Rc};
 
-use chrono::{DateTime, Utc};
 use ferrocull_core::{
     ColorLabel,
     media::{Item, SortOrder},
 };
 use iced::{Task, widget::scrollable::AbsoluteOffset};
+use jiff::Timestamp;
 
 use super::{ArrivalsWindow, Ferrocull, PreviewState, ViewMode};
 use crate::{
@@ -854,7 +854,7 @@ impl Ferrocull {
     /// grid and in the preview alike, so every route is undoable and repairs
     /// identically. `key` must name a live burst; `target` is the acted-on item,
     /// used for the status echo.
-    pub(super) fn toggle_burst(&mut self, key: DateTime<Utc>, target: usize) -> Task<Message> {
+    pub(super) fn toggle_burst(&mut self, key: Timestamp, target: usize) -> Task<Message> {
         let focus_before = self.focused_index;
         let expanded_before = self.media.is_burst_expanded(key);
         self.media
@@ -892,7 +892,7 @@ impl Ferrocull {
     /// that burst has just hidden it. The preview's counterpart to the grid's
     /// focus repair, applied wherever a burst folds. A no-op outside preview
     /// mode, and whenever the media view says the cursor stays put.
-    fn snap_preview_to_representative(&mut self, key: DateTime<Utc>) -> Task<Message> {
+    fn snap_preview_to_representative(&mut self, key: Timestamp) -> Task<Message> {
         let ViewMode::Preview(ref mut preview) = self.view_mode else {
             return Task::none();
         };

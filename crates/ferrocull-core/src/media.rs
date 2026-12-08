@@ -7,8 +7,8 @@ use std::{
     path::PathBuf,
 };
 
-use chrono::{DateTime, Datelike, Local, Utc};
 use ferrocull_media::FileCategory;
+use jiff::{Timestamp, tz::TimeZone};
 
 /// Standard XMP color label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -92,7 +92,7 @@ impl TryFrom<u8> for ColorLabel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CaptureTime {
     /// Second-precision timestamp (from `DateTimeOriginal`).
-    pub second: DateTime<Utc>,
+    pub second: Timestamp,
     /// Subsecond in nanoseconds (from `SubSecTimeOriginal`, 0 if unavailable).
     pub subsec_nanos: u32,
 }
@@ -124,7 +124,7 @@ pub const BURST_THRESHOLD_MS: i64 = 1000;
 
 impl CaptureTime {
     #[must_use]
-    pub const fn new(second: DateTime<Utc>, subsec_nanos: u32) -> Self {
+    pub const fn new(second: Timestamp, subsec_nanos: u32) -> Self {
         Self {
             second,
             subsec_nanos,
@@ -138,10 +138,8 @@ impl CaptureTime {
         reason = "nanos to millis conversion, truncation is correct"
     )]
     pub fn millis_to(&self, other: &Self) -> i64 {
-        let sec_diff = other
-            .second
-            .signed_duration_since(self.second)
-            .num_milliseconds();
+        let sec_diff = i64::try_from(other.second.duration_since(self.second).as_millis())
+            .expect("capture time difference overflows i64 milliseconds");
         let subsec_diff = i64::from(other.subsec_nanos) - i64::from(self.subsec_nanos);
         sec_diff + subsec_diff / 1_000_000
     }
@@ -340,14 +338,14 @@ impl std::fmt::Display for FilterMode {
 /// Represents a selected date: year only, year+month, or year+month+day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DateSelection {
-    pub year: i32,
-    pub month: Option<u32>,
-    pub day: Option<u32>,
+    pub year: i16,
+    pub month: Option<i8>,
+    pub day: Option<i8>,
 }
 
 impl DateSelection {
     #[must_use]
-    pub const fn year_only(year: i32) -> Self {
+    pub const fn year_only(year: i16) -> Self {
         Self {
             year,
             month: None,
@@ -356,7 +354,7 @@ impl DateSelection {
     }
 
     #[must_use]
-    pub const fn year_month(year: i32, month: u32) -> Self {
+    pub const fn year_month(year: i16, month: i8) -> Self {
         Self {
             year,
             month: Some(month),
@@ -365,7 +363,7 @@ impl DateSelection {
     }
 
     #[must_use]
-    pub const fn year_month_day(year: i32, month: u32, day: u32) -> Self {
+    pub const fn year_month_day(year: i16, month: i8, day: i8) -> Self {
         Self {
             year,
             month: Some(month),
@@ -382,7 +380,7 @@ pub fn matches_date_filter(item: &Item, selected_date: Option<DateSelection>) ->
         return true;
     };
 
-    let local = item.capture_time.second.with_timezone(&Local);
+    let local = TimeZone::system().to_datetime(item.capture_time.second);
     local.year() == sel.year
         && sel.month.is_none_or(|m| local.month() == m)
         && sel.day.is_none_or(|d| local.day() == d)
@@ -392,12 +390,12 @@ pub fn matches_date_filter(item: &Item, selected_date: Option<DateSelection>) ->
 mod tests {
     use std::path::PathBuf;
 
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
 
     use super::{CaptureSettings, CaptureTime, FileCategory, FilterMode, Item};
 
     fn item_of(media_type: FileCategory) -> Item {
-        let second = Utc.with_ymd_and_hms(2024, 1, 1, 12, 0, 0).unwrap();
+        let second = "2024-01-01T12:00:00Z".parse::<Timestamp>().unwrap();
         Item {
             path: PathBuf::from("/src/frame"),
             size: 0,

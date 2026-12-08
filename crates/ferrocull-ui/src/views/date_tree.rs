@@ -1,21 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Datelike, Local};
 use ferrocull_core::media::{DateSelection, Item};
 use iced::{
     Element, Fill,
     widget::{Space, button, column, container, lazy, row, text},
 };
+use jiff::tz::TimeZone;
 
 use crate::{messages::filters::Message, styles, theme::spacing};
 
-type DateCounts = BTreeMap<i32, BTreeMap<u32, BTreeMap<u32, usize>>>;
+type DateCounts = BTreeMap<i16, BTreeMap<i8, BTreeMap<i8, usize>>>;
 
 fn date_counts(items: &[Item]) -> DateCounts {
     let mut counts: DateCounts = BTreeMap::new();
+    let time_zone = TimeZone::system();
 
     for item in items {
-        let local = item.capture_time.second.with_timezone(&Local);
+        let local = time_zone.to_datetime(item.capture_time.second);
         *counts
             .entry(local.year())
             .or_default()
@@ -28,7 +29,7 @@ fn date_counts(items: &[Item]) -> DateCounts {
     counts
 }
 
-const fn month_name(month: u32) -> &'static str {
+const fn month_name(month: i8) -> &'static str {
     match month {
         1 => "January",
         2 => "February",
@@ -68,8 +69,8 @@ struct CacheKey {
     /// Monotonic counter — bumped on any item change. O(1) instead of O(n) hash.
     item_version: u64,
     selected_date: Option<DateSelection>,
-    expanded_years: BTreeSet<i32>,
-    expanded_months: BTreeSet<(i32, u32)>,
+    expanded_years: BTreeSet<i16>,
+    expanded_months: BTreeSet<(i16, i8)>,
     ascending: bool,
 }
 
@@ -77,8 +78,8 @@ pub(crate) fn date_tree<'a>(
     items: &'a [Item],
     item_version: u64,
     selected_date: Option<DateSelection>,
-    expanded_years: &'a BTreeSet<i32>,
-    expanded_months: &'a BTreeSet<(i32, u32)>,
+    expanded_years: &'a BTreeSet<i16>,
+    expanded_months: &'a BTreeSet<(i16, i8)>,
     ascending: bool,
 ) -> Element<'a, Message> {
     let key = CacheKey {
@@ -168,10 +169,10 @@ pub(crate) fn date_tree<'a>(
 
 fn push_month_rows(
     rows: &mut Vec<Element<'static, Message>>,
-    months: &BTreeMap<u32, BTreeMap<u32, usize>>,
-    year: i32,
+    months: &BTreeMap<i8, BTreeMap<i8, usize>>,
+    year: i16,
     selected_date: Option<DateSelection>,
-    exp_months: &BTreeSet<(i32, u32)>,
+    exp_months: &BTreeSet<(i16, i8)>,
     ascending: bool,
 ) {
     for month in ordered_keys(months, ascending) {

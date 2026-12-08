@@ -51,8 +51,8 @@ pub(crate) mod compare {
 pub(crate) mod grid {
     use std::path::PathBuf;
 
-    use chrono::{DateTime, Utc};
     use ferrocull_core::ColorLabel;
+    use jiff::Timestamp;
 
     /// Focus-movement direction for arrow-key navigation.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +82,7 @@ pub(crate) mod grid {
         TagAll,
         UntagAll,
         RejectFile(PathBuf),
-        BurstToggled(DateTime<Utc>),
+        BurstToggled(Timestamp),
         /// Item the cursor sits over in the grid, `None` over no card.
         ThumbnailHover(Option<usize>),
         StarHover(Option<i8>),
@@ -192,8 +192,8 @@ pub(crate) mod filters {
         ColorLabelFilterToggled(Option<ColorLabel>),
         DateToggled(DateSelection),
         DateSortToggled,
-        YearExpanded(i32),
-        MonthExpanded(i32, u32),
+        YearExpanded(i16),
+        MonthExpanded(i16, i8),
         ClearAll,
         /// Slider moved: the grid reflows to the new thumbnail size at once,
         /// while the thumbnail load window and the stored preference wait for

@@ -1,6 +1,6 @@
 use std::{borrow::Cow, fmt::Write};
 
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use jiff::{Timestamp, tz::TimeZone};
 
 /// A parsed pattern ready for rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +80,7 @@ enum Segment {
 /// Context holding values for pattern variables.
 #[derive(Debug, Clone)]
 pub struct RenderContext {
-    pub datetime: DateTime<Utc>,
+    pub datetime: Timestamp,
     pub filename: String,
     pub extension: String,
     pub camera_make: Option<String>,
@@ -208,13 +208,14 @@ impl Pattern {
 }
 
 fn resolve_variable(name: VariableName, ctx: &RenderContext) -> Cow<'_, str> {
+    let utc = TimeZone::UTC.to_datetime(ctx.datetime);
     match name {
-        VariableName::Year => Cow::Owned(format!("{:04}", ctx.datetime.year())),
-        VariableName::Month => Cow::Owned(format!("{:02}", ctx.datetime.month())),
-        VariableName::Day => Cow::Owned(format!("{:02}", ctx.datetime.day())),
-        VariableName::Hour => Cow::Owned(format!("{:02}", ctx.datetime.hour())),
-        VariableName::Minute => Cow::Owned(format!("{:02}", ctx.datetime.minute())),
-        VariableName::Second => Cow::Owned(format!("{:02}", ctx.datetime.second())),
+        VariableName::Year => Cow::Owned(format!("{:04}", utc.year())),
+        VariableName::Month => Cow::Owned(format!("{:02}", utc.month())),
+        VariableName::Day => Cow::Owned(format!("{:02}", utc.day())),
+        VariableName::Hour => Cow::Owned(format!("{:02}", utc.hour())),
+        VariableName::Minute => Cow::Owned(format!("{:02}", utc.minute())),
+        VariableName::Second => Cow::Owned(format!("{:02}", utc.second())),
         VariableName::Filename => Cow::Borrowed(&ctx.filename),
         VariableName::ExtLower => Cow::Owned(ctx.extension.to_lowercase()),
         VariableName::ExtUpper => Cow::Owned(ctx.extension.to_uppercase()),
@@ -260,16 +261,15 @@ fn decimal(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
 
     use super::{Pattern, RenderContext};
 
     fn context() -> RenderContext {
         RenderContext {
-            datetime: Utc
-                .with_ymd_and_hms(2024, 5, 1, 10, 14, 22)
-                .single()
-                .expect("unambiguous test timestamp"),
+            datetime: "2024-05-01T10:14:22Z"
+                .parse::<Timestamp>()
+                .expect("valid test timestamp"),
             filename: String::from("IMG_1234"),
             extension: String::from("cr3"),
             camera_make: None,

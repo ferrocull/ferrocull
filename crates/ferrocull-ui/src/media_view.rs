@@ -16,13 +16,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Utc};
 use ferrocull_core::{
     ColorLabel,
     media::{
         CaptureTime, DateSelection, FilterMode, Item, SortKey, SortOrder, matches_date_filter,
     },
 };
+use jiff::Timestamp;
 
 /// The user-chosen filter/sort/grouping configuration that defines what the
 /// view shows, borrowed from the owning application state.
@@ -86,11 +86,11 @@ impl TagState {
 pub(crate) enum BurstStatus {
     /// The burst is folded; this frame is its representative and stands for
     /// `count` frames in total.
-    Collapsed { key: DateTime<Utc>, count: usize },
+    Collapsed { key: Timestamp, count: usize },
     /// The burst is open; this frame is the `position`-th of `count` in display
     /// order (1-based).
     Expanded {
-        key: DateTime<Utc>,
+        key: Timestamp,
         position: usize,
         count: usize,
     },
@@ -99,7 +99,7 @@ pub(crate) enum BurstStatus {
 impl BurstStatus {
     /// The burst to toggle when the photographer acts on this frame.
     #[must_use]
-    pub(crate) const fn key(self) -> DateTime<Utc> {
+    pub(crate) const fn key(self) -> Timestamp {
         match self {
             Self::Collapsed { key, .. } | Self::Expanded { key, .. } => key,
         }
@@ -124,9 +124,9 @@ pub(crate) struct MediaView {
     burst_order: BTreeSet<(CaptureTime, usize)>,
     /// Burst key (first member's second) → members, in capture-time order.
     /// The badge count is `members.len()` — never duplicated per member.
-    burst_map: HashMap<DateTime<Utc>, Vec<usize>>,
+    burst_map: HashMap<Timestamp, Vec<usize>>,
     /// Item index → its burst key, for every burst member.
-    burst_of: HashMap<usize, DateTime<Utc>>,
+    burst_of: HashMap<usize, Timestamp>,
     /// Whether bursts expand by default, mirrored from
     /// [`ViewParams::expand_bursts`].
     expand_bursts: bool,
@@ -135,7 +135,7 @@ pub(crate) struct MediaView {
     /// exactly one of the two holds, so `B` folds an open burst and opens a
     /// folded one at either setting. Owned here so burst re-keying can migrate
     /// expansion atomically.
-    burst_exceptions: BTreeSet<DateTime<Utc>>,
+    burst_exceptions: BTreeSet<Timestamp>,
     /// JPEG-side path of every known RAW+JPEG pair → the index of the RAW that
     /// hides it (its group representative). Rebuilt from scratch on
     /// [`Self::rebuild`].
@@ -211,13 +211,13 @@ impl MediaView {
 
     /// Item index → burst key, for the grid (badge toggle target).
     #[must_use]
-    pub(crate) fn burst_of(&self) -> &HashMap<usize, DateTime<Utc>> {
+    pub(crate) fn burst_of(&self) -> &HashMap<usize, Timestamp> {
         &self.burst_of
     }
 
     /// Burst key → members. The grid derives the badge count from the length.
     #[must_use]
-    pub(crate) fn burst_map(&self) -> &HashMap<DateTime<Utc>, Vec<usize>> {
+    pub(crate) fn burst_map(&self) -> &HashMap<Timestamp, Vec<usize>> {
         &self.burst_map
     }
 
@@ -303,7 +303,7 @@ impl MediaView {
     /// this fold knows nothing about (filtered out, or hidden by another burst),
     /// and only the fold that hid it may move the cursor.
     #[must_use]
-    pub(crate) fn burst_repair_target(&self, idx: usize, key: DateTime<Utc>) -> Option<usize> {
+    pub(crate) fn burst_repair_target(&self, idx: usize, key: Timestamp) -> Option<usize> {
         if self.is_visible(idx) || self.burst_of.get(&idx) != Some(&key) {
             return None;
         }
@@ -702,13 +702,13 @@ impl MediaView {
     /// Whether burst `key` is currently expanded: the default, inverted for a
     /// burst the photographer has since folded or unfolded by hand.
     #[must_use]
-    pub(crate) fn is_burst_expanded(&self, key: DateTime<Utc>) -> bool {
+    pub(crate) fn is_burst_expanded(&self, key: Timestamp) -> bool {
         self.expand_bursts != self.burst_exceptions.contains(&key)
     }
 
     /// Toggle whether a burst is expanded, updating only its members'
     /// visibility. A no-op when `key` no longer names a live burst.
-    pub(crate) fn toggle_burst_expansion(&mut self, key: DateTime<Utc>, params: &ViewParams) {
+    pub(crate) fn toggle_burst_expansion(&mut self, key: Timestamp, params: &ViewParams) {
         let expanded = !self.is_burst_expanded(key);
         self.set_burst_expansion(key, expanded, params);
     }
@@ -719,7 +719,7 @@ impl MediaView {
     /// burst a later rebuild has since dissolved or re-keyed.
     pub(crate) fn set_burst_expansion(
         &mut self,
-        key: DateTime<Utc>,
+        key: Timestamp,
         expanded: bool,
         params: &ViewParams,
     ) -> bool {
@@ -792,15 +792,15 @@ impl MediaView {
     /// members whose burst key or visibility actually changed are written, and
     /// burst expansion is migrated across any re-keying. `group_bursts` on.
     fn resync_region(&mut self, region: &[usize], params: &ViewParams) {
-        let old_keys: BTreeSet<DateTime<Utc>> = region
+        let old_keys: BTreeSet<Timestamp> = region
             .iter()
             .filter_map(|i| self.burst_of.get(i).copied())
             .collect();
         let region_had_exception = old_keys.iter().any(|k| self.burst_exceptions.contains(k));
 
         let new_bursts = self.group_bursts_in(region);
-        let mut new_key_of: HashMap<usize, DateTime<Utc>> = HashMap::new();
-        let mut new_keys: BTreeSet<DateTime<Utc>> = BTreeSet::new();
+        let mut new_key_of: HashMap<usize, Timestamp> = HashMap::new();
+        let mut new_keys: BTreeSet<Timestamp> = BTreeSet::new();
         for burst in &new_bursts {
             let key = self.items[burst[0]].capture_time.second;
             new_keys.insert(key);
@@ -993,22 +993,22 @@ fn passes(item: &Item, params: &ViewParams, hidden_jpeg_paths: &HashMap<PathBuf,
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use chrono::{DateTime, TimeZone, Utc};
     use ferrocull_core::{
         FileCategory,
         media::{CaptureSettings, CaptureTime, FilterMode, Item, SortOrder},
     };
+    use jiff::{SignedDuration, Timestamp};
 
     use super::{BurstStatus, MediaView, TagState, ViewParams};
 
-    fn base_time() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2024, 1, 1, 12, 0, 0).unwrap()
+    fn base_time() -> Timestamp {
+        "2024-01-01T12:00:00Z".parse::<Timestamp>().unwrap()
     }
 
     /// An item captured `secs` seconds (+`subsec_nanos`) after `base_time`,
     /// living under `/src` so the default source filter admits it.
     fn item_at(name: &str, secs: i64, subsec_nanos: u32) -> Item {
-        let second = base_time() + chrono::Duration::seconds(secs);
+        let second = base_time() + SignedDuration::from_secs(secs);
         Item {
             path: PathBuf::from(format!("/src/{name}")),
             size: 0,
@@ -1332,7 +1332,7 @@ mod tests {
 
         // Earlier frame within 1s of b → joins as new first, re-keying the burst.
         view.insert(item_at("a.raw", 9, 800_000_000), &params.view());
-        let new_key = base_time() + chrono::Duration::seconds(9);
+        let new_key = base_time() + SignedDuration::from_secs(9);
         assert_ne!(new_key, old_key);
         assert!(
             view.is_burst_expanded(new_key),
@@ -1806,8 +1806,8 @@ mod tests {
     }
 
     /// The view's burst keys in capture order.
-    fn burst_keys(view: &MediaView) -> Vec<DateTime<Utc>> {
-        let mut keys: Vec<DateTime<Utc>> = view.burst_map.keys().copied().collect();
+    fn burst_keys(view: &MediaView) -> Vec<Timestamp> {
+        let mut keys: Vec<Timestamp> = view.burst_map.keys().copied().collect();
         keys.sort_unstable();
         keys
     }
@@ -1829,7 +1829,7 @@ mod tests {
         let mut params = Params::new();
         params.expand_bursts = true;
         let mut view = build_incremental(&two_bursts(), &params);
-        let [first, second]: [DateTime<Utc>; 2] = burst_keys(&view).try_into().unwrap();
+        let [first, second]: [Timestamp; 2] = burst_keys(&view).try_into().unwrap();
 
         view.toggle_burst_expansion(first, &params.view());
 
@@ -1850,7 +1850,7 @@ mod tests {
             let mut params = Params::new();
             params.expand_bursts = expand;
             let mut view = build_incremental(&two_bursts(), &params);
-            let [first, second]: [DateTime<Utc>; 2] = burst_keys(&view).try_into().unwrap();
+            let [first, second]: [Timestamp; 2] = burst_keys(&view).try_into().unwrap();
 
             view.set_burst_expansion(first, false, &params.view());
 
@@ -2067,8 +2067,8 @@ mod tests {
             item_at("b3.raw", 40, 600_000_000),
         ]);
         let mut view = build_incremental(&items, &params);
-        let [first, second]: [DateTime<Utc>; 2] = {
-            let mut keys: Vec<DateTime<Utc>> = view.burst_map.keys().copied().collect();
+        let [first, second]: [Timestamp; 2] = {
+            let mut keys: Vec<Timestamp> = view.burst_map.keys().copied().collect();
             keys.sort_unstable();
             keys.try_into().unwrap()
         };

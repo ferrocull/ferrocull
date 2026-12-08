@@ -4,13 +4,13 @@
 //! compare mode and the preview read the same values the same way. Diffing is
 //! compare-only: emphasis means "differs from the other frame".
 
-use chrono::Local;
 use ferrocull_core::media::{CaptureSettings, CaptureTime};
 use iced::{
     Alignment, Element, Fill,
     alignment::Horizontal,
     widget::{Space, container, row, text},
 };
+use jiff::tz::TimeZone;
 
 use crate::theme::spacing;
 
@@ -35,7 +35,7 @@ pub(crate) fn readout(
     settings: &CaptureSettings,
     capture_time: CaptureTime,
 ) -> [String; FIELD_COUNT] {
-    let local = capture_time.second.with_timezone(&Local);
+    let local = TimeZone::system().to_datetime(capture_time.second);
     let hundredths = capture_time.subsec_nanos / 10_000_000;
 
     [
@@ -54,7 +54,7 @@ pub(crate) fn readout(
         settings
             .focal_length
             .map_or_else(absent, |value| format!("{}mm", decimal(value))),
-        format!("{}.{hundredths:02}", local.format("%H:%M:%S")),
+        format!("{}.{hundredths:02}", local.strftime("%H:%M:%S")),
     ]
 }
 
@@ -137,7 +137,7 @@ fn decimal(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
 
     use super::{CaptureSettings, CaptureTime, differing, readout};
 
@@ -145,9 +145,9 @@ mod tests {
     /// fields other than the timestamp are asserted against it.
     fn time() -> CaptureTime {
         CaptureTime::new(
-            Utc.with_ymd_and_hms(2024, 5, 1, 10, 14, 22)
-                .single()
-                .expect("unambiguous test timestamp"),
+            "2024-05-01T10:14:22Z"
+                .parse::<Timestamp>()
+                .expect("valid test timestamp"),
             450_000_000,
         )
     }

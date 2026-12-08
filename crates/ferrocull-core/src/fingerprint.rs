@@ -32,8 +32,8 @@ use crate::media::CaptureTime;
 pub fn ingest_fingerprint(basename: &str, size: u64, capture_time: CaptureTime) -> String {
     let mut key_bytes = basename.as_bytes().to_vec();
     key_bytes.extend_from_slice(&size.to_le_bytes());
-    key_bytes.extend_from_slice(&capture_time.second.timestamp().to_le_bytes());
-    key_bytes.extend_from_slice(&capture_time.second.timestamp_subsec_nanos().to_le_bytes());
+    key_bytes.extend_from_slice(&capture_time.second.as_second().to_le_bytes());
+    key_bytes.extend_from_slice(&capture_time.second.subsec_nanosecond().to_le_bytes());
     key_bytes.extend_from_slice(&capture_time.subsec_nanos.to_le_bytes());
 
     let hash = XxHash3_128::oneshot(&key_bytes);
@@ -42,13 +42,13 @@ pub fn ingest_fingerprint(basename: &str, size: u64, capture_time: CaptureTime) 
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
 
     use super::*;
 
     fn capture(secs: i64, subsec_nanos: u32) -> CaptureTime {
         CaptureTime::new(
-            DateTime::<Utc>::from_timestamp(secs, 0).expect("valid timestamp"),
+            Timestamp::from_second(secs).expect("valid timestamp"),
             subsec_nanos,
         )
     }

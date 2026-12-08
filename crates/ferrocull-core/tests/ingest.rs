@@ -8,11 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{TimeZone, Utc};
 use ferrocull_core::{
     FileCategory, MediaFile,
     ingest::{self, Job, Tracker, execute_ingest},
 };
+use jiff::Timestamp;
 use tempfile::TempDir;
 
 const CONTENT: &[u8] = b"raw sensor payload";
@@ -58,10 +58,9 @@ impl Fixture {
     fn media_file(&self) -> MediaFile {
         MediaFile {
             path: self.source(),
-            datetime: Utc
-                .with_ymd_and_hms(2024, 5, 1, 10, 14, 22)
-                .single()
-                .expect("unambiguous test timestamp"),
+            datetime: "2024-05-01T10:14:22Z"
+                .parse::<Timestamp>()
+                .expect("valid test timestamp"),
             media_type: FileCategory::Raw,
             paired_files: Vec::new(),
             sidecars: Vec::new(),

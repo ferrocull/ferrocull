@@ -15,8 +15,8 @@ use std::{
     sync::{Mutex, mpsc},
 };
 
-use chrono::{DateTime, Utc};
 use ferrocull_media::FileCategory;
+use jiff::Timestamp;
 
 use crate::{
     READ_CONCURRENCY,
@@ -215,7 +215,8 @@ where
             .expect("fstat failed on an open file")
             .modified()
             .expect("file mtime unavailable");
-        CaptureTime::new(DateTime::<Utc>::from(mtime), 0)
+        let second = Timestamp::try_from(mtime).expect("file mtime outside the timestamp range");
+        CaptureTime::new(second, 0)
     });
 
     on_event(Event::ExifLoaded {
@@ -500,7 +501,7 @@ mod tests {
             .expect("stat test jpeg")
             .modified()
             .expect("mtime available");
-        let expected = DateTime::<Utc>::from(mtime);
+        let expected = Timestamp::try_from(mtime).expect("mtime in timestamp range");
 
         let recs = scan_recording(vec![TestFile { path }], None);
 
