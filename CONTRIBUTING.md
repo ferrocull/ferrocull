@@ -12,17 +12,7 @@ Run with `RUST_LOG=debug` and paste the relevant output if the app misbehaves ra
 
 ## Finding something to work on
 
-Issues carry one of five triage labels:
-
-| Label             | Meaning                                                        |
-| ----------------- | -------------------------------------------------------------- |
-| `needs-triage`    | not looked at yet, do not start on it                          |
-| `needs-info`      | waiting on the reporter, blocked                               |
-| `ready-for-agent` | specified in enough detail to hand to a coding agent, or human |
-| `ready-for-human` | needs judgement that a specification cannot carry              |
-| `wontfix`         | decided against                                                |
-
-`ready-for-agent` is a statement about how well specified the issue is, not about who may take it. Anyone can pick one up. `ready-for-human` is the opposite signal: the issue involves a design call, a trade-off, or something you have to see with your own eyes.
+Any open issue is up for grabs. For one that involves a design call or a trade-off, say how you plan to approach it in a comment before you start.
 
 ## Getting set up
 
