@@ -144,8 +144,8 @@ brainstorm_model: fable          # model alias for approach generation; candidat
 
 # cross_model_review_mode: off   # auto | off (default: auto)
 cross_model_peer: antigravity # codex | claude | grok | antigravity | cursor | composer | opencode | pi
-# cross_model_model: fable         # model alias or full id for the resolved peer target (no default)
-# cross_model_effort: xhigh        # reasoning effort for the resolved peer target (no default)
+cross_model_model: gemini-4-carbon # model alias or full id for the resolved peer target (no default)
+cross_model_effort: high # reasoning effort for the resolved peer target (no default)
 
 # --- Review subagent model ---
 # `review_subagents` sets the model and reasoning effort for every subagent
