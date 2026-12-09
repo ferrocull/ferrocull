@@ -22,6 +22,11 @@ Rust **nightly** (pinned via `rust-toolchain.toml`), edition 2024 — nightly fe
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for build, run, test, and the pre-push gate. It is the single source for those commands; do not restate them here.
 
+## Coding standards and review
+
+- [`CODING_STANDARDS.md`](CODING_STANDARDS.md) holds the rules code in this repository follows, drawn from its review history. Read it before writing or reviewing code, and update it when a change establishes or retires a rule.
+- [`REVIEW.md`](REVIEW.md) holds how review behaves here: what not to flag and what evidence a finding needs. Read it before reviewing a change, and update it when the team's review practice changes.
+
 ## Workspace Layout
 
 - `crates/ferrocull` — binary entry point
@@ -96,17 +101,14 @@ Match Photo Mechanic for both shortcuts and user-facing terminology. Rationale: 
 - UI follows The Elm Architecture (TEA) on iced — [ADR-0002](docs/adr/0002-elm-iced-architecture.md), patterns in [`docs/elm-iced-architecture-report.md`](docs/elm-iced-architecture-report.md).
 - Core data model follows data-oriented design — [ADR-0003](docs/adr/0003-data-oriented-design.md), principles in [`docs/data-oriented-design.md`](docs/data-oriented-design.md).
 - Architectural decisions are recorded in [`docs/adr/`](docs/adr/).
+- `docs/solutions/` holds documented solutions to past problems (bugs, best practices, workflow patterns), organized by category with YAML frontmatter (`module`, `tags`, `problem_type`); relevant when implementing or debugging in a documented area.
 
-## Agent skills
+## Domain docs
 
-### Issue tracker
+[`GLOSSARY.md`](GLOSSARY.md) defines the domain terms and [`docs/adr/`](docs/adr/) records the architectural decisions. Before working in an area, read the glossary and the ADRs that touch it. Use the glossary's terms in code and prose, and when a change contradicts an ADR, say so explicitly rather than overriding it silently.
 
-GitHub Issues on `ferrocull/ferrocull` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+## Agent workflow
 
-### Triage labels
+After a solved, verified problem, offer once to invoke the `ce-compound` skill at the completion checkpoint when the work corrected a wrong belief about how something behaves: an approach that failed, a review finding that exposed a real defect, or an assumption, document, or first diagnosis that turned out wrong. A naming, style, or preference change does not count. Work that went as first planned does not need the offer. Do not judge whether the lesson deserves a document: `ce-compound` decides whether it qualifies and what holds it (a test, a lint rule, a coding standard, or a learning), and writes nothing when nothing qualifies. Offer at the checkpoint so what it writes can ship in the PR that produced it, and only where the repository treats captured learnings as tracked, committed knowledge.
 
-Canonical five-role triage vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Write every report, summary, or handoff to the user through the `ce-noslop` skill. This applies when you are the top-level agent writing to the user, not when you are a subagent reporting to its caller. Do not apply it to code, config, verbatim quotes, or text the user asked to post as written.

@@ -112,12 +112,14 @@ The markdown in this repository is the shared understanding humans and coding ag
 | File                       | What it holds                                              |
 | -------------------------- | ---------------------------------------------------------- |
 | [`AGENTS.md`](AGENTS.md)   | the rules code in this repository follows                  |
+| [`CODING_STANDARDS.md`](CODING_STANDARDS.md) | the rules code review checks every change against |
+| [`REVIEW.md`](REVIEW.md)   | how review behaves: what not to flag, what a finding needs |
 | [`GLOSSARY.md`](GLOSSARY.md) | the glossary: what burst, select, or paired file mean here |
 | [`PRODUCT.md`](PRODUCT.md) | who Ferrocull is for and what it refuses to become         |
 | [`DESIGN.md`](DESIGN.md)   | the visual system, down to the color tokens                |
 | [`docs/adr/`](docs/adr/)   | why the significant calls were made                        |
 
-The workflow around them is built on [mattpocock/skills](https://github.com/mattpocock/skills).
+The workflow around them is built on the [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) plugin.
 
 ## Contributing
 
