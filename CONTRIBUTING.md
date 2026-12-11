@@ -46,7 +46,7 @@ cargo shear
 
 `cargo shear` catches dependencies nothing imports any more; install it with `cargo install cargo-shear --locked`.
 
-Prefer fixing what clippy suggests. If a lint is wrong for a particular piece of code, suppress it with `#[expect(clippy::...)]` and a comment saying why, never `#[allow]`. An `#[expect]` warns once it stops being needed, which is what you want.
+Prefer fixing what clippy suggests. If a lint is wrong for a particular piece of code, suppress it with `#[expect(clippy::..., reason = "...")]`; clippy rejects `#[allow]` and a missing reason.
 
 ## Commits
 
