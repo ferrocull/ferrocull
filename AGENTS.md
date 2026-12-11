@@ -6,7 +6,7 @@ Strategic product context (users, positioning, design principles) lives in [`PRO
 
 ## Alpha Version
 
-This is an alpha version. Do not add backwards compatibility code, cache versioning, or migration logic. Users can clear caches manually if needed.
+This is an alpha version. What that rules out in code (backwards compatibility, cache versioning, migrations) is in [`CODING_STANDARDS.md`](CODING_STANDARDS.md).
 
 ## Clippy Compliance
 
@@ -22,6 +22,11 @@ Rust **nightly** (pinned via `rust-toolchain.toml`), edition 2024 — nightly fe
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for build, run, test, and the pre-push gate. It is the single source for those commands; do not restate them here.
 
+## Coding standards and review
+
+- [`CODING_STANDARDS.md`](CODING_STANDARDS.md) holds the rules code in this repository follows, drawn from its review history. Read it before writing or reviewing code, and update it when a change establishes or retires a rule.
+- [`REVIEW.md`](REVIEW.md) holds how review behaves here: what not to flag and what evidence a finding needs. Read it before reviewing a change, and update it when the team's review practice changes.
+
 ## Workspace Layout
 
 - `crates/ferrocull` — binary entry point
@@ -32,45 +37,24 @@ Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for build, run, test, and the pre-push
 
 ## Testing
 
-Unit tests live in inline `#[cfg(test)] mod tests` blocks next to the code they cover. Integration tests live in `crates/ferrocull-core/tests/`.
-
-Filesystem tests build their fixtures with `tempfile::tempdir()` and write real files into it, rather than mocking the filesystem.
-
-## Errors and Logging
-
-- **`Result<T, E>` over `Option<T>` when absence is an error condition** — `None` carries no context.
-- **Typed error enums (`thiserror`), not raw strings** — model domain errors as types the caller can match on.
-- **`anyhow` only in the binary crate** — library crates (`ferrocull-core`, `ferrocull-media`, `ferrocull-devices`, `ferrocull-ui`) expose typed `thiserror` enums; the `ferrocull` binary may use `anyhow` for top-level error reporting where nothing matches on variants.
-- **Wrap I/O errors with context** — attach the file path; a bare "Permission denied" without it is undebuggable.
-- **Never silently swallow errors** — no bare `let _ =` on fallible operations; justify any ignored result with a comment.
-
-## Async
-
-- **Never hold a lock across an `.await`** — scope the guard so it drops before the await point.
-- **Async I/O in async contexts** — `tokio::fs`, not `std::fs`, inside async code; keep `block_on` at the edges. `crates/ferrocull-devices/clippy.toml` disallows `std::fs` in that crate.
-
-## Defensive Programming
-
-Crash on invariant violations — never silently default. Handle runtime errors with `Result`.
-
-This deliberately inverts the common Rust advice to avoid `expect()`: a broken invariant is a bug the software cannot handle, and continuing would run the app in an undefined state. Crash with context, get the report, fix the bug — do not "recover" from what has no correct recovery. Do not rewrite invariant `expect()`s into `?` propagation.
-
-- **`expect()` for broken invariants** — When `None`/`Err` means a bug, use `.expect("reason")` to crash with context. Silent defaults (`unwrap_or_default()`) hide broken invariants.
-- **`expect` messages describe what failed, not why it shouldn't** — `.expect("index out of bounds")`, not `.expect("guard ensures valid index")`. The message appears in the panic; make it useful for debugging.
-- **`Result` + `?` for runtime errors** — When failure is a legitimate possibility (I/O, user input, external data), propagate with `?`. Don't `expect()` what can reasonably fail at runtime.
-- **Trust upstream validation** — If data was already validated (parsed, filtered, resolved from an index), don't re-validate it downstream. One check at the boundary, then trust the type/value.
-- **Trust append-only collections** — `items` is append-only and `item_index` maps paths to valid indices. After `item_index.get()` succeeds, use `items[idx]` directly — never `items.get(idx)` with a silent fallback.
-- **No guards for impossible conditions** — If the data flow guarantees a condition (e.g., a scanned file always has a parent directory and a known extension), don't add a guard. Dead branches are misleading.
-- **`map` over `filter_map` when all items pass** — If the pipeline guarantees every element satisfies the condition, use `map` + `expect`, not `filter_map` which silently drops "failures" that can't happen.
-- **No internal parameter validation** — Functions trust their inputs. The caller validates before calling. No redundant checks, no silent coercion, no hidden fallbacks. If input is invalid, crash — don't mask the caller's bug.
-- **Trust the database after startup** — `MediaDatabase::open()` validates the DB (opens connection, sets WAL mode, creates tables). If `open()` succeeds, the DB is a validated resource for the session lifetime. Mid-session query failures mean something catastrophic (disk yanked, filesystem corruption) — that's a broken invariant, not a runtime error. Use `expect()` on DB calls, not silent `status_message` fallbacks that would let the app continue in an invalid state.
+Run `cargo test --workspace`. Prefer running the specific test or crate over the whole suite: `cargo test -p ferrocull-core scan`.
 
 ## Keyboard shortcuts and vocabulary
 
-Match Photo Mechanic for both shortcuts and user-facing terminology. Rationale: [Photo Mechanic vocabulary and shortcuts](docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md). Canonical terms: [`CONCEPTS.md`](CONCEPTS.md), the domain vocabulary to use in code, UI and prose. Before binding a new chord, confirm it is free in [Photo Mechanic's shortcut list](https://docs.camerabits.com/support/solutions/articles/48000317772).
+Shortcuts and user-facing terms match Photo Mechanic: the rule is in [`CODING_STANDARDS.md`](CODING_STANDARDS.md) (UI), the rationale in [Photo Mechanic vocabulary and shortcuts](docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md), the canonical terms in [`CONCEPTS.md`](CONCEPTS.md). Before binding a new chord, confirm it is free in [Photo Mechanic's shortcut list](https://docs.camerabits.com/support/solutions/articles/48000317772).
 
 ## Architecture
 
 - UI follows The Elm Architecture (TEA) on iced: [decision](docs/solutions/architecture-patterns/elm-architecture-on-iced.md), patterns in [`docs/elm-iced-architecture-report.md`](docs/elm-iced-architecture-report.md).
 - Core data model follows data-oriented design: [decision](docs/solutions/architecture-patterns/data-oriented-core-model.md), principles in [`docs/data-oriented-design.md`](docs/data-oriented-design.md).
-- [`docs/solutions/`](docs/solutions/) holds the project's recorded decisions and lessons (architecture, conventions), one per file, with YAML frontmatter (`module`, `tags`, `problem_type`, `applies_when`); relevant before changing a documented area, and the place to record a new decision.
+- [`docs/solutions/`](docs/solutions/) holds the project's recorded decisions and solutions to past problems (architecture, conventions, bugs, workflow patterns), one per file, organized by category with YAML frontmatter (`module`, `tags`, `problem_type`, `applies_when`); relevant when implementing or debugging in a documented area, and the place to record a new decision.
+
+## Domain docs
+
+[`CONCEPTS.md`](CONCEPTS.md) defines the domain terms. Before working in an area, read it and the recorded decisions that touch it. Use its terms in code and prose, and when a change contradicts a recorded decision, say so explicitly rather than overriding it silently.
+
+## Agent workflow
+
+After a solved, verified problem, automatically invoke the `ce-compound` skill with `mode:non-interactive` at the completion checkpoint when the work corrected a wrong belief about how something behaves: an approach that failed, a review finding that exposed a real defect, or an assumption, document, or first diagnosis that turned out wrong. A naming, style, or preference change does not count. Work that went as first planned does not need it. Do not judge whether the lesson deserves a document: `ce-compound` decides whether it qualifies and what holds it (a test, a lint rule, a coding standard, or a learning), and writes nothing when nothing qualifies. Capture at the checkpoint so what it writes can ship in the PR that produced it, and only where the repository treats captured learnings as tracked, committed knowledge.
+
+Write every report, summary, or handoff to the user through the `ce-noslop` skill. This applies when you are the top-level agent writing to the user, not when you are a subagent reporting to its caller. Do not apply it to code, config, verbatim quotes, or text the user asked to post as written.

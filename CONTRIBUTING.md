@@ -10,6 +10,10 @@ Use the [bug report form](https://github.com/ferrocull/ferrocull/issues/new/choo
 
 Run with `RUST_LOG=debug` and paste the relevant output if the app misbehaves rather than crashes.
 
+## Finding something to work on
+
+Any open issue is up for grabs. For one that involves a design call or a trade-off, say how you plan to approach it in a comment before you start.
+
 ## Getting set up
 
 Install the native dependencies first: they are listed in the [README's install section](README.md#install), along with the libjpeg-turbo version caveat that catches most people out. [`.github/workflows/ci.yml`](.github/workflows/ci.yml) shows exactly how CI installs them.
@@ -60,7 +64,7 @@ Link the issue if there is one. If the change grew past what the issue described
 
 ## Code style
 
-[`AGENTS.md`](AGENTS.md) is the contract that code in this repository follows: error handling, when to `expect` and when to propagate, how the UI and the core are structured. It is written for coding agents, but the rules apply to everyone. Read it before writing code.
+[`CODING_STANDARDS.md`](CODING_STANDARDS.md) is the contract that code in this repository follows: error handling, when to `expect` and when to propagate, the async runtime, the grid and culling state. Review checks every change against it, and [`REVIEW.md`](REVIEW.md) says how that review behaves. Read both before writing code.
 
 [`CONCEPTS.md`](CONCEPTS.md) is the glossary. Use the words it defines, in code and in prose. A pull request that calls a burst a sequence, or tagging picking, creates work for whoever reads it next.
 

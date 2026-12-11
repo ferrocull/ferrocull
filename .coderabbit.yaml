@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - CODING_STANDARDS.md
+      - REVIEW.md
