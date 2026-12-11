@@ -17,7 +17,7 @@ tags: [photo-mechanic, vocabulary, keyboard-shortcuts, ux, terminology]
 
 ## Context
 
-Ferrocull is an open-source culling tool for photographers who already know Photo Mechanic. That compatibility is the value proposition: a Photo Mechanic user should be productive without retraining muscle memory. Without it, Ferrocull is just another image viewer.
+Ferrocull is an open-source culling tool for photographers who already know Photo Mechanic. That compatibility is the value proposition: a Photo Mechanic user should be productive without retraining muscle memory.
 
 ## Guidance
 
@@ -25,8 +25,10 @@ Wherever Photo Mechanic has a term or a shortcut for something Ferrocull does, u
 
 Two exceptions are deliberate and stay:
 
-- Unmodified digits `1` to `5` set the star rating (and `0` clears it). Photo Mechanic uses unmodified digits for color class.
+- Unmodified digits `0` to `5` set the star rating (`0` clears it). Photo Mechanic uses unmodified digits for color class.
 - `B` collapses and expands a burst, a concept Photo Mechanic does not have.
+
+One divergence is not recorded as deliberate: Ferrocull says "color label" where Photo Mechanic says "color class".
 
 ## Why This Matters
 
@@ -36,11 +38,6 @@ The cost is that users arriving from Lightroom, darktable or digiKam meet conven
 
 - Any new UI text, shortcut, or user-facing concept.
 - Renaming an existing one: the Photo Mechanic word wins over a word that reads better in isolation.
-
-## Examples
-
-- `T` tags, `X` rejects, `G` promotes the candidate in compare mode.
-- "Ingest", not "download" or "import". "Tagged", not "picked".
 
 ## Related
 

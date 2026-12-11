@@ -1,4 +1,6 @@
 //! The info strip: a frame's capture settings, rendered as one quiet line.
+//! Named "info" rather than "exposure" because capture time and focal length
+//! are not exposure data.
 //!
 //! Formatting and diffing are pure and kept apart from the view layouts, so
 //! compare mode and the preview read the same values the same way. Diffing is

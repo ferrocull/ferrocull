@@ -125,7 +125,9 @@ fn delete_source_files(
         }
     }
 
-    // Source XMP was read during scan; a new one is generated at the destination.
+    // Source XMP was read during scan and is never copied: the destination
+    // gets a freshly generated one only when the frame has a rating or color
+    // label, so anything else the source sidecar held is not carried over.
     if let Some(ref xmp) = media_file.xmp_sidecar
         && let Err(e) = fs::remove_file(xmp)
     {

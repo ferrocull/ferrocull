@@ -75,6 +75,12 @@ pub(crate) fn remove_partial(path: &Path) {
 /// fails (open, write, or sync) has its partial file removed and is reported
 /// in [`Tee::backup_failures`] without affecting the other copies.
 ///
+/// No copy is read back to verify it, and backups are not made afterwards
+/// from the primary copy. Either doubles the I/O and serializes the wall
+/// time, and a read-back right after the write is served from the page cache,
+/// so it checks memory rather than the media; a real check would need
+/// `O_DIRECT`, which mainstream ingest tools do not use either.
+///
 /// `progress_fn` receives the byte count of each chunk as it is copied.
 ///
 /// # Errors

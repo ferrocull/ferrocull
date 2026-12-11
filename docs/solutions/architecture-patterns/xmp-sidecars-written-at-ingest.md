@@ -21,9 +21,9 @@ Ratings and color labels have to reach the photographer's other tools (darktable
 
 ## Guidance
 
-Culling edits (rating, color label, tag) persist to Ferrocull's own database, under the media file's fingerprint. Ingest writes the XMP sidecar next to each copy, once, from the culling state at that moment. Nothing else writes XMP: a rating changed after ingest is not written to the ingested copy's sidecar unless the file is ingested again.
+Culling edits (rating, color label, tag) persist only to Ferrocull's own database. Nothing writes XMP but ingest, and ingest writes a sidecar beside each copy (primary and backups) only when the frame has a rating or a color label, from the state at that moment; an unrated, unlabeled frame gets none. The tag never goes to XMP: it lives in the database only. A rating changed after ingest does not reach the ingested copy unless the file is ingested again.
 
-When reading, the database wins field by field, and an existing XMP sidecar fills only the fields Ferrocull never set. The `metadata_store` module owns both rules.
+The source's own XMP sidecar is read at scan time as a fallback and never copied: whatever else it held, such as keywords another tool wrote, does not reach the destination.
 
 ## Why This Matters
 
@@ -42,3 +42,4 @@ The cost is that ratings made after ingest are invisible to other tools until th
 ## Related
 
 - [Culling state is keyed by the ingest fingerprint](culling-state-keyed-by-fingerprint.md)
+- `crates/ferrocull-core/src/metadata_store.rs`: the read precedence and the ingest payload.

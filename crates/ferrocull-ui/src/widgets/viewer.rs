@@ -2,6 +2,11 @@
 //!
 //! A controlled fork of iced's `Viewer` that emits events instead of mutating internal state,
 //! enabling synchronized zoom/pan between multiple panes.
+//!
+//! iced's own `Viewer` keeps its scale and offset private, so two panes built on it cannot be
+//! locked together, nor can the Z toggle set a pane's state outright. Swapping it back in reads as
+//! a simplification and silently breaks compare mode's lock. The fork tracks iced's
+//! `advanced::Widget` API instead of a stable widget call: check it on every iced upgrade.
 
 use iced::{
     ContentFit, Element, Length, Pixels, Point, Radians, Rectangle, Size, Vector,

@@ -21,9 +21,7 @@ The same card mounts at different paths from one session to the next, and Ferroc
 
 ## Guidance
 
-Tag, rating and color label are stored under the ingest fingerprint (basename, file size, capture time), the same identity the ingest history uses to answer "have I ingested this frame before". No path is part of the key: a path says where a frame sits now, not which frame it is.
-
-The thumbnail cache key is the deliberate opposite: it includes the canonical path and the modification time, because it is a validity token for a derived artifact, not an identity. Path canonicalization survives only to feed that cache key.
+Tag, rating and color label are stored under the ingest fingerprint (basename, file size, capture time), the same key the ingest history uses to answer "have I ingested this frame before". No path is part of the key. The thumbnail cache key is the deliberate opposite, as `crates/ferrocull-core/src/fingerprint.rs` explains.
 
 ## Why This Matters
 
@@ -38,9 +36,9 @@ The fingerprint follows Rapid Photo Downloader's basename, size and mtime scheme
 
 Accepted costs:
 
-- Renaming or editing a file in place detaches its state. Camera originals are immutable, so this matters only for Directory sources holding files someone edits.
+- Renaming or editing a file in place detaches its state. Camera originals are immutable, so this matters only for directory sources holding files someone edits.
 - Two distinct frames with the same basename, size and capture time share state. The realistic case is files with no capture metadata, where capture time falls back to mtime. The ingest history already accepts the same risk with a worse outcome, while shared culling state is visible in the grid and fixed with one keystroke.
-- Loading a card and a copy of it as two sources shows each frame twice with one shared tag state.
+- Loading a card and a copy of it as two sources shows each frame twice, both backed by one stored culling state.
 
 ## When to Apply
 

@@ -6,10 +6,9 @@
 //! render-cache version internally, so no caller can forget to update one map
 //! or invalidate the grid cache.
 //!
-//! Data-oriented design (see
-//! `docs/solutions/architecture-patterns/data-oriented-core-model.md`):
-//! columnar `items`, integer indices into it, and free-standing transforms
-//! over slices — no per-item entity objects, no `Rc`/`RefCell`.
+//! Data-oriented design (see `docs/data-oriented-design.md`): columnar
+//! `items`, integer indices into it, and free-standing transforms over slices
+//! (no per-item entity objects, no `Rc`/`RefCell`).
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},

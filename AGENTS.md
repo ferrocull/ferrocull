@@ -45,8 +45,8 @@ Shortcuts and user-facing terms match Photo Mechanic: the rule is in [`CODING_ST
 
 ## Architecture
 
-- UI follows The Elm Architecture (TEA) on iced: [decision](docs/solutions/architecture-patterns/elm-architecture-on-iced.md), patterns in [`docs/elm-iced-architecture-report.md`](docs/elm-iced-architecture-report.md).
-- Core data model follows data-oriented design: [decision](docs/solutions/architecture-patterns/data-oriented-core-model.md), principles in [`docs/data-oriented-design.md`](docs/data-oriented-design.md).
+- UI follows The Elm Architecture (TEA) on iced: rationale and patterns in [`docs/elm-iced-architecture-report.md`](docs/elm-iced-architecture-report.md).
+- Core data model follows data-oriented design: rationale and principles in [`docs/data-oriented-design.md`](docs/data-oriented-design.md).
 - [`docs/solutions/`](docs/solutions/) holds the project's recorded decisions and solutions to past problems (architecture, conventions, bugs, workflow patterns), one per file, organized by category with YAML frontmatter (`module`, `tags`, `problem_type`, `applies_when`); relevant when implementing or debugging in a documented area, and the place to record a new decision.
 
 ## Domain docs

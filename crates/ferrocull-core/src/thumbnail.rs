@@ -8,6 +8,13 @@
 //!
 //! All public functions return JPEG bytes (`Vec<u8>`), suitable for both
 //! disk caching and `iced::widget::image::Handle::from_bytes()`.
+//!
+//! RAW sensor data is never decoded, for the thumbnail or for the preview
+//! ([`extract_largest_preview`]): decoding is an order of magnitude slower
+//! than reading the camera's embedded JPEG, and that speed is what Photo
+//! Mechanic users expect. The cost is a ceiling: a preview is only as large
+//! as the JPEG the firmware embedded. A feature that needs real RAW pixels
+//! (focus peaking, a pixel-accurate view) gets its own path, not this one.
 
 use std::{
     cmp::Reverse,

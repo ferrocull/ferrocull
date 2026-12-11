@@ -1,8 +1,8 @@
 # Data-Oriented Design Principles for Ferrocull
 
-Based on [Data-Oriented Design](https://www.dataorienteddesign.com/dodbook/) by Richard Fabian. [A recorded decision](solutions/architecture-patterns/data-oriented-core-model.md) commits the core data model to these principles.
+Based on [Data-Oriented Design](https://www.dataorienteddesign.com/dodbook/) by Richard Fabian. The core data model follows these principles because Ferrocull's speed target, culling thousands of RAW files in seconds, needs cache-friendly layout and transforms that parallelize trivially. The price is code that takes more thought for programmers used to objects: an entity type with methods is the default an agent reaches for, and in hot paths it is the wrong one here. The media store (`crates/ferrocull-ui/src/media_view.rs`) is the reference shape.
 
-**Scope.** These principles pay off in hot paths iterating thousands of media items; in cold paths and small collections, prefer the clearest structure — "design for the measured case" cuts both ways. The UI follows The Elm Architecture ([decision](solutions/architecture-patterns/elm-architecture-on-iced.md), [elm-iced-architecture-report.md](elm-iced-architecture-report.md)); TEA's `update` mutating app state is not a DOD violation.
+**Scope.** These principles pay off in hot paths iterating thousands of media items; in cold paths and small collections, prefer the clearest structure: "design for the measured case" cuts both ways. The UI's application state follows The Elm Architecture ([elm-iced-architecture-report.md](elm-iced-architecture-report.md)); TEA's `update` mutating app state is not a DOD violation.
 
 ## Core Philosophy
 
