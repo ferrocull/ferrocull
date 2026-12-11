@@ -1,6 +1,6 @@
 name: Feature request
 description: Something Ferrocull should do and does not
-labels: ["needs-triage", "enhancement"]
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:

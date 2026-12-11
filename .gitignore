@@ -25,3 +25,7 @@ target
 
 # Claude Code machine-local state
 .claude/
+
+# Compound Engineering machine-local config and skill scratch space
+.compound-engineering/*.local.yaml
+.context/compound-engineering/
