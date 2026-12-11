@@ -1,6 +1,6 @@
 name: Bug report
 description: Something in Ferrocull behaves the wrong way
-labels: ["needs-triage"]
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
