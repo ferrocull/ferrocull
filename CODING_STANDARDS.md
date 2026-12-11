@@ -2,25 +2,9 @@
 
 The rules code in this repository follows. Code review checks every change against them. Anything clippy, rustfmt, rustdoc or CI already enforces (see `Cargo.toml`'s lint tables, the `clippy.toml` files and `.github/workflows/ci.yml`) is left out: the check is the rule.
 
-## Naming and structure
+## Modeling state
 
-- **No `get_` prefix on getters.** Use `foo()`, not `get_foo()`.
-- **Never prefix a type with its module name (RFC 0356).** Use `copy::Error`, not `copy::CopyError`, and qualified paths (`module::Type`) at call sites instead of `use ... as` aliases.
-- **No parameter bag structs.** A struct that exists only to bundle the parameters of one function call is a smell: split the function, use a builder, or rethink the design. A struct is justified when it has domain meaning of its own.
-- **Name by intent, not by container or type.** `user_count`, not `vec_users_len`. Full words, no abbreviations: `version`, not `ver`.
-- **Extract, don't section-comment.** When a function has grown long enough that a comment fences off a block (`// validate input`), pull the block out into a named function (`validate_input(...)`).
-- **Follow the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/)** as general conventions, not only for public APIs.
-
-## Idioms
-
-- **Iterators over manual loops.** `.collect()` over a push loop, `.map()` over an `if let Some` that only transforms.
-- **Pattern matching over `if`/`else` chains**, and let-chains (`if let ... && ...`) over nested `if let`.
-- **Shadowing over `mut` when rebinding.**
-- **Borrow over `.clone()` by default.** Cloning is fine for cheap types or when the alternative is lifetime contortion. Use `&T` over `Arc`/`Rc` when ownership is not shared, and pass `&Arc<T>` when not taking ownership.
-- **`#[derive(...)]` over manual impls** when the behavior is standard.
-- **Named struct fields over tuples** once positions stop being obvious.
 - **Enum variants encode state.** Do not pair an enum or an `Option` with a separate flag, sentinel value or shared `None` that the reader has to combine to know the state. Give each state its own variant.
-- **Functions over macros.** Macros hurt IDE support and error messages.
 
 ## Errors and logging
 
@@ -74,4 +58,4 @@ Crash on invariant violations, never silently default, and handle runtime errors
 
 ## Maintaining this file
 
-A defect class enters this file only when it appeared in a review finding the author fixed, a fix commit, a cleanup that removed it across the codebase, or a solution record in `docs/solutions/`, and no check covers it. State it as a condition that stays true without naming volatile numbers or symbols, and put it in the group for its area. When a check starts enforcing a rule, or the code it guards is gone, retire the rule. A change that establishes or retires a rule updates this file in the same pull request.
+A defect class enters this file only when it appeared in a review finding the author fixed, a fix commit, a cleanup that removed it across the codebase, or a solution record in `docs/solutions/`, and no check covers it. State it as a condition that stays true without naming volatile numbers or symbols, and put it in the group for its area. A style preference with no defect behind it (naming, idiom choice, comment wording, formatting) is not a rule here. When a check starts enforcing a rule, or the code it guards is gone, retire the rule. A change that establishes or retires a rule updates this file in the same pull request.

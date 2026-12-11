@@ -111,8 +111,8 @@ The markdown in this repository is the shared understanding humans and coding ag
 
 | File                       | What it holds                                              |
 | -------------------------- | ---------------------------------------------------------- |
-| [`AGENTS.md`](AGENTS.md)   | the rules code in this repository follows                  |
-| [`CODING_STANDARDS.md`](CODING_STANDARDS.md) | the rules code review checks every change against |
+| [`AGENTS.md`](AGENTS.md)   | how agents work here: toolchain, layout, where things live |
+| [`CODING_STANDARDS.md`](CODING_STANDARDS.md) | the rules code in this repository follows, checked in review |
 | [`REVIEW.md`](REVIEW.md)   | how review behaves: what not to flag, what a finding needs |
 | [`GLOSSARY.md`](GLOSSARY.md) | the glossary: what burst, select, or paired file mean here |
 | [`PRODUCT.md`](PRODUCT.md) | who Ferrocull is for and what it refuses to become         |
