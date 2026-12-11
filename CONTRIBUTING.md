@@ -10,20 +10,6 @@ Use the [bug report form](https://github.com/ferrocull/ferrocull/issues/new/choo
 
 Run with `RUST_LOG=debug` and paste the relevant output if the app misbehaves rather than crashes.
 
-## Finding something to work on
-
-Issues carry one of five triage labels:
-
-| Label             | Meaning                                                        |
-| ----------------- | -------------------------------------------------------------- |
-| `needs-triage`    | not looked at yet, do not start on it                          |
-| `needs-info`      | waiting on the reporter, blocked                               |
-| `ready-for-agent` | specified in enough detail to hand to a coding agent, or human |
-| `ready-for-human` | needs judgement that a specification cannot carry              |
-| `wontfix`         | decided against                                                |
-
-`ready-for-agent` is a statement about how well specified the issue is, not about who may take it. Anyone can pick one up. `ready-for-human` is the opposite signal: the issue involves a design call, a trade-off, or something you have to see with your own eyes.
-
 ## Getting set up
 
 Install the native dependencies first: they are listed in the [README's install section](README.md#install), along with the libjpeg-turbo version caveat that catches most people out. [`.github/workflows/ci.yml`](.github/workflows/ci.yml) shows exactly how CI installs them.
@@ -46,7 +32,7 @@ cargo shear
 
 `cargo shear` catches dependencies nothing imports any more; install it with `cargo install cargo-shear --locked`.
 
-Prefer fixing what clippy suggests. If a lint is wrong for a particular piece of code, suppress it with `#[expect(clippy::...)]` and a comment saying why, never `#[allow]`. An `#[expect]` warns once it stops being needed, which is what you want.
+Prefer fixing what clippy suggests. If a lint is wrong for a particular piece of code, suppress it with `#[expect(clippy::..., reason = "...")]` saying why, never `#[allow]`. An `#[expect]` warns once it stops being needed, which is what you want.
 
 ## Commits
 
