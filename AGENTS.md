@@ -41,18 +41,17 @@ Run `cargo test --workspace`. Prefer running the specific test or crate over the
 
 ## Keyboard shortcuts and vocabulary
 
-Shortcuts and user-facing terms match Photo Mechanic: the rule is in [`CODING_STANDARDS.md`](CODING_STANDARDS.md) (UI), the rationale in [ADR-0001](docs/adr/0001-photo-mechanic-vocabulary.md), the canonical terms in [`GLOSSARY.md`](GLOSSARY.md). Before binding a new chord, confirm it is free in [Photo Mechanic's shortcut list](https://docs.camerabits.com/support/solutions/articles/48000317772).
+Shortcuts and user-facing terms match Photo Mechanic: the rule is in [`CODING_STANDARDS.md`](CODING_STANDARDS.md) (UI), the rationale in [Photo Mechanic vocabulary and shortcuts](docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md), the canonical terms in [`CONCEPTS.md`](CONCEPTS.md). Before binding a new chord, confirm it is free in [Photo Mechanic's shortcut list](https://docs.camerabits.com/support/solutions/articles/48000317772).
 
 ## Architecture
 
-- UI follows The Elm Architecture (TEA) on iced — [ADR-0002](docs/adr/0002-elm-iced-architecture.md), patterns in [`docs/elm-iced-architecture-report.md`](docs/elm-iced-architecture-report.md).
-- Core data model follows data-oriented design — [ADR-0003](docs/adr/0003-data-oriented-design.md), principles in [`docs/data-oriented-design.md`](docs/data-oriented-design.md).
-- Architectural decisions are recorded in [`docs/adr/`](docs/adr/).
-- `docs/solutions/` holds documented solutions to past problems (bugs, best practices, workflow patterns), organized by category with YAML frontmatter (`module`, `tags`, `problem_type`); relevant when implementing or debugging in a documented area.
+- UI follows The Elm Architecture (TEA) on iced: rationale and patterns in [`docs/elm-iced-architecture-report.md`](docs/elm-iced-architecture-report.md).
+- Core data model follows data-oriented design: rationale and principles in [`docs/data-oriented-design.md`](docs/data-oriented-design.md).
+- [`docs/solutions/`](docs/solutions/) holds the project's recorded decisions and solutions to past problems (architecture, conventions, bugs, workflow patterns), one per file, organized by category with YAML frontmatter (`module`, `tags`, `problem_type`, `applies_when`); relevant when implementing or debugging in a documented area, and the place to record a new decision.
 
 ## Domain docs
 
-[`GLOSSARY.md`](GLOSSARY.md) defines the domain terms and [`docs/adr/`](docs/adr/) records the architectural decisions. Before working in an area, read the glossary and the ADRs that touch it. Use the glossary's terms in code and prose, and when a change contradicts an ADR, say so explicitly rather than overriding it silently.
+[`CONCEPTS.md`](CONCEPTS.md) defines the domain terms. Before working in an area, read it and the recorded decisions that touch it. Use its terms in code and prose, and when a change contradicts a recorded decision, say so explicitly rather than overriding it silently.
 
 ## Agent workflow
 

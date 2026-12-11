@@ -66,7 +66,7 @@ Link the issue if there is one. If the change grew past what the issue described
 
 [`CODING_STANDARDS.md`](CODING_STANDARDS.md) is the contract that code in this repository follows: error handling, when to `expect` and when to propagate, the async runtime, the grid and culling state. Review checks every change against it, and [`REVIEW.md`](REVIEW.md) says how that review behaves. Read both before writing code.
 
-[`GLOSSARY.md`](GLOSSARY.md) is the glossary. Use the words it defines, in code and in prose. A pull request that calls a burst a sequence, or tagging picking, creates work for whoever reads it next.
+[`CONCEPTS.md`](CONCEPTS.md) is the glossary. Use the words it defines, in code and in prose. A pull request that calls a burst a sequence, or tagging picking, creates work for whoever reads it next.
 
 ## AI-assisted contributions
 

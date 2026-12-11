@@ -40,7 +40,7 @@ Crash on invariant violations, never silently default, and handle runtime errors
 
 ## UI
 
-- **Vocabulary and shortcuts match Photo Mechanic.** User-facing terms come from [`GLOSSARY.md`](GLOSSARY.md); the rationale is [ADR-0001](docs/adr/0001-photo-mechanic-vocabulary.md).
+- **Vocabulary and shortcuts match Photo Mechanic.** User-facing terms come from [`CONCEPTS.md`](CONCEPTS.md); the rationale is in [Photo Mechanic vocabulary and shortcuts](docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md).
 - **Do not assume iced delivers an event or keeps a widget.** Behavior that depends on a widget staying in the tree or receiving an event (a zero-size probe, a click under an overlay, hover enter and exit on a card in the virtualized grid) is checked in a test or the running app. iced drops zero-size children, an `opaque` layer captures every press beneath it, and the virtualized grid hands widget state from card to card as it scrolls. Known traps are listed in [`docs/elm-iced-architecture-report.md`](docs/elm-iced-architecture-report.md), section "iced 0.14 gotchas".
 - **Repeating grid geometry lives on whole physical pixels.** Cell size, gap, stride and the column fit are computed in whole physical pixels at the window scale, from the one geometry that the render, hit testing and scroll anchors all read. Tests sweep fractional scales, including one with no exact `f32` value.
 - **A geometry change keeps a visible focused card visible.** Every path that changes the grid's geometry (column count, viewport height, thumbnail size) keeps a focused card that was in view before the change in view after it. Visibility is judged against the geometry the grid will actually have, which can arrive in a later viewport report than the change itself. Each such path has a test.
@@ -49,7 +49,7 @@ Crash on invariant violations, never silently default, and handle runtime errors
 
 - **Hiding never changes culling state.** Filters, burst collapse and sorting change what is on screen, not the selection: a hidden file keeps its tag, rating and color label. Only focus follows visibility.
 - **An action and its displayed state cover the whole logical unit.** A command on a file applies to everything it stands for (the members of a collapsed burst, a hidden paired file), resolved through the shared group fan-out, and the state a representative shows reflects the whole unit, partial state included.
-- **"All" covers frames still arriving.** The media view grows while a scan streams frames in. A command that applies to every frame (see *Arrivals window* in the glossary), and every index derived from the view (bursts, sort position), covers frames that arrive after it ran, not a snapshot taken when it ran.
+- **"All" covers frames still arriving.** The media view grows while a scan streams frames in. A command that applies to every frame (see *Arrivals window* in [`CONCEPTS.md`](CONCEPTS.md)), and every index derived from the view (bursts, sort position), covers frames that arrive after it ran, not a snapshot taken when it ran.
 
 ## Testing
 

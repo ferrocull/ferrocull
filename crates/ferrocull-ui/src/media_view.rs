@@ -6,9 +6,9 @@
 //! render-cache version internally, so no caller can forget to update one map
 //! or invalidate the grid cache.
 //!
-//! Data-oriented design (ADR-0003): columnar `items`, integer indices into it,
-//! and free-standing transforms over slices — no per-item entity objects, no
-//! `Rc`/`RefCell`.
+//! Data-oriented design (see `docs/data-oriented-design.md`): columnar
+//! `items`, integer indices into it, and free-standing transforms over slices
+//! (no per-item entity objects, no `Rc`/`RefCell`).
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -912,7 +912,8 @@ impl MediaView {
     }
 
     /// Split a capture-time-ordered slice of passing indices into burst runs:
-    /// maximal ≤threshold chains of length ≥3 (per `GLOSSARY.md`).
+    /// maximal ≤threshold chains of length ≥3. A pair within the threshold is
+    /// never a burst.
     fn group_bursts_in(&self, ordered: &[usize]) -> Vec<Vec<usize>> {
         let mut bursts: Vec<Vec<usize>> = Vec::new();
         let mut run: Vec<usize> = Vec::new();

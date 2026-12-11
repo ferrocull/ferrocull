@@ -1,10 +1,10 @@
 # Elm Architecture and Iced Best Practices
 
-Architectural guidance for Ferrocull's iced UI. ADR-0002 commits the UI to The Elm Architecture (TEA): a single state model, messages as pure data describing what happened, a pure `update` that returns side effects as `Task`s, and a `view` derived from state.
+Architectural guidance for Ferrocull's iced UI. The UI follows The Elm Architecture (TEA): a single state model, messages as pure data describing what happened, a pure `update` that returns side effects as `Task`s, and a `view` derived from state. State in one place and effects returned as values keep the UI testable without a window and every state change traceable to a message; I/O inside `update`, or state kept in widgets the app cannot see, breaks both.
 
 **Iced version.** This doc describes iced 0.14 (trust `Cargo.toml` over this line if they diverge). Iced's API broke sharply across versions: `Command` became `Task` in 0.13, and the `Sandbox`/`Application` traits were replaced by the functional `iced::application(...)` builder. Most tutorial code in circulation — including LLM training data — predates this; when in doubt, check docs.rs for the pinned version rather than remembered patterns.
 
-**Scope.** TEA governs the UI crate. The core data model follows data-oriented design (ADR-0003, [data-oriented-design.md](data-oriented-design.md)) — the two compose rather than conflict: `update` mutating app state is TEA-correct, not a DOD violation.
+**Scope.** TEA governs the UI crate. The core data model follows data-oriented design ([data-oriented-design.md](data-oriented-design.md)), and the two compose rather than conflict: `update` mutating app state is TEA-correct, not a DOD violation.
 
 ## 1. State Structure
 
