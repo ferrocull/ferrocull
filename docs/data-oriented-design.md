@@ -1,8 +1,8 @@
 # Data-Oriented Design Principles for Ferrocull
 
-Based on [Data-Oriented Design](https://www.dataorienteddesign.com/dodbook/) by Richard Fabian. ADR-0003 commits the core data model to these principles.
+Based on [Data-Oriented Design](https://www.dataorienteddesign.com/dodbook/) by Richard Fabian. [A recorded decision](solutions/architecture-patterns/data-oriented-core-model.md) commits the core data model to these principles.
 
-**Scope.** These principles pay off in hot paths iterating thousands of media items; in cold paths and small collections, prefer the clearest structure — "design for the measured case" cuts both ways. The UI follows The Elm Architecture (ADR-0002, [elm-iced-architecture-report.md](elm-iced-architecture-report.md)); TEA's `update` mutating app state is not a DOD violation.
+**Scope.** These principles pay off in hot paths iterating thousands of media items; in cold paths and small collections, prefer the clearest structure — "design for the measured case" cuts both ways. The UI follows The Elm Architecture ([decision](solutions/architecture-patterns/elm-architecture-on-iced.md), [elm-iced-architecture-report.md](elm-iced-architecture-report.md)); TEA's `update` mutating app state is not a DOD violation.
 
 ## Core Philosophy
 

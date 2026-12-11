@@ -109,15 +109,15 @@ Setting up, running the tests and the pre-push gate are covered in [CONTRIBUTING
 
 The markdown in this repository is the shared understanding humans and coding agents work from. If you point an agent at Ferrocull, point it at these first:
 
-| File                       | What it holds                                              |
-| -------------------------- | ---------------------------------------------------------- |
-| [`AGENTS.md`](AGENTS.md)   | the rules code in this repository follows                  |
-| [`GLOSSARY.md`](GLOSSARY.md) | the glossary: what burst, select, or paired file mean here |
-| [`PRODUCT.md`](PRODUCT.md) | who Ferrocull is for and what it refuses to become         |
-| [`DESIGN.md`](DESIGN.md)   | the visual system, down to the color tokens                |
-| [`docs/adr/`](docs/adr/)   | why the significant calls were made                        |
+| File                                 | What it holds                                              |
+| ------------------------------------ | ---------------------------------------------------------- |
+| [`AGENTS.md`](AGENTS.md)             | the rules code in this repository follows                  |
+| [`CONCEPTS.md`](CONCEPTS.md)         | the glossary: what burst, select, or paired file mean here |
+| [`PRODUCT.md`](PRODUCT.md)           | who Ferrocull is for and what it refuses to become         |
+| [`DESIGN.md`](DESIGN.md)             | the visual system, down to the color tokens                |
+| [`docs/solutions/`](docs/solutions/) | why the significant calls were made                        |
 
-The workflow around them is built on [mattpocock/skills](https://github.com/mattpocock/skills).
+`CONCEPTS.md` and `docs/solutions/` follow the conventions of [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin).
 
 ## Contributing
 

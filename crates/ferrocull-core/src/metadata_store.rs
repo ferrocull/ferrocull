@@ -3,10 +3,10 @@
 //! Owns the read precedence — field by field, a value the app has set in the
 //! database wins, and an XMP sidecar is the fallback for the fields it never
 //! set — and the culling write policy: rating, label, and tag edits persist to
-//! the database; the XMP sidecar is authored once at ingest ([ADR-0006]), not on
-//! every edit. Wraps [`MediaDatabase`] and the [`crate::xmp`] module.
-//!
-//! [ADR-0006]: docs/adr/0006-xmp-at-ingest.md
+//! the database; the XMP sidecar is authored once at ingest, not on every edit
+//! (the reasons are in
+//! `docs/solutions/architecture-patterns/xmp-sidecars-written-at-ingest.md`).
+//! Wraps [`MediaDatabase`] and the [`crate::xmp`] module.
 
 use std::path::Path;
 

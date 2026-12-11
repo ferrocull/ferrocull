@@ -18,7 +18,7 @@ Ferrocull is a FOSS culling tool in the Photo Mechanic tradition — it gets pho
 
 ## Positioning
 
-Photo Mechanic muscle memory, open source — zero relearning. Shortcuts, vocabulary, and workflow match PM conventions ([ADR-0001](docs/adr/0001-photo-mechanic-vocabulary.md)), so a PM refugee sits down and is productive immediately.
+Photo Mechanic muscle memory, open source — zero relearning. Shortcuts, vocabulary, and workflow match PM conventions ([decision](docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md)), so a PM refugee sits down and is productive immediately.
 
 ## Brand Personality
 

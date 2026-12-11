@@ -67,10 +67,10 @@ This deliberately inverts the common Rust advice to avoid `expect()`: a broken i
 
 ## Keyboard shortcuts and vocabulary
 
-Match Photo Mechanic for both shortcuts and user-facing terminology. Rationale: [ADR-0001](docs/adr/0001-photo-mechanic-vocabulary.md). Canonical terms: [`GLOSSARY.md`](GLOSSARY.md). Before binding a new chord, confirm it is free in [Photo Mechanic's shortcut list](https://docs.camerabits.com/support/solutions/articles/48000317772).
+Match Photo Mechanic for both shortcuts and user-facing terminology. Rationale: [Photo Mechanic vocabulary and shortcuts](docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md). Canonical terms: [`CONCEPTS.md`](CONCEPTS.md), the domain vocabulary to use in code, UI and prose. Before binding a new chord, confirm it is free in [Photo Mechanic's shortcut list](https://docs.camerabits.com/support/solutions/articles/48000317772).
 
 ## Architecture
 
-- UI follows The Elm Architecture (TEA) on iced — [ADR-0002](docs/adr/0002-elm-iced-architecture.md), patterns in [`docs/elm-iced-architecture-report.md`](docs/elm-iced-architecture-report.md).
-- Core data model follows data-oriented design — [ADR-0003](docs/adr/0003-data-oriented-design.md), principles in [`docs/data-oriented-design.md`](docs/data-oriented-design.md).
-- Architectural decisions are recorded in [`docs/adr/`](docs/adr/).
+- UI follows The Elm Architecture (TEA) on iced: [decision](docs/solutions/architecture-patterns/elm-architecture-on-iced.md), patterns in [`docs/elm-iced-architecture-report.md`](docs/elm-iced-architecture-report.md).
+- Core data model follows data-oriented design: [decision](docs/solutions/architecture-patterns/data-oriented-core-model.md), principles in [`docs/data-oriented-design.md`](docs/data-oriented-design.md).
+- [`docs/solutions/`](docs/solutions/) holds the project's recorded decisions and lessons (architecture, conventions), one per file, with YAML frontmatter (`module`, `tags`, `problem_type`, `applies_when`); relevant before changing a documented area, and the place to record a new decision.

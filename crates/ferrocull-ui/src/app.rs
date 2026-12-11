@@ -891,8 +891,9 @@ impl Ferrocull {
             }
         } else if !modifiers.alt() {
             // 0-5: star rating — deliberate divergence from Photo Mechanic,
-            // where unmodified digits set the color class (ADR-0001 mandates
-            // PM shortcuts; this one is an intentional exception).
+            // where unmodified digits set the color class (Ferrocull matches
+            // PM shortcuts; this is one of the exceptions recorded in
+            // docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md).
             // Shift is allowed only when the press
             // actually typed the digit (AZERTY-family layouts); a shifted
             // press that typed something else falls through to the
