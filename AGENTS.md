@@ -12,7 +12,7 @@ This is an alpha version. Do not add backwards compatibility code, cache version
 
 Never assume a clippy warning or a test failure is pre-existing: `main` is kept warning-free by CI.
 
-Prefer fixing code as clippy suggests. Suppress a lint only when the suggested fix hurts readability or correctness, with `#[expect(clippy::..., reason = "...")]`.
+Prefer fixing code as clippy suggests. Suppress a lint only when the suggested fix hurts readability or correctness — use `#[expect(clippy::...)]` rather than `#[allow(clippy::...)]` (a stale `#[expect]` warns when the lint no longer fires), always with a justifying comment.
 
 ## Toolchain
 
