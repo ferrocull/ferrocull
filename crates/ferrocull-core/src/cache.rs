@@ -318,7 +318,8 @@ fn parse_meta(contents: &str) -> Option<(CaptureTime, CaptureSettings)> {
 ///
 /// # Errors
 /// Returns the underlying `io::Error` if the path cannot be canonicalized,
-/// its metadata cannot be read, or its mtime is unavailable.
+/// its metadata cannot be read, or its mtime is unavailable, and an
+/// [`io::ErrorKind::InvalidData`] error if its mtime predates the Unix epoch.
 pub fn cache_key_from_disk(path: &Path) -> io::Result<String> {
     cache_key_from_canonical(&path.canonicalize()?)
 }
@@ -328,13 +329,20 @@ pub fn cache_key_from_disk(path: &Path) -> io::Result<String> {
 ///
 /// # Errors
 /// Returns the underlying `io::Error` if the file's metadata cannot be read or
-/// its mtime is unavailable.
+/// its mtime is unavailable, and an [`io::ErrorKind::InvalidData`] error if its
+/// mtime predates the Unix epoch.
 pub fn cache_key_from_canonical(canonical: &Path) -> io::Result<String> {
     let meta = fs::metadata(canonical)?;
     let mtime = meta.modified()?;
-    let duration = mtime
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("file mtime after UNIX_EPOCH");
+    let duration = mtime.duration_since(std::time::UNIX_EPOCH).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "mtime of {} predates the Unix epoch: {e}",
+                canonical.display()
+            ),
+        )
+    })?;
 
     let mut key_bytes = canonical.as_os_str().as_encoded_bytes().to_vec();
     key_bytes.extend_from_slice(&meta.len().to_le_bytes());
@@ -416,6 +424,20 @@ fn move_namespace(from: &Path, to: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_key_rejects_an_mtime_before_the_unix_epoch() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("shot.jpg");
+        let file = fs::File::create(&path).expect("create test file");
+        // 1969-12-31T00:00:00Z, which ext4, XFS and tmpfs store as is.
+        file.set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_hours(24))
+            .expect("set mtime before the epoch");
+
+        let error = cache_key_from_disk(&path).expect_err("pre-epoch mtime has no cache key");
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+    }
 
     #[test]
     fn sidecar_round_trips_capture_settings() {

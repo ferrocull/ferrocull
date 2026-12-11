@@ -13,6 +13,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{Mutex, mpsc},
+    time::SystemTime,
 };
 
 use ferrocull_media::FileCategory;
@@ -46,8 +47,9 @@ pub trait Input {
 
 /// Progress events emitted per file, in order (EXIF before thumbnail).
 ///
-/// A file that fails to open or read its head is logged and dropped silently —
-/// no event is emitted for it.
+/// A file that fails to open or read its head, or that falls back to an mtime
+/// outside the timestamp range, is logged and dropped: no event is emitted
+/// for it.
 pub enum Event<T> {
     /// Capture time (persisted from cache, EXIF, or mtime fallback), capture
     /// settings, and XMP sidecar are available; the input file is handed back
@@ -145,8 +147,9 @@ pub fn run<T, F>(
 
 /// Reader-pool stage: resolve the cache (hit emits both events and ends the
 /// file's pipeline), otherwise read the media body and hand it to the decode
-/// pool. Emits [`Event::ExifLoaded`]; a file that fails to read its head is
-/// logged and dropped without emitting any event.
+/// pool. Emits [`Event::ExifLoaded`]; a file that fails to read its head, or
+/// whose mtime fallback is out of range, is logged and dropped without
+/// emitting any event.
 fn read_stage<T, F>(file: T, cache: Option<&ThumbnailCache>, on_event: &F) -> Option<ReadFile>
 where
     T: Input,
@@ -209,15 +212,24 @@ where
     // Orientation rides through to the decode pool so EXIF is parsed once per
     // file. Fall back to file modification time if EXIF carries no date.
     let exif = ExifMetadata::parse(&data);
-    let capture_time = exif.capture_time.unwrap_or_else(|| {
-        let mtime = handle
-            .metadata()
-            .expect("fstat failed on an open file")
-            .modified()
-            .expect("file mtime unavailable");
-        let second = Timestamp::try_from(mtime).expect("file mtime outside the timestamp range");
-        CaptureTime::new(second, 0)
-    });
+    let capture_time = exif.capture_time.map_or_else(
+        || {
+            let mtime = handle
+                .metadata()
+                .expect("fstat failed on an open file")
+                .modified()
+                .expect("file mtime unavailable");
+            capture_time_from_mtime(mtime)
+        },
+        Ok,
+    );
+    let capture_time = match capture_time {
+        Ok(capture_time) => capture_time,
+        Err(e) => {
+            tracing::error!(path = %path.display(), error = %e, "file mtime outside the timestamp range, skipping");
+            return None;
+        }
+    };
 
     on_event(Event::ExifLoaded {
         file,
@@ -250,6 +262,13 @@ where
         capture_settings: exif.capture_settings,
         key,
     })
+}
+
+/// The capture time of a file whose EXIF carries no date: its mtime, to the
+/// second. Fails when the mtime lies outside the range a [`Timestamp`] holds,
+/// which a filesystem can store (tmpfs accepts year 10000).
+fn capture_time_from_mtime(mtime: SystemTime) -> Result<CaptureTime, jiff::Error> {
+    Timestamp::try_from(mtime).map(|second| CaptureTime::new(second, 0))
 }
 
 /// Decode-pool stage: generate the thumbnail from the pre-read bytes, cache
@@ -515,6 +534,17 @@ mod tests {
         assert_eq!(
             capture_time.subsec_nanos, 0,
             "mtime fallback has no subseconds"
+        );
+    }
+
+    #[test]
+    fn rejects_an_mtime_outside_the_timestamp_range() {
+        // 10000-01-01T00:00:00Z: tmpfs stores it, `Timestamp` cannot hold it.
+        let mtime = SystemTime::UNIX_EPOCH + std::time::Duration::from_hours(70_389_528);
+
+        assert!(
+            capture_time_from_mtime(mtime).is_err(),
+            "an out-of-range mtime is an error, not a panic"
         );
     }
 
