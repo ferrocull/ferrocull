@@ -39,12 +39,15 @@ Filesystem tests build their fixtures with `tempfile::tempdir()` and write real 
 ## Errors and Logging
 
 - **`Result<T, E>` over `Option<T>` when absence is an error condition** — `None` carries no context.
+- **Typed error enums (`thiserror`), not raw strings** — model domain errors as types the caller can match on.
 - **`anyhow` only in the binary crate** — library crates (`ferrocull-core`, `ferrocull-media`, `ferrocull-devices`, `ferrocull-ui`) expose typed `thiserror` enums; the `ferrocull` binary may use `anyhow` for top-level error reporting where nothing matches on variants.
+- **Wrap I/O errors with context** — attach the file path; a bare "Permission denied" without it is undebuggable.
+- **Never silently swallow errors** — no bare `let _ =` on fallible operations; justify any ignored result with a comment.
 
 ## Async
 
 - **Never hold a lock across an `.await`** — scope the guard so it drops before the await point.
-- **Async I/O in async contexts**: `tokio::fs`, not `std::fs`, inside async code. `crates/ferrocull-devices/clippy.toml` disallows `std::fs` in that crate.
+- **Async I/O in async contexts** — `tokio::fs`, not `std::fs`, inside async code; keep `block_on` at the edges. `crates/ferrocull-devices/clippy.toml` disallows `std::fs` in that crate.
 
 ## Defensive Programming
 
@@ -53,7 +56,9 @@ Crash on invariant violations — never silently default. Handle runtime errors 
 This deliberately inverts the common Rust advice to avoid `expect()`: a broken invariant is a bug the software cannot handle, and continuing would run the app in an undefined state. Crash with context, get the report, fix the bug — do not "recover" from what has no correct recovery. Do not rewrite invariant `expect()`s into `?` propagation.
 
 - **`expect()` for broken invariants** — When `None`/`Err` means a bug, use `.expect("reason")` to crash with context. Silent defaults (`unwrap_or_default()`) hide broken invariants.
+- **`expect` messages describe what failed, not why it shouldn't** — `.expect("index out of bounds")`, not `.expect("guard ensures valid index")`. The message appears in the panic; make it useful for debugging.
 - **`Result` + `?` for runtime errors** — When failure is a legitimate possibility (I/O, user input, external data), propagate with `?`. Don't `expect()` what can reasonably fail at runtime.
+- **Trust upstream validation** — If data was already validated (parsed, filtered, resolved from an index), don't re-validate it downstream. One check at the boundary, then trust the type/value.
 - **Trust append-only collections** — `items` is append-only and `item_index` maps paths to valid indices. After `item_index.get()` succeeds, use `items[idx]` directly — never `items.get(idx)` with a silent fallback.
 - **No guards for impossible conditions** — If the data flow guarantees a condition (e.g., a scanned file always has a parent directory and a known extension), don't add a guard. Dead branches are misleading.
 - **`map` over `filter_map` when all items pass** — If the pipeline guarantees every element satisfies the condition, use `map` + `expect`, not `filter_map` which silently drops "failures" that can't happen.
