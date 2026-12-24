@@ -32,6 +32,14 @@ fn base_name(path: &Path) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
+/// The message for a failed walk step, with the OS error that `walkdir` leaves
+/// out of its own `Display`.
+fn walk_error_message(error: &walkdir::Error) -> String {
+    error
+        .io_error()
+        .map_or_else(|| error.to_string(), |cause| format!("{error}: {cause}"))
+}
+
 /// Scan a directory recursively for media files.
 ///
 /// Returns files grouped by RAW+JPEG pairing and sidecar association.
@@ -43,7 +51,7 @@ pub fn scan_directory(root: &Path) -> Vec<ScannedFile> {
         let entry = match entry {
             Ok(e) => e,
             Err(e) => {
-                tracing::warn!(error = %e, "skipping directory entry during scan");
+                tracing::warn!(error = %walk_error_message(&e), "skipping directory entry during scan");
                 continue;
             }
         };
@@ -55,7 +63,7 @@ pub fn scan_directory(root: &Path) -> Vec<ScannedFile> {
                 sizes.insert(entry.into_path(), meta.len());
             }
             Err(e) => {
-                tracing::warn!(path = %entry.path().display(), error = %e, "skipping file with unreadable metadata");
+                tracing::warn!(path = %entry.path().display(), error = %walk_error_message(&e), "skipping file with unreadable metadata");
             }
         }
     }
@@ -160,4 +168,27 @@ fn scanned_file(paths: Vec<PathBuf>, sizes: &HashMap<PathBuf, u64>) -> Option<Sc
         sidecars,
         xmp_sidecar,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    #[test]
+    fn walk_error_message_names_the_path_and_the_os_error() {
+        let missing = "/ferrocull-no-such-directory";
+        let error = WalkDir::new(missing)
+            .into_iter()
+            .next()
+            .expect("a walk yields its root")
+            .expect_err("the root does not exist");
+        let os_error = error.io_error().map(io::Error::to_string);
+
+        let message = walk_error_message(&error);
+
+        assert!(message.contains(missing), "{message}");
+        assert!(message.contains(&os_error.unwrap()), "{message}");
+    }
 }
