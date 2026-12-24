@@ -79,22 +79,28 @@ fn xmp_base_name(parent: &Path, base: String, groups: &Groups) -> String {
     }
 }
 
-/// Preference among the XMP sidecars of one media file, lowest first.
+/// What an XMP sidecar is named after, in order of preference.
 ///
-/// The one named after the primary file comes first: it describes exactly the
-/// file that carries the culling state, and it is the name ingest writes. Then
-/// the one named after the shared basename, then one named after a paired file.
-fn xmp_rank(xmp: &Path, primary: &Path) -> u8 {
+/// The primary file comes first: it carries the culling state, and its name is
+/// the one ingest writes.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum XmpName {
+    Primary,
+    Basename,
+    PairedFile,
+}
+
+fn xmp_name(xmp: &Path, primary: &Path) -> XmpName {
     let described = xmp.file_stem().expect("XMP sidecar has no file stem");
     let names = |name: Option<&OsStr>| {
         described.eq_ignore_ascii_case(name.expect("primary file has no filename"))
     };
     if names(primary.file_name()) {
-        0
+        XmpName::Primary
     } else if names(primary.file_stem()) {
-        1
+        XmpName::Basename
     } else {
-        2
+        XmpName::PairedFile
     }
 }
 
@@ -221,11 +227,9 @@ fn scanned_file(paths: Vec<PathBuf>, sizes: &HashMap<PathBuf, u64>) -> Option<Sc
 
     paired.sort_unstable();
 
-    xmps.sort_by_key(|xmp| xmp_rank(xmp, &primary));
+    xmps.sort_by_key(|xmp| xmp_name(xmp, &primary));
     let mut xmps = xmps.into_iter();
     let xmp_sidecar = xmps.next();
-    // The others stay out of `sidecars`, so ingest neither copies nor deletes
-    // them.
     for ignored in xmps {
         tracing::warn!(
             path = %ignored.display(),
@@ -363,17 +367,44 @@ mod tests {
         let pair = ["IMG_0001.cr2", "IMG_0001.jpg"];
         for (xmps, chosen) in [
             (
-                &["IMG_0001.cr2.xmp", "IMG_0001.jpg.xmp", "IMG_0001.xmp"][..],
+                // Uppercase sorts first, so only the preference picks the RAW's.
+                &["IMG_0001.cr2.xmp", "IMG_0001.jpg.xmp", "IMG_0001.XMP"][..],
                 "IMG_0001.cr2.xmp",
             ),
             (&["IMG_0001.jpg.xmp", "IMG_0001.xmp"], "IMG_0001.xmp"),
             (&["IMG_0001.jpg.xmp"], "IMG_0001.jpg.xmp"),
+            (&["img_0001.CR2.xmp", "IMG_0001.xmp"], "img_0001.CR2.xmp"),
         ] {
             assert_eq!(
                 scan(&[&pair, xmps].concat()),
                 [file("IMG_0001.cr2", &["IMG_0001.jpg"], &[], Some(chosen))]
             );
         }
+    }
+
+    #[test]
+    fn equally_preferred_xmps_resolve_by_name() {
+        // Enough candidates that hash map order rarely picks the first name.
+        let exts = ["jpg", "png", "heic", "mov", "mp4", "tif"];
+        let media: Vec<String> = exts.iter().map(|e| format!("IMG_0001.{e}")).collect();
+        let xmps: Vec<String> = media.iter().map(|m| format!("{m}.xmp")).collect();
+        let files: Vec<&str> = ["IMG_0001.cr2"]
+            .into_iter()
+            .chain(media.iter().chain(&xmps).map(String::as_str))
+            .collect();
+
+        let scanned = scan(&files);
+
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].3.as_deref(), Some("IMG_0001.heic.xmp"));
+    }
+
+    #[test]
+    fn xmp_of_a_sidecar_stays_unpaired() {
+        assert_eq!(
+            scan(&["IMG_0001.jpg", "IMG_0001.wav", "IMG_0001.wav.xmp"]),
+            [file("IMG_0001.jpg", &[], &["IMG_0001.wav"], None)]
+        );
     }
 
     #[test]
