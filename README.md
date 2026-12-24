@@ -87,7 +87,9 @@ There is no application bundle yet, so copy the binary somewhere on your `PATH` 
 
 ### Packages
 
-There are none yet. The first tagged release will carry a prebuilt x86_64 Linux tarball, with the libraries it needs at runtime listed in the release notes.
+None are published yet. For Arch, [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) builds a `ferrocull-git` package from the main branch with `makepkg`. It fetches that branch from GitHub, so uncommitted or unmerged changes are not in the result.
+
+The first tagged release will carry a prebuilt x86_64 Linux tarball, with the libraries it needs at runtime listed in the release notes.
 
 ## Development
 
