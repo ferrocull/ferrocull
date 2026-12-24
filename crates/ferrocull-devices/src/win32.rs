@@ -49,13 +49,9 @@ const UNREADABLE_MEDIA_ERRORS: [HRESULT; 2] = [
 
 /// What reading a drive root found.
 pub(crate) enum Volume {
-    /// A filesystem Windows can read. `label` is `None` when the volume is
-    /// unlabelled, `disk_space` the total and used bytes when the size query
-    /// answered.
-    Readable {
-        label: Option<String>,
-        disk_space: Option<(u64, u64)>,
-    },
+    /// A filesystem Windows can read. Boxed because its details dwarf the
+    /// other variants.
+    Readable(Box<ReadableVolume>),
     /// Media whose filesystem Windows does not recognize.
     Unreadable,
     /// No media in the drive.
@@ -64,6 +60,14 @@ pub(crate) enum Volume {
     /// as it does when the reader is yanked between the letter enumeration and
     /// the read.
     Failed { code: i32 },
+}
+
+/// Details of a volume whose filesystem Windows can read.
+pub(crate) struct ReadableVolume {
+    /// `None` when the volume is unlabelled.
+    pub(crate) label: Option<String>,
+    /// Total and used bytes, when the size query answered.
+    pub(crate) disk_space: Option<(u64, u64)>,
 }
 
 /// Drive letters, uppercased, of every removable drive Windows has a letter
@@ -109,10 +113,10 @@ pub(crate) fn read_volume(letter: char) -> Volume {
     };
 
     match volume_information {
-        Ok(()) => Volume::Readable {
+        Ok(()) => Volume::Readable(Box::new(ReadableVolume {
             label: label(&name),
             disk_space: disk_space(&root),
-        },
+        })),
         Err(error) if EMPTY_SLOT_ERRORS.contains(&error.code()) => Volume::Empty,
         Err(error) if UNREADABLE_MEDIA_ERRORS.contains(&error.code()) => Volume::Unreadable,
         Err(error) => Volume::Failed {
