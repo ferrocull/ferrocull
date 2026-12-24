@@ -53,16 +53,21 @@ jobs:
           echo "PKG_CONFIG_PATH=/opt/libjpeg-turbo/lib64/pkgconfig" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/opt/libjpeg-turbo/lib64" >> "$GITHUB_ENV"
       # An empty prefix puts bin/ and share/ at the top of the package, so it
-      # unpacks into any prefix. The licenses have to travel with the binary.
+      # unpacks into any prefix. The project's license and those of the fonts
+      # it embeds have to travel with the binary.
       - name: Build and stage
         run: |
           make install prefix= DESTDIR="${PWD}/dist/${PACKAGE}"
           install -Dm644 -t "dist/${PACKAGE}/share/licenses/ferrocull" \
             LICENSE THIRD-PARTY-NOTICES.md crates/ferrocull-ui/assets/fonts/LICENSE-IBM-Plex.txt
+      # Files only. With directory entries, unpacking into ~/.local would reset
+      # the modes of its directories and replace the ones that are symlinks.
       - name: Pack
         run: |
-          tar --create --gzip --owner=0 --group=0 --numeric-owner \
-            --directory=dist --file="dist/${PACKAGE}.tar.gz" "$PACKAGE"
+          cd dist
+          find "$PACKAGE" -type f -print0 | sort --zero-terminated |
+            tar --create --gzip --owner=0 --group=0 --numeric-owner \
+              --null --files-from=- --file="${PACKAGE}.tar.gz"
       # Read from the binary, so the notes cannot drift from what it links. The
       # loader tolerates a missing WEAK version, so those are no requirement.
       - name: Write the release notes
@@ -86,10 +91,11 @@ jobs:
 
           ${libraries}
 
-          It needs **glibc ${glibc} or newer** and **libjpeg-turbo ${turbojpeg} or newer**. libjpeg-turbo 2 has the same \`libturbojpeg.so.0\` file name but is too old, and several distributions still ship it. The [upstream packages](https://github.com/libjpeg-turbo/libjpeg-turbo/releases) install to \`/opt/libjpeg-turbo\`, where the loader does not look by default, so point it there:
+          It needs **glibc ${glibc} or newer** and **libjpeg-turbo ${turbojpeg} or newer**. libjpeg-turbo 2 has the same \`libturbojpeg.so.0\` file name but is too old, and several distributions still ship it. The [upstream packages](https://github.com/libjpeg-turbo/libjpeg-turbo/releases) install to \`/opt/libjpeg-turbo\`, where the loader does not look by default, so register that directory:
 
           \`\`\`sh
-          LD_LIBRARY_PATH=/opt/libjpeg-turbo/lib64 ferrocull
+          echo /opt/libjpeg-turbo/lib64 | sudo tee /etc/ld.so.conf.d/libjpeg-turbo.conf
+          sudo ldconfig
           \`\`\`
 
           Loaded while running: libxkbcommon and the Wayland or X11 client libraries, which a desktop session normally has. Detecting cards goes through UDisks2, and the file dialogs through an XDG desktop portal.
@@ -113,10 +119,17 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: release
+      # --verify-tag only asks whether the tag exists. One moved during the
+      # build would otherwise carry a binary built from another commit.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          tagged=$(gh api "repos/${GH_REPO}/commits/${GITHUB_REF}" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} now points to ${tagged}, but this run built ${GITHUB_SHA}"
+            exit 1
+          fi
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "$GITHUB_REF_NAME" --notes-file notes.md ferrocull-*.tar.gz
