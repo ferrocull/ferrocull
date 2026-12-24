@@ -87,7 +87,7 @@ There is no application bundle yet, so copy the binary somewhere on your `PATH` 
 
 ### Packages
 
-There are none yet.
+There are none yet. The first tagged release will carry a prebuilt x86_64 Linux tarball, with the libraries it needs at runtime listed in the release notes.
 
 ## Development
 
