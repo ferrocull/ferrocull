@@ -180,7 +180,6 @@ mod tests {
 
     use super::*;
 
-    /// Writes a file of `size` bytes, creating its folders.
     fn write_file(path: &Path, size: usize) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![0; size]).unwrap();
