@@ -73,7 +73,9 @@ check() {
 
 package() {
   cd ferrocull
-  make install prefix=/usr DESTDIR="$pkgdir"
+  # -o: the Makefile compares timestamps, so in a reused source tree it could
+  # rebuild here, without the settings from build().
+  make -o target/release/ferrocull install prefix=/usr DESTDIR="$pkgdir"
   install -Dm644 THIRD-PARTY-NOTICES.md crates/ferrocull-ui/assets/fonts/LICENSE-IBM-Plex.txt \
     -t "$pkgdir/usr/share/licenses/$pkgname"
 }
