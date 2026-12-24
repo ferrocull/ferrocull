@@ -1,0 +1,81 @@
+pkgname=ferrocull-git
+pkgver=r99.ef88d90
+pkgrel=1
+pkgdesc='Keyboard-driven photo culling and verified card ingest'
+arch=('x86_64')
+url='https://github.com/ferrocull/ferrocull'
+# MIT and OFL-1.1 cover the icons and fonts embedded in the binary.
+license=('Apache-2.0 AND MIT AND OFL-1.1')
+depends=(
+  'glibc'
+  'hicolor-icon-theme'
+  'libgcc'
+  'libjpeg-turbo>=3'
+  'sqlite'
+  # Needed to build. The linker drops it from the binary until something calls
+  # scan_cameras(), and from then on ferrocull would not start without it.
+  'libgphoto2'
+  # Loaded at runtime, so they do not show up in the binary's linked libraries.
+  'libx11'
+  'libxcb'
+  'libxcursor'
+  'libxi'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'wayland'
+  # Reached over D-Bus: the folder picker and card detection.
+  'udisks2'
+  'xdg-desktop-portal'
+)
+# Any provider of a nightly cargo works. With rustup, the repository's
+# rust-toolchain.toml selects and installs the toolchain.
+makedepends=(
+  'cargo-nightly'
+  'clang'
+  'git'
+)
+optdepends=(
+  'libglvnd: GPU rendering through OpenGL'
+  'vulkan-icd-loader: GPU rendering through Vulkan'
+)
+provides=("ferrocull=$pkgver")
+conflicts=('ferrocull')
+source=("ferrocull::git+$url.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd ferrocull
+  printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd ferrocull
+  cargo fetch --locked --target host-tuple
+}
+
+build() {
+  cd ferrocull
+  export CARGO_TARGET_DIR=target
+  # Link the system SQLite instead of the copy bundled for other platforms.
+  export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
+  cargo build --frozen --release
+}
+
+check() {
+  cd ferrocull
+  export CARGO_TARGET_DIR=target
+  export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
+  # An opt-level in makepkg's RUSTFLAGS turns off the debug assertions that
+  # the tests rely on.
+  export RUSTFLAGS="$RUSTFLAGS -C debug-assertions=on"
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd ferrocull
+  # -o: the Makefile compares timestamps, so in a reused source tree it could
+  # rebuild here, without the settings from build().
+  make -o target/release/ferrocull install prefix=/usr DESTDIR="$pkgdir"
+  install -Dm644 THIRD-PARTY-NOTICES.md crates/ferrocull-ui/assets/fonts/LICENSE-IBM-Plex.txt \
+    -t "$pkgdir/usr/share/licenses/$pkgname"
+}
