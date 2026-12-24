@@ -79,11 +79,14 @@ Packagers can stage the tree with `make install prefix=/usr DESTDIR=$pkgdir`. `D
 
 ```sh
 brew install libgphoto2 jpeg-turbo
-cargo build --release
-./target/release/ferrocull
+make app
 ```
 
-There is no application bundle yet, so copy the binary somewhere on your `PATH` and launch it from a terminal.
+That builds the release binary and wraps it in `target/release/osx/Ferrocull.app`. Drag it to `/Applications` and launch it from there.
+
+The bundle is for the Mac that built it. It loads libjpeg-turbo from that machine's Homebrew and is not signed for distribution, so do not expect a copy to run on another Mac.
+
+To launch it from a terminal instead, run `./target/release/ferrocull`.
 
 ### Packages
 
