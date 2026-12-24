@@ -87,7 +87,7 @@ There is no application bundle yet, so copy the binary somewhere on your `PATH` 
 
 ### Packages
 
-There are none yet.
+None are published yet. For Arch, [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) builds a `ferrocull-git` package from the main branch with `makepkg`. It fetches that branch from GitHub, so uncommitted or unmerged changes are not in the result.
 
 ## Development
 
