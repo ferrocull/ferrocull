@@ -171,10 +171,20 @@ fn scanned_file(paths: Vec<PathBuf>, sizes: &HashMap<PathBuf, u64>) -> Option<Sc
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "synchronous tests write their fixtures with no runtime to stall"
+)]
 mod tests {
-    use std::io;
+    use std::{collections::BTreeMap, fs, io};
 
     use super::*;
+
+    /// Writes a file of `size` bytes, creating its folders.
+    fn write_file(path: &Path, size: usize) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![0; size]).unwrap();
+    }
 
     #[test]
     fn walk_error_message_names_the_path_and_the_os_error() {
@@ -190,5 +200,63 @@ mod tests {
 
         assert!(message.contains(missing), "{message}");
         assert!(message.contains(&os_error.unwrap()), "{message}");
+    }
+
+    #[test]
+    fn scan_directory_groups_files_across_nested_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let shoot = root.path().join("DCIM").join("100NIKON");
+        let raw = shoot.join("DSC_0001.NEF");
+        let jpeg = shoot.join("DSC_0001.JPG");
+        let xmp = shoot.join("DSC_0001.xmp");
+        let deep = root.path().join("a/b/c/d/海辺.jpg");
+        write_file(&raw, 300);
+        write_file(&jpeg, 200);
+        write_file(&xmp, 100);
+        write_file(&deep, 50);
+        write_file(&shoot.join("notes.txt"), 10);
+        fs::create_dir(root.path().join("empty")).unwrap();
+
+        let mut files = scan_directory(root.path());
+        files.sort_unstable_by_key(|file| file.size);
+
+        let [photo, group] = files.as_slice() else {
+            panic!("expected two groups, got {files:?}");
+        };
+        assert_eq!(photo.path, deep);
+        assert_eq!(photo.size, 50);
+        assert_eq!(photo.media_type, FileCategory::Photo);
+        assert!(photo.paired.is_empty(), "{photo:?}");
+        assert_eq!(photo.xmp_sidecar, None);
+        assert_eq!(group.path, raw);
+        assert_eq!(group.size, 300);
+        assert_eq!(group.media_type, FileCategory::Raw);
+        assert_eq!(group.paired, [jpeg]);
+        assert_eq!(group.xmp_sidecar, Some(xmp));
+        assert!(group.sidecars.is_empty(), "{group:?}");
+    }
+
+    /// `walkdir` lists a folder through a 32 KiB buffer on Windows and Linux.
+    /// These names take at least 80 bytes per entry there, so the listing
+    /// needs more than one read.
+    #[test]
+    fn scan_directory_finds_every_file_of_a_large_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let expected: BTreeMap<PathBuf, u64> = (0..600_u16)
+            .map(|index| {
+                let name = format!("{index:04}_{}.jpg", "x".repeat(50));
+                write_file(&root.path().join(&name), usize::from(index));
+                (root.path().join(name), u64::from(index))
+            })
+            .collect();
+
+        let files = scan_directory(root.path());
+
+        assert_eq!(files.len(), expected.len());
+        let found: BTreeMap<PathBuf, u64> = files
+            .into_iter()
+            .map(|file| (file.path, file.size))
+            .collect();
+        assert_eq!(found, expected);
     }
 }
