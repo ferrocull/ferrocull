@@ -60,7 +60,8 @@ fn device(letter: char, volume: win32::Volume) -> Option<StorageDevice> {
             total_bytes: None,
             used_bytes: None,
         }),
-        win32::Volume::Readable { label, disk_space } => {
+        win32::Volume::Readable(readable) => {
+            let win32::ReadableVolume { label, disk_space } = *readable;
             let (total_bytes, used_bytes) = disk_space.unzip();
 
             Some(StorageDevice {
@@ -243,7 +244,10 @@ fn parse_unmount_error(stderr: &str) -> UnmountError {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use crate::{DeviceEvent, Filesystem, StorageDevice, win32::Volume};
+    use crate::{
+        DeviceEvent, Filesystem, StorageDevice,
+        win32::{ReadableVolume, Volume},
+    };
 
     fn mounted(name: &str) -> StorageDevice {
         StorageDevice {
@@ -300,10 +304,10 @@ mod tests {
 
     #[test]
     fn labelled_volume_keeps_its_label_and_sizes() {
-        let volume = Volume::Readable {
+        let volume = Volume::Readable(Box::new(ReadableVolume {
             label: Some(String::from("EOS_DIGITAL")),
             disk_space: Some((64_000_000_000, 1_000_000)),
-        };
+        }));
 
         let device = super::device('E', volume).expect("readable volume dropped");
 
@@ -319,10 +323,10 @@ mod tests {
 
     #[test]
     fn unlabelled_volume_is_named_after_its_drive_letter() {
-        let volume = Volume::Readable {
+        let volume = Volume::Readable(Box::new(ReadableVolume {
             label: None,
             disk_space: Some((64_000_000_000, 1_000_000)),
-        };
+        }));
 
         let device = super::device('E', volume).expect("readable volume dropped");
 
@@ -331,10 +335,10 @@ mod tests {
 
     #[test]
     fn volume_without_a_size_query_reads_as_unknown_sizes() {
-        let volume = Volume::Readable {
+        let volume = Volume::Readable(Box::new(ReadableVolume {
             label: Some(String::from("EOS_DIGITAL")),
             disk_space: None,
-        };
+        }));
 
         let device = super::device('E', volume).expect("readable volume dropped");
 

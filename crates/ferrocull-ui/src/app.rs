@@ -1094,7 +1094,7 @@ fn spawn_thumbnail_sipper(
                     } => ScanEvent::ExifLoaded {
                         file: Box::new(file.0),
                         capture_time,
-                        capture_settings,
+                        capture_settings: Box::new(capture_settings),
                         xmp,
                     },
                     scan::Event::ThumbnailReady { path, result } => {
@@ -1343,7 +1343,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                         state.handle_exif_loaded(
                             *file,
                             capture_time,
-                            capture_settings,
+                            *capture_settings,
                             xmp.as_ref(),
                         );
                     }
