@@ -50,7 +50,7 @@ What is not there yet:
 
 - RAW previews come from the JPEG the camera embedded in the file. That makes a card load fast, and the cost is that zoom stops where the camera's preview stops.
 - Videos are copied and renamed on ingest, but they are not thumbnailed and they do not play.
-- Tethered cameras are detected and listed as sources, but they cannot be scanned or ingested from yet.
+- Tethered cameras are not detected. A camera plugged in over USB is listed on its own only when it shows up as a removable drive, the way a card does.
 - Windows is untested. There is a device backend for it, nothing more.
 - It is not a digital asset manager and not an editor, by design.
 
@@ -90,7 +90,9 @@ To launch it from a terminal instead, run `./target/release/ferrocull`.
 
 ### Packages
 
-There are none yet.
+None are published yet. For Arch, [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) builds a `ferrocull-git` package from the main branch with `makepkg`. It fetches that branch from GitHub, so uncommitted or unmerged changes are not in the result.
+
+The first tagged release will carry a prebuilt x86_64 Linux tarball, with the libraries it needs at runtime listed in the release notes.
 
 ## Development
 

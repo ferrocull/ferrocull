@@ -312,13 +312,14 @@ use iced::keyboard::{Key, Modifiers};
 /// batch.
 #[derive(Debug, Clone)]
 pub(crate) enum ScanEvent {
-    /// EXIF resolved; carries what item construction needs. `file` is boxed to
-    /// keep the enum near the size of its `ThumbnailCached` variant
-    /// (`clippy::large_enum_variant`): batches are mostly thumbnail events.
+    /// EXIF resolved; carries what item construction needs. `file` and
+    /// `capture_settings` are boxed to keep the enum near the size of its
+    /// `ThumbnailCached` variant (`clippy::large_enum_variant`,
+    /// `variant_size_differences`): batches are mostly thumbnail events.
     ExifLoaded {
         file: Box<ScannedFile>,
         capture_time: CaptureTime,
-        capture_settings: CaptureSettings,
+        capture_settings: Box<CaptureSettings>,
         xmp: Option<Metadata>,
     },
     /// The file's thumbnail is on disk (freshly generated or a cache hit), or
