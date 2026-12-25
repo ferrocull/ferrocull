@@ -2365,15 +2365,15 @@ mod tests {
         generate_photo_thumbnail(&tiff, Orientation::Normal, 32).expect("decode large tiff");
     }
 
-    /// An uncompressed 16-bit TIFF in one strip, without its pixels: RGB if it
-    /// has 3 `samples`, and CMYK if it has 4.
+    /// An uncompressed 16-bit TIFF in one strip, without its pixels: gray, RGB or
+    /// CMYK, by its number of `samples`.
     fn tiff_without_pixels(width: u32, height: u32, samples: u32) -> Vec<u8> {
         tiff_header(&[
             (256, 4, 1, width),
             (257, 4, 1, height),
             (258, 3, 1, 16),
             (259, 3, 1, 1),
-            (262, 3, 1, if samples == 4 { 5 } else { 2 }),
+            (262, 3, 1, [1, 1, 2, 5][samples as usize - 1]),
             (273, 4, 1, tiff_data_offset(9)),
             (277, 3, 1, samples),
             (278, 4, 1, height),
@@ -2437,6 +2437,13 @@ mod tests {
                 10_600,
                 4,
                 "image of 16000x10600 pixels takes 2374528000 bytes, over the limit of 2147483648 bytes",
+            ),
+            // Within both as gray, but not with its copy as RGB.
+            (
+                22_000,
+                20_000,
+                1,
+                "image of 22000x20000 pixels takes 2200000000 bytes, over the limit of 2147483648 bytes",
             ),
         ] {
             let tiff = tiff_without_pixels(width, height, samples);

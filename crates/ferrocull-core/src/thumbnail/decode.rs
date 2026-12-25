@@ -513,9 +513,13 @@ fn open_image(
             _ => bytes,
         };
         let buffers = buffer.saturating_add(strip_memory);
+        // Once the decoder is gone, the image is copied as RGB.
+        let rgb = u64::from(width)
+            .saturating_mul(height.into())
+            .saturating_mul(3);
         check_memory(
             (width, height),
-            bytes.saturating_add(buffers),
+            bytes.saturating_add(buffers.max(rgb)),
             PIXELS.total() as u64,
         )?;
         // It takes the rest of its limit for the most that a strip may be said
