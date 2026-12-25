@@ -117,6 +117,8 @@ pub enum Error {
     TiffListTooLong { count: u32, limit: u32 },
     #[error("image of {width}x{height} pixels has a side over the limit of {limit}")]
     ImageTooLong { width: u32, height: u32, limit: u32 },
+    #[error("planar TIFF of {height} rows in tiles of {tile_height} is not supported")]
+    PlanarTiffTiles { height: u32, tile_height: u32 },
     #[error("strips of a TIFF add up to {read} bytes in a file of {length} bytes")]
     TiffStripsTooLarge { read: u64, length: u64 },
     #[error("a photo cannot be in the {0:?} format")]
@@ -2306,6 +2308,90 @@ mod tests {
                 result.expect_err("decode a wide tile").to_string(),
                 "strips of a TIFF unpack to 1342177280 bytes, over the limit of 536870912 bytes"
             );
+        }
+    }
+
+    /// An uncompressed TIFF of `size`, with one plane for each of its `samples` if
+    /// it `is_planar`, in tiles of `tile` or, without, in strips of 16 rows.
+    fn tiff_with_planes(
+        size: (u32, u32),
+        samples: u32,
+        is_planar: bool,
+        tile: Option<(u32, u32)>,
+    ) -> Vec<u8> {
+        let (across, rows) = tile.unwrap_or((size.0, 16));
+        // What each chunk has of the samples of a pixel.
+        let (planes, depth) = if is_planar {
+            (samples, 1)
+        } else {
+            (1, samples)
+        };
+        let chunks = size.0.div_ceil(across) * size.1.div_ceil(rows) * planes;
+        assert!(chunks > 1, "one chunk has its offset in the table");
+        let length = across * rows * depth;
+        let after = tiff_data_offset(if tile.is_some() { 11 } else { 10 });
+        let mut entries = vec![
+            (256, 4, 1, size.0),
+            (257, 4, 1, size.1),
+            (258, 3, 1, 8),
+            (259, 3, 1, 1),
+            (262, 3, 1, if samples == 1 { 1 } else { 2 }),
+            (277, 3, 1, samples),
+            (284, 3, 1, if is_planar { 2 } else { 1 }),
+        ];
+        let lengths = after + 4 * chunks;
+        if tile.is_some() {
+            entries.extend([
+                (322, 4, 1, across),
+                (323, 4, 1, rows),
+                (324, 4, chunks, after),
+                (325, 4, chunks, lengths),
+            ]);
+        } else {
+            entries.extend([
+                (273, 4, chunks, after),
+                (278, 4, 1, rows),
+                (279, 4, chunks, lengths),
+            ]);
+        }
+        let mut tiff = tiff_header(&entries);
+        let data = after + 8 * chunks;
+        tiff.extend((0..chunks).flat_map(|chunk| (data + chunk * length).to_le_bytes()));
+        tiff.extend(length.to_le_bytes().repeat(chunks as usize));
+        tiff.resize(tiff.len() + (chunks * length) as usize, 0);
+        tiff
+    }
+
+    #[test]
+    fn the_tiles_of_a_planar_tiff_have_to_end_with_the_image() {
+        let tile = Some((16, 16));
+        for tiff in [
+            tiff_with_planes((20, 32), 3, true, tile),
+            tiff_with_planes((20, 20), 3, true, None),
+            tiff_with_planes((20, 20), 3, false, tile),
+            tiff_with_planes((20, 20), 1, true, tile),
+        ] {
+            generate_photo_thumbnail(&tiff, Orientation::Normal, 32).expect("decode planes");
+            let preview = preview_of("IMG_0001.TIF", &tiff).expect("extract preview");
+            assert_eq!(preview, tiff);
+            image::load_from_memory(&preview).expect("decode preview");
+        }
+
+        for size in [(20, 20), (32, 20), (20, 10)] {
+            let tiff = tiff_with_planes(size, 3, true, tile);
+            for result in [
+                generate_photo_thumbnail(&tiff, Orientation::Normal, 32),
+                preview_of("IMG_0001.TIF", &tiff),
+            ] {
+                let error = result.expect_err("accept tiles past the image");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "planar TIFF of {} rows in tiles of 16 is not supported",
+                        size.1
+                    )
+                );
+            }
         }
     }
 
