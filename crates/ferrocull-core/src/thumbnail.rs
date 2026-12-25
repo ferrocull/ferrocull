@@ -135,9 +135,9 @@ pub enum Error {
 ///
 /// Returns JPEG bytes. For a photo with orientation == 1, returns the original
 /// file bytes directly (zero decode). Otherwise decodes, orients, and re-encodes,
-/// as it does with a file too large to return, or for the caller to decode, or
-/// only safe to decode with the limits here. A JPEG or WebP too large to return
-/// is an error.
+/// as it does with a file too large to return or only safe to decode with the
+/// limits here, and with a TIFF too large for the caller to decode. A JPEG or
+/// WebP too large to return is an error.
 ///
 /// For RAW files, extracts the largest embedded JPEG preview.
 pub fn extract_largest_preview(path: &Path) -> Result<Vec<u8>, Error> {

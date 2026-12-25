@@ -16,7 +16,7 @@ use super::{Error, webp};
 use crate::memory_budget::{COEFFICIENTS, PIXELS};
 
 /// Most bytes the `image` crate may allocate for the pixels and buffers of one
-/// image. Its own default, which the size of all images has to fit.
+/// image that is not a TIFF. Its own default.
 const MAX_IMAGE_MEMORY: u64 = 512 * 1024 * 1024;
 
 /// Most bytes for the pixels of a TIFF. Photos are exported to it at 16 bits,
@@ -63,8 +63,8 @@ pub(super) struct Checked {
     max_read: u64,
     /// Bytes that a TIFF decoder allocates for one strip or tile.
     strip_memory: u64,
-    /// Whether a decoder without `max_read`, and with the default limit of the
-    /// `image` crate, may have the file too.
+    /// Whether a decoder without `max_read` may have the file too, and for a
+    /// TIFF, whether one with the default limit of the `image` crate may.
     pub(super) is_safe_as_is: bool,
 }
 
@@ -304,10 +304,11 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         Vec::new()
     };
     let shared = tables.len() as u64;
+    // A strip said to go past the end is read up to it.
+    let read_of = |size: u64| size.min(length) + shared;
     let read = sizes
         .iter()
-        // A strip said to go past the end is read up to it.
-        .map(|size| size.min(&length) + shared)
+        .map(|size| read_of(*size))
         .fold(0, u64::saturating_add);
     if read > max_read {
         return Err(Error::TiffStripsTooLarge { read, length });
@@ -315,7 +316,7 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     let mut strip_memory = strip_row;
     if is_jpeg {
         // Only a JPEG is copied to memory to be decoded.
-        let copy = longest.min(length) + shared;
+        let copy = read_of(longest);
         // Some encoders pad a strip to whole blocks.
         let padded = |side: u32| side.checked_next_multiple_of(32).unwrap_or(side);
         let limits = (padded(strip_width), padded(strip_height));
@@ -379,14 +380,7 @@ fn strip_jpeg_samples(
     let samples = u64::from(info.components)
         * u64::from(frame.0.next_multiple_of(32))
         * u64::from(frame.1.next_multiple_of(32));
-    if samples > MAX_IMAGE_MEMORY {
-        return Err(Error::ImageTooLarge {
-            width: frame.0,
-            height: frame.1,
-            bytes: samples,
-            limit: MAX_IMAGE_MEMORY,
-        });
-    }
+    check_memory(frame, samples, MAX_IMAGE_MEMORY)?;
     Ok(samples)
 }
 
@@ -401,6 +395,19 @@ fn check_sides(width: u32, height: u32) -> Result<(), Error> {
             width,
             height,
             limit: MAX_SIDE,
+        });
+    }
+    Ok(())
+}
+
+/// Fail if an image takes more than `limit` bytes.
+fn check_memory((width, height): (u32, u32), bytes: u64, limit: u64) -> Result<(), Error> {
+    if bytes > limit {
+        return Err(Error::ImageTooLarge {
+            width,
+            height,
+            bytes,
+            limit,
         });
     }
     Ok(())
@@ -458,8 +465,7 @@ impl<R: Seek> Seek for Metered<R> {
 }
 
 /// Open `source` with the `image` crate. For a JPEG this copies all of it. For
-/// a PNG, `png_metadata` is the most bytes to take. Also returns the bytes that
-/// a TIFF decoder allocates besides the pixels.
+/// a PNG, `png_metadata` is the most bytes to take.
 fn open_image(
     source: &mut (impl BufRead + Seek),
     png_metadata: u64,
@@ -483,60 +489,49 @@ fn open_image(
     };
     let mut reader = ImageReader::with_format(source, format);
 
-    let max_alloc = if format == ImageFormat::Png {
+    let max_header = if format == ImageFormat::Png {
         png_metadata
     } else {
         MAX_IMAGE_MEMORY
     };
-    reader.limits(image_limits(max_alloc));
+    reader.limits(image_limits(max_header));
     let mut decoder = reader
         .into_decoder()
-        .map_err(|e| buffers_error(e, max_alloc))?;
+        .map_err(|e| buffers_error(e, max_header))?;
 
     let (width, height) = decoder.dimensions();
     check_sides(width, height)?;
     let bytes = decoder.total_bytes();
-    let check_memory = |needed, limit| {
-        if needed > limit {
-            return Err(Error::ImageTooLarge {
-                width,
-                height,
-                bytes: needed,
-                limit,
-            });
-        }
-        Ok(())
+    let (tiff_buffers, max_alloc) = if format == ImageFormat::Tiff {
+        check_memory((width, height), bytes, MAX_TIFF_MEMORY)?;
+        // The decoder unpacks to a buffer of the size of the image, with four
+        // samples for the three of an image in CMYK.
+        let buffer = match decoder.original_color_type() {
+            ExtendedColorType::Cmyk8 | ExtendedColorType::Cmyk16 => {
+                bytes.saturating_mul(4).div_ceil(3)
+            }
+            _ => bytes,
+        };
+        let buffers = buffer.saturating_add(strip_memory);
+        check_memory(
+            (width, height),
+            bytes.saturating_add(buffers),
+            PIXELS.total() as u64,
+        )?;
+        // It takes the rest of its limit for the most that a strip may be said
+        // to have, and allocates none of it. An uncompressed image can be one
+        // strip.
+        (buffers, buffer + MAX_UNPACKED)
+    } else {
+        check_memory((width, height), bytes, MAX_IMAGE_MEMORY)?;
+        (0, MAX_IMAGE_MEMORY - bytes)
     };
-    if format != ImageFormat::Tiff {
-        check_memory(bytes, MAX_IMAGE_MEMORY)?;
-        let left = MAX_IMAGE_MEMORY - bytes;
-        decoder.set_limits(image_limits(left))?;
-        return Ok(Opened {
-            decoder,
-            format,
-            tiff_buffers: 0,
-            left,
-        });
-    }
-
-    check_memory(bytes, MAX_TIFF_MEMORY)?;
-    // The decoder unpacks to a buffer of the size of the image, with four samples
-    // for the three of an image in CMYK.
-    let buffer = match decoder.original_color_type() {
-        ExtendedColorType::Cmyk8 | ExtendedColorType::Cmyk16 => bytes.saturating_mul(4).div_ceil(3),
-        _ => bytes,
-    };
-    let tiff_buffers = buffer.saturating_add(strip_memory);
-    check_memory(bytes.saturating_add(tiff_buffers), PIXELS.total() as u64)?;
-    // It takes the rest of its limit for the most that a strip may be said to
-    // have, and allocates none of it. An uncompressed image can be one strip.
-    let left = buffer + MAX_UNPACKED;
-    decoder.set_limits(image_limits(left))?;
+    decoder.set_limits(image_limits(max_alloc))?;
     Ok(Opened {
         decoder,
         format,
         tiff_buffers,
-        left,
+        max_alloc,
     })
 }
 
@@ -547,7 +542,7 @@ struct Opened<D> {
     /// Bytes that the decoder of a TIFF allocates besides the pixels.
     tiff_buffers: u64,
     /// The limit given to the decoder for all but the pixels.
-    left: u64,
+    max_alloc: u64,
 }
 
 fn image_limits(max_alloc: u64) -> image::Limits {
@@ -699,10 +694,12 @@ impl FullSize {
         work: impl FnOnce(DynamicImage) -> Result<T, Error>,
     ) -> Result<T, Error> {
         PIXELS.with(self.stored + self.buffers.max(extra), || {
-            let Opened { decoder, left, .. } = open_image(source, self.png_metadata)?;
+            let Opened {
+                decoder, max_alloc, ..
+            } = open_image(source, self.png_metadata)?;
             let img = COEFFICIENTS
                 .with(self.coefficients, || DynamicImage::from_decoder(decoder))
-                .map_err(|e| buffers_error(e, left))?;
+                .map_err(|e| buffers_error(e, max_alloc))?;
             work(img)
         })
     }
