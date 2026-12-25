@@ -18,7 +18,7 @@ Any open issue is up for grabs. For one that involves a design call or a trade-o
 
 Install the native dependencies first: they are listed in the [README's install section](README.md#install), along with the libjpeg-turbo version caveat that catches most people out. [`.github/workflows/ci.yml`](.github/workflows/ci.yml) shows exactly how CI installs them.
 
-A dated Rust nightly is pinned by `rust-toolchain.toml`, so rustup fetches the right toolchain on the first build. After that `cargo run` behaves as you would expect.
+A stable Rust version is pinned by `rust-toolchain.toml`, so rustup fetches the right toolchain on the first build. After that `cargo run` behaves as you would expect.
 
 You do not need a camera, or even a card, to work on Ferrocull. Add a folder of images as a source and everything except device discovery behaves the same.
 
@@ -40,9 +40,9 @@ Prefer fixing what clippy suggests. If a lint is wrong for a particular piece of
 
 ## Bumping the toolchain
 
-The date in `rust-toolchain.toml` picks the compiler for local builds, CI and releases, and for the Arch package when rustup provides cargo. A new nightly can add or tighten a lint, so the bump gets its own pull request, along with whatever fixes it needs. That way only that pull request fails.
+The version in `rust-toolchain.toml` picks the compiler for local builds, CI and releases, and for the Arch package when rustup provides cargo. A new Rust release can add or tighten a lint, so the bump gets its own pull request, along with whatever fixes it needs. That way only that pull request fails.
 
-Renovate is configured to propose a bump each month. To do one by hand, set `channel` to a newer `nightly-YYYY-MM-DD`, then run the gate above. rustup downloads the new nightly on the first command.
+Renovate is set up to propose a bump when a stable version comes out. To do one by hand, set `channel` to the new version, then run the gate above. rustup downloads it on the first command.
 
 ## Commits
 
