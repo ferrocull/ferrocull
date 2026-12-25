@@ -407,17 +407,20 @@ fn delete_after_ingest_spares_a_foreign_source_xmp() {
         (FOREIGN_XMP.to_vec(), false),
         (truncated, false),
         (edited, false),
+        (b"\xff not UTF-8".to_vec(), false),
     ] {
-        let fx = Fixture::new();
-        let xmp = fx.card.join("IMG_0001.xmp");
-        fs::write(&xmp, &content).expect("failed to write source XMP");
-        let mut job = fx.job(true);
-        job.files[0].xmp_sidecar = Some(xmp.clone());
+        for name in ["IMG_0001.xmp", "IMG_0001.CR2.xmp"] {
+            let fx = Fixture::new();
+            let xmp = fx.card.join(name);
+            fs::write(&xmp, &content).expect("failed to write source XMP");
+            let mut job = fx.job(true);
+            job.files[0].xmp_sidecar = Some(xmp.clone());
 
-        let success = single_success(run(&job));
+            let success = single_success(run(&job));
 
-        assert!(success.source_deleted, "the photo itself was copied");
-        assert_eq!(!xmp.exists(), deleted, "{}", content.escape_ascii());
+            assert!(success.source_deleted, "the photo itself was copied");
+            assert_eq!(!xmp.exists(), deleted, "{}", content.escape_ascii());
+        }
     }
 }
 
