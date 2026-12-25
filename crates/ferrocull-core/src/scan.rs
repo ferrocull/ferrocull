@@ -573,7 +573,10 @@ mod tests {
         // succeeding second run proves the cached thumbnail was reused.
         let corrupt = vec![0u8; usize::try_from(len).expect("length fits usize")];
         std::fs::write(&path, &corrupt).expect("overwrite pixels");
-        File::open(&path)
+        // Windows sets a file time only through a writable handle.
+        File::options()
+            .write(true)
+            .open(&path)
             .expect("reopen for mtime")
             .set_modified(mtime)
             .expect("restore mtime");
@@ -650,7 +653,10 @@ mod tests {
         // settings can only come from the cache sidecar.
         let corrupt = vec![0u8; usize::try_from(stat.len()).expect("length fits usize")];
         std::fs::write(&path, &corrupt).expect("overwrite pixels");
-        File::open(&path)
+        // Windows sets a file time only through a writable handle.
+        File::options()
+            .write(true)
+            .open(&path)
             .expect("reopen for mtime")
             .set_modified(mtime)
             .expect("restore mtime");
