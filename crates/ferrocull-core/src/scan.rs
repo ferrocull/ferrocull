@@ -10,7 +10,7 @@
 
 use std::{
     fs::File,
-    io::{self, Read},
+    io::{self, BufReader, Read},
     path::{Path, PathBuf},
     sync::{Mutex, mpsc},
     time::SystemTime,
@@ -20,11 +20,13 @@ use ferrocull_media::FileCategory;
 use jiff::Timestamp;
 
 use crate::{
-    READ_CONCURRENCY,
+    READ_CONCURRENCY, bounded_read,
     cache::{self, ThumbnailCache},
     media::{CaptureSettings, CaptureTime},
+    memory_budget::{GIB, MemoryBudget, Reservation},
     thumbnail::{
-        self, ExifMetadata, Orientation, generate_photo_thumbnail, generate_raw_with_preread,
+        self, EXIF_HEAD_SIZE, ExifMetadata, MAX_PHOTO_SIZE, Orientation, generate_photo_thumbnail,
+        generate_raw_with_preread, generate_thumbnail_from, is_read_whole,
     },
     xmp,
 };
@@ -35,7 +37,7 @@ use crate::{
 /// enough to stay cheap: cold scans are I/O-bound and per-file time scales
 /// with bytes read. Files whose preview lies deeper fall back to continuation
 /// reads on the decode pool.
-const INITIAL_READ: usize = 512 * 1024;
+const INITIAL_READ: usize = EXIF_HEAD_SIZE;
 
 /// A file to scan. The concrete value is echoed back unchanged in
 /// [`Event::ExifLoaded`] so the caller can build its own item from it.
@@ -84,18 +86,35 @@ fn preread(path: &Path) -> io::Result<(Vec<u8>, File)> {
 /// scheduling jitter without holding tens of full photo bodies in memory.
 const READ_QUEUE_DEPTH: usize = 8;
 
-/// A pre-read media file awaiting thumbnail generation on the decode pool:
-/// the full body for photos, the head (plus the open handle to read more) for
-/// RAW files.
-struct ReadFile {
+/// Memory for the photo bodies of one scan, from their read to the end of their
+/// decode. Each scan has its own: scans share the decode pool, so one waiting
+/// for the memory of another could keep the pool from ever releasing it. Fits two
+/// photos of [`MAX_PHOTO_SIZE`].
+const PHOTO_BODY_MEMORY: usize = GIB;
+
+/// A pre-read media file awaiting thumbnail generation on the decode pool.
+struct ReadFile<'a> {
     path: PathBuf,
-    category: FileCategory,
-    data: Vec<u8>,
-    handle: File,
+    body: Body<'a>,
     orientation: Orientation,
     capture_time: CaptureTime,
     capture_settings: CaptureSettings,
     key: Option<String>,
+}
+
+/// What the decode pool makes the thumbnail of a file from.
+enum Body<'a> {
+    /// A whole photo, with the memory reserved for it.
+    Photo {
+        data: Vec<u8>,
+        reservation: Reservation<'a>,
+    },
+    /// A photo too large to hold, decoded as it is read.
+    PhotoOnDisk(File),
+    /// The head of a RAW file, and the file to read on from.
+    Raw { head: Vec<u8>, file: File },
+    /// A file that gets no thumbnail.
+    Unsupported,
 }
 
 /// Scan `files` as a two-stage pipeline. A small reader pool
@@ -116,12 +135,14 @@ pub fn run<T, F>(
     use rayon::prelude::*;
 
     let queue = Mutex::new(files.into_iter());
+    let bodies = MemoryBudget::new(PHOTO_BODY_MEMORY);
     let (tx, rx) = mpsc::sync_channel::<ReadFile>(READ_QUEUE_DEPTH);
 
     std::thread::scope(|scope| {
         for _ in 0..READ_CONCURRENCY {
             let tx = tx.clone();
             let queue = &queue;
+            let bodies = &bodies;
             let on_event = &on_event;
             scope.spawn(move || {
                 // Keep the lock inside the closure: a `queue.lock()...next()`
@@ -129,7 +150,7 @@ pub fn run<T, F>(
                 // serializes the readers.
                 let next_file = || queue.lock().expect("reader queue lock poisoned").next();
                 while let Some(file) = next_file() {
-                    if let Some(read) = read_stage(file, cache, on_event) {
+                    if let Some(read) = read_stage(file, cache, bodies, on_event) {
                         tx.send(read).expect("decode pool hung up");
                     }
                 }
@@ -150,7 +171,12 @@ pub fn run<T, F>(
 /// pool. Emits [`Event::ExifLoaded`]; a file that fails to read its head, or
 /// whose mtime fallback is out of range, is logged and dropped without
 /// emitting any event.
-fn read_stage<T, F>(file: T, cache: Option<&ThumbnailCache>, on_event: &F) -> Option<ReadFile>
+fn read_stage<'a, T, F>(
+    file: T,
+    cache: Option<&ThumbnailCache>,
+    bodies: &'a MemoryBudget,
+    on_event: &F,
+) -> Option<ReadFile<'a>>
 where
     T: Input,
     F: Fn(Event<T>),
@@ -160,9 +186,11 @@ where
 
     // The XMP sidecar is a tiny separate file read on both the hit and miss
     // paths, since external ratings can change between sessions.
-    let xmp = file
-        .xmp_sidecar()
-        .and_then(|sidecar| xmp::read_sidecar(sidecar).ok());
+    let xmp = file.xmp_sidecar().and_then(|sidecar| {
+        xmp::read_sidecar(sidecar)
+            .inspect_err(|e| tracing::warn!(error = %e, "XMP sidecar not read"))
+            .ok()
+    });
 
     // Canonicalize once here (metadata I/O, not a body read) to derive the
     // cache key. On failure, bypass the cache.
@@ -201,7 +229,7 @@ where
     }
 
     tracing::debug!(path = %path.display(), "thumbnail cache miss, generating");
-    let (mut data, mut handle) = match preread(&path) {
+    let (head, handle) = match preread(&path) {
         Ok(v) => v,
         Err(e) => {
             tracing::error!(path = %path.display(), error = %e, "failed to read file, skipping");
@@ -211,7 +239,7 @@ where
 
     // Orientation rides through to the decode pool so EXIF is parsed once per
     // file. Fall back to file modification time if EXIF carries no date.
-    let exif = ExifMetadata::parse(&data);
+    let exif = ExifMetadata::parse(&head);
     let capture_time = exif.capture_time.map_or_else(
         || {
             let mtime = handle
@@ -238,30 +266,51 @@ where
         xmp,
     });
 
-    // A photo's body IS the image, so the whole read belongs on the reader
-    // pool. RAW files usually decode from the pre-read head; the rare
-    // continuation reads happen on the decode pool instead.
-    if category == FileCategory::Photo
-        && let Err(source) = handle.read_to_end(&mut data)
-    {
-        let result = Err(thumbnail::Error::Io {
-            path: path.clone(),
-            source,
-        });
-        on_event(Event::ThumbnailReady { path, result });
-        return None;
-    }
+    let body = match read_body(category, head, handle, bodies) {
+        Ok(body) => body,
+        Err(source) => {
+            let result = Err(thumbnail::Error::Io {
+                path: path.clone(),
+                source,
+            });
+            on_event(Event::ThumbnailReady { path, result });
+            return None;
+        }
+    };
 
     Some(ReadFile {
         path,
-        category,
-        data,
-        handle,
+        body,
         orientation: exif.orientation,
         capture_time,
         capture_settings: exif.capture_settings,
         key,
     })
+}
+
+/// Read what the decode pool needs besides the `head` of `file`. A photo's body
+/// IS the image, so the whole read belongs on the reader pool. RAW files usually
+/// decode from the pre-read head; the rare continuation reads happen on the
+/// decode pool instead.
+fn read_body(
+    category: FileCategory,
+    head: Vec<u8>,
+    mut file: File,
+    bodies: &MemoryBudget,
+) -> io::Result<Body<'_>> {
+    match category {
+        FileCategory::Photo => {
+            if !is_read_whole(file.metadata()?.len(), &head) {
+                return Ok(Body::PhotoOnDisk(file));
+            }
+            let mut data = head;
+            let reservation =
+                bounded_read::read_rest_within(&mut file, &mut data, MAX_PHOTO_SIZE, bodies)?;
+            Ok(Body::Photo { data, reservation })
+        }
+        FileCategory::Raw => Ok(Body::Raw { head, file }),
+        FileCategory::Video | FileCategory::Sidecar => Ok(Body::Unsupported),
+    }
 }
 
 /// The capture time of a file whose EXIF carries no date: its mtime, to the
@@ -274,7 +323,7 @@ fn capture_time_from_mtime(mtime: SystemTime) -> Result<CaptureTime, jiff::Error
 /// Decode-pool stage: generate the thumbnail from the pre-read bytes, cache
 /// it, and emit [`Event::ThumbnailReady`].
 fn decode_stage<T, F>(
-    read: ReadFile,
+    read: ReadFile<'_>,
     thumbnail_resolution: u32,
     cache: Option<&ThumbnailCache>,
     on_event: &F,
@@ -283,21 +332,27 @@ fn decode_stage<T, F>(
 {
     let ReadFile {
         path,
-        category,
-        data,
-        mut handle,
+        body,
         orientation,
         capture_time,
         capture_settings,
         key,
     } = read;
 
-    let thumb_result = match category {
-        FileCategory::Photo => generate_photo_thumbnail(&data, orientation, thumbnail_resolution),
-        FileCategory::Raw => {
-            generate_raw_with_preread(data, &mut handle, orientation, thumbnail_resolution, &path)
+    let thumb_result = match body {
+        Body::Photo { data, reservation } => {
+            let result = generate_photo_thumbnail(&data, orientation, thumbnail_resolution);
+            drop(data);
+            drop(reservation);
+            result
         }
-        _ => Err(thumbnail::Error::UnsupportedFormat { path: path.clone() }),
+        Body::PhotoOnDisk(file) => {
+            generate_thumbnail_from(&mut BufReader::new(file), orientation, thumbnail_resolution)
+        }
+        Body::Raw { head, mut file } => {
+            generate_raw_with_preread(head, &mut file, orientation, thumbnail_resolution, &path)
+        }
+        Body::Unsupported => Err(thumbnail::Error::UnsupportedFormat { path: path.clone() }),
     };
 
     if let Ok(ref img) = thumb_result
@@ -322,6 +377,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::memory_budget::{PIXELS, tests::reserved_by};
 
     struct TestFile {
         path: PathBuf,
@@ -508,6 +564,89 @@ mod tests {
             matches!(recs[1], Rec::Thumbnail(Ok(()))),
             "thumbnail comes second and succeeds"
         );
+    }
+
+    #[test]
+    fn an_oversized_photo_is_reported_with_its_size() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("IMG_0001.JPG");
+        write_jpeg(&path);
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_len(MAX_PHOTO_SIZE + 1))
+            .expect("extend test jpeg");
+
+        let events = scan_recording(vec![TestFile { path }], None);
+        let [Rec::Exif(..), Rec::Thumbnail(Err(message))] = events.as_slice() else {
+            panic!("expected EXIF then a failed thumbnail");
+        };
+        assert!(message.contains("IMG_0001.JPG"), "{message}");
+        assert!(message.contains("536870913 bytes"), "{message}");
+    }
+
+    #[test]
+    fn a_photo_holds_the_memory_of_its_body_until_it_is_decoded() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("IMG_0001.PNG");
+        let mut body = Vec::new();
+        image::DynamicImage::new_rgb8(64, 48)
+            .write_to(&mut io::Cursor::new(&mut body), image::ImageFormat::Png)
+            .expect("encode test png");
+        body.resize(INITIAL_READ + 1000, 0);
+        std::fs::write(&path, &body).expect("write test png");
+
+        let bodies = MemoryBudget::new(PHOTO_BODY_MEMORY);
+        let (read, reserved) = reserved_by(&bodies, || {
+            read_stage(TestFile { path }, None, &bodies, &|_| {})
+        });
+        let read = read.expect("read the photo");
+        assert_eq!(reserved, body.len());
+        let Body::Photo { ref data, .. } = read.body else {
+            panic!("the photo is not in memory");
+        };
+        assert_eq!(data.len(), body.len());
+
+        // Keep the decode waiting for its pixels.
+        let pixels = PIXELS.reserve(PIXELS.total());
+        std::thread::scope(|scope| {
+            let decode = scope.spawn(|| {
+                decode_stage(read, 32, None, &|event: Event<TestFile>| {
+                    if let Event::ThumbnailReady { result, .. } = event {
+                        result.expect("decode test png");
+                    }
+                });
+            });
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert_eq!(bodies.free(), bodies.total() - body.len());
+            drop(pixels);
+            decode.join().expect("decode panicked");
+        });
+        assert_eq!(bodies.free(), bodies.total());
+    }
+
+    #[test]
+    fn a_tiff_too_large_to_hold_is_decoded_from_disk() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("IMG_0001.TIF");
+        // Larger than the head that is read first.
+        image::DynamicImage::new_rgb8(512, 512)
+            .save_with_format(&path, image::ImageFormat::Tiff)
+            .expect("write test tiff");
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_len(MAX_PHOTO_SIZE + 1))
+            .expect("extend test tiff");
+
+        let bodies = MemoryBudget::new(PHOTO_BODY_MEMORY);
+        let read = read_stage(TestFile { path }, None, &bodies, &|_| {}).expect("read the photo");
+        assert!(matches!(read.body, Body::PhotoOnDisk(_)));
+        decode_stage(read, 32, None, &|event: Event<TestFile>| {
+            if let Event::ThumbnailReady { result, .. } = event {
+                result.expect("decode test tiff");
+            }
+        });
     }
 
     #[test]

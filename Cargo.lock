@@ -1133,7 +1133,6 @@ dependencies = [
  "cfg-if",
  "document-features",
  "num-traits",
- "rayon",
  "thiserror 2.0.21",
 ]
 
@@ -1186,9 +1185,11 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "tiff",
  "tracing",
  "turbojpeg",
  "twox-hash",
+ "zune-jpeg",
 ]
 
 [[package]]
