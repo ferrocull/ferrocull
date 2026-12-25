@@ -27,30 +27,36 @@ const ANIMATION: u8 = 0b10;
 /// A file that breaks off before its frame is left to the decoder, which
 /// refuses it before it decodes a lossy frame.
 pub(crate) fn check_frame_size(source: &mut (impl BufRead + Seek)) -> Result<(), Error> {
-    match LossyFrame::find(source) {
-        Ok(Some(found)) if found.frame != found.expected => Err(Error::WebpFrameSize {
-            frame: found.frame,
-            expected: found.expected,
-        }),
+    match Frame::find_first(source) {
+        Ok(Some(Frame::Lossy { size, expected })) if size != expected => {
+            Err(Error::WebpFrameSize {
+                frame: size,
+                expected,
+            })
+        }
         Ok(_) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
         Err(e) => Err(ImageError::from(e).into()),
     }
 }
 
-/// Width and height of a lossy frame.
-struct LossyFrame {
-    /// What the frame says.
-    frame: (u32, u32),
-    /// What the chunk around it says.
-    expected: (u32, u32),
+/// The frame that the decoder decodes.
+enum Frame {
+    Lossy {
+        /// Width and height in the frame.
+        size: (u32, u32),
+        /// Width and height in the chunk around it.
+        expected: (u32, u32),
+    },
+    /// The decoder checks the size of these first.
+    Other,
 }
 
-impl LossyFrame {
-    /// Find the frame, by the rules of `image-webp`. `None` if the pixels are
-    /// lossless, for which the decoder checks the size first, or if the size is
-    /// given only once. Fails if there are more than [`MAX_CHUNKS`].
-    fn find(source: &mut (impl BufRead + Seek)) -> io::Result<Option<Self>> {
+impl Frame {
+    /// Find the frame, by the rules of `image-webp`. `None` if there is none, or
+    /// if the size is given only once. Fails if there are more than
+    /// [`MAX_CHUNKS`].
+    fn find_first(source: &mut (impl BufRead + Seek)) -> io::Result<Option<Self>> {
         source.rewind()?;
         let riff = Chunk::read(source)?;
         source.seek(io::SeekFrom::Start(FIRST_CHUNK))?;
@@ -68,22 +74,22 @@ impl LossyFrame {
         let mut first_frame = None;
         for _ in 0..MAX_CHUNKS {
             if position >= end {
-                return Ok(first_frame.flatten());
+                return Ok(first_frame);
             }
             source.seek(io::SeekFrom::Start(position))?;
             let chunk = match Chunk::read(source) {
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                    return Ok(first_frame.flatten());
+                    return Ok(first_frame);
                 }
                 chunk => chunk?,
             };
             if first_frame.is_none() {
                 first_frame = match &chunk.name {
                     b"ANMF" if is_animated => Some(Self::find_in_animation(source)?),
-                    b"VP8 " if !is_animated => Some(Some(Self {
-                        frame: read_frame_size(source)?,
+                    b"VP8 " if !is_animated => Some(Self::Lossy {
+                        size: read_frame_size(source)?,
                         expected: canvas,
-                    })),
+                    }),
                     _ => None,
                 };
             }
@@ -96,7 +102,7 @@ impl LossyFrame {
     }
 
     /// Find the frame in the `ANMF` chunk that `source` is in.
-    fn find_in_animation(source: &mut (impl BufRead + Seek)) -> io::Result<Option<Self>> {
+    fn find_in_animation(source: &mut (impl BufRead + Seek)) -> io::Result<Self> {
         let _position: [u8; 6] = read_bytes(source)?;
         let expected = read_size(source)?;
         let _duration_and_flags: [u8; 4] = read_bytes(source)?;
@@ -108,12 +114,12 @@ impl LossyFrame {
                 // The decoder takes this one for a lossy frame, whatever its name.
                 Chunk::read(source)?;
             }
-            _ => return Ok(None),
+            _ => return Ok(Self::Other),
         }
-        Ok(Some(Self {
-            frame: read_frame_size(source)?,
+        Ok(Self::Lossy {
+            size: read_frame_size(source)?,
             expected,
-        }))
+        })
     }
 }
 

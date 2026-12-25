@@ -13,7 +13,8 @@ pub(crate) const GIB: usize = 1024 * 1024 * 1024;
 /// Files read whole by the thread that decodes them: RAW files searched past
 /// their head, and all previews. Photos that a scan queues for decoding must
 /// not take from it: they would hold memory that decode threads wait for, and
-/// need those threads to release it.
+/// need those threads to release it. Fits two of the largest photos, or the
+/// first reads of 15 RAW files; a larger RAW file runs alone.
 pub(crate) static FILE_BODIES: MemoryBudget = MemoryBudget::new(GIB);
 
 /// Pixels of images decoded at full size, with their converted or rotated

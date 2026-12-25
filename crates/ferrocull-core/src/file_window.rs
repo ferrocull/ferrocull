@@ -102,8 +102,8 @@ mod tests {
 
     use super::*;
 
-    /// A file of `size` bytes, each the low byte of the index of its 251-byte
-    /// neighbourhood, so that no two chunks are the same.
+    /// A file of `size` bytes that count up to 250 again and again, so that no
+    /// two chunks are the same.
     fn numbered(size: usize) -> (Vec<u8>, File) {
         let content: Vec<u8> = (0..size)
             .map(|i| u8::try_from(i % 251).expect("remainder over a byte"))
