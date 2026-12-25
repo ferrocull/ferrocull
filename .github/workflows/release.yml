@@ -31,9 +31,8 @@ jobs:
         with:
           persist-credentials: false
       # No rust-cache: other runs write to it, and this binary is published.
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: nightly
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update
       - name: Check the tag against the workspace version
         run: |
           version=$(cargo metadata --locked --format-version 1 |
