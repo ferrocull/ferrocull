@@ -6,7 +6,9 @@
 
 use std::io::{self, BufRead, Read, Seek};
 
-use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbImage};
+use image::{
+    DynamicImage, ExtendedColorType, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbImage,
+};
 use tiff::tags::Tag;
 use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
 
@@ -14,8 +16,13 @@ use super::{Error, webp};
 use crate::memory_budget::{COEFFICIENTS, PIXELS};
 
 /// Most bytes the `image` crate may allocate for the pixels and buffers of one
-/// image. Its own default, which the size of all images has to fit.
+/// image that is not a TIFF. Its own default.
 const MAX_IMAGE_MEMORY: u64 = 512 * 1024 * 1024;
+
+/// Most bytes for the pixels of a TIFF. Photos are exported to it at 16 bits,
+/// 6 bytes per pixel, so this is 178 megapixels, over the 151 of the largest
+/// cameras. The decoder holds them twice, which fits [`PIXELS`].
+const MAX_TIFF_MEMORY: u64 = 1024 * 1024 * 1024;
 
 /// Most pixels along one side of an image. A JPEG has at most 65535, and stitched
 /// panoramas a few hundred thousand.
@@ -56,7 +63,10 @@ pub(super) struct Checked {
     max_read: u64,
     /// Bytes that a TIFF decoder allocates for one strip or tile.
     strip_memory: u64,
-    /// Whether a decoder without `max_read` may have the file too.
+    /// Bytes in it for a copy of the file: the longest strip, if it is a JPEG.
+    strip_copy: u64,
+    /// Whether a decoder without `max_read` may have the file too, and for a
+    /// TIFF, whether one with the default limit of the `image` crate may.
     pub(super) is_safe_as_is: bool,
 }
 
@@ -79,6 +89,7 @@ pub(super) fn check_format(
         format,
         max_read: u64::MAX,
         strip_memory: 0,
+        strip_copy: 0,
         is_safe_as_is: true,
     })
 }
@@ -229,11 +240,13 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
             format: ImageFormat::Tiff,
             max_read,
             strip_memory: 0,
+            strip_copy: 0,
             is_safe_as_is: true,
         });
     };
     let (width, height) = tiff.dimensions().map_err(tiff_error)?;
     check_sides(width, height)?;
+    let color = tiff.colortype();
     let (strip_width, strip_height) = tiff.chunk_dimensions();
     let mut values = |tag| {
         tiff.find_tag_unsigned_vec::<u64>(tag)
@@ -274,6 +287,26 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         }
     }
 
+    // The caller of a preview decodes with the default limit of the `image`
+    // crate, for the pixels, the buffer that they are decoded into, and the
+    // longest strip. Both have the samples of the color, and no extra ones.
+    let color_samples = match color {
+        Ok(tiff::ColorType::Gray(_)) => 1 + 1,
+        Ok(tiff::ColorType::GrayA(_)) => 2 + 2,
+        Ok(tiff::ColorType::RGB(_)) => 3 + 3,
+        Ok(tiff::ColorType::RGBA(_)) => 4 + 4,
+        // Decoded as it is, and then to RGB.
+        Ok(tiff::ColorType::CMYK(_)) => 4 + 3,
+        // Refused by the `image` crate.
+        _ => 2 * samples,
+    };
+    let decoded = u64::from(width)
+        .saturating_mul(height.into())
+        .saturating_mul(color_samples)
+        .saturating_mul(bits.div_ceil(8));
+    let longest = sizes.iter().max().copied().unwrap_or(0);
+    let is_within_default = decoded.saturating_add(longest) <= MAX_IMAGE_MEMORY;
+
     let is_jpeg = compression == [7];
     let tables = if is_jpeg {
         tiff.find_tag(Tag::JPEGTables)
@@ -285,16 +318,20 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         Vec::new()
     };
     let shared = tables.len() as u64;
+    // A strip said to go past the end is read up to it.
+    let read_of = |size: u64| size.min(length) + shared;
     let read = sizes
         .iter()
-        // A strip said to go past the end is read up to it.
-        .map(|size| size.min(&length) + shared)
+        .map(|size| read_of(*size))
         .fold(0, u64::saturating_add);
     if read > max_read {
         return Err(Error::TiffStripsTooLarge { read, length });
     }
     let mut strip_memory = strip_row;
+    let mut strip_copy = 0;
     if is_jpeg {
+        // Only a JPEG is copied to memory to be decoded.
+        strip_copy = read_of(longest);
         // Some encoders pad a strip to whole blocks.
         let padded = |side: u32| side.checked_next_multiple_of(32).unwrap_or(side);
         let limits = (padded(strip_width), padded(strip_height));
@@ -309,7 +346,8 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
                 });
             }
             // The pixels, and at most 4 bytes for the coefficient of each sample.
-            strip_memory = strip_memory.max(strip_row + 5 * frame);
+            // The buffer of the copy doubles as it grows.
+            strip_memory = strip_memory.max(strip_row + 2 * strip_copy + 5 * frame);
         }
     }
     Ok(Checked {
@@ -317,7 +355,8 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         max_read: max_read
             .saturating_add((MAX_STRIP_OVERREAD * sizes.len() as u64).min(MAX_OVERREAD)),
         strip_memory,
-        is_safe_as_is: is_size_kept,
+        strip_copy,
+        is_safe_as_is: is_size_kept && is_within_default,
     })
 }
 
@@ -358,14 +397,7 @@ fn strip_jpeg_samples(
     let samples = u64::from(info.components)
         * u64::from(frame.0.next_multiple_of(32))
         * u64::from(frame.1.next_multiple_of(32));
-    if samples > MAX_IMAGE_MEMORY {
-        return Err(Error::ImageTooLarge {
-            width: frame.0,
-            height: frame.1,
-            bytes: samples,
-            limit: MAX_IMAGE_MEMORY,
-        });
-    }
+    check_memory(frame, samples, MAX_IMAGE_MEMORY)?;
     Ok(samples)
 }
 
@@ -380,6 +412,19 @@ fn check_sides(width: u32, height: u32) -> Result<(), Error> {
             width,
             height,
             limit: MAX_SIDE,
+        });
+    }
+    Ok(())
+}
+
+/// Fail if an image takes more than `limit` bytes.
+fn check_memory((width, height): (u32, u32), bytes: u64, limit: u64) -> Result<(), Error> {
+    if bytes > limit {
+        return Err(Error::ImageTooLarge {
+            width,
+            height,
+            bytes,
+            limit,
         });
     }
     Ok(())
@@ -437,12 +482,11 @@ impl<R: Seek> Seek for Metered<R> {
 }
 
 /// Open `source` with the `image` crate. For a JPEG this copies all of it. For
-/// a PNG, `png_metadata` is the most bytes to take. Also returns the bytes that
-/// a TIFF decoder allocates for one strip.
+/// a PNG, `png_metadata` is the most bytes to take.
 fn open_image(
     source: &mut (impl BufRead + Seek),
     png_metadata: u64,
-) -> Result<(impl ImageDecoder, ImageFormat, u64), Error> {
+) -> Result<Opened<impl ImageDecoder>, Error> {
     source.rewind().map_err(ImageError::from)?;
     let mut head = Vec::new();
     source
@@ -453,6 +497,7 @@ fn open_image(
         format,
         max_read,
         strip_memory,
+        strip_copy,
         ..
     } = check_format(&head, source)?;
     source.rewind().map_err(ImageError::from)?;
@@ -462,31 +507,70 @@ fn open_image(
     };
     let mut reader = ImageReader::with_format(source, format);
 
-    let max_alloc = if format == ImageFormat::Png {
+    let max_header = if format == ImageFormat::Png {
         png_metadata
     } else {
         MAX_IMAGE_MEMORY
     };
-    reader.limits(image_limits(max_alloc));
+    reader.limits(image_limits(max_header));
     let mut decoder = reader
         .into_decoder()
-        .map_err(|e| buffers_error(e, max_alloc))?;
+        .map_err(|e| buffers_error(e, max_header))?;
 
     let (width, height) = decoder.dimensions();
     check_sides(width, height)?;
     let bytes = decoder.total_bytes();
-    let Some(left) = MAX_IMAGE_MEMORY.checked_sub(bytes) else {
-        return Err(Error::ImageTooLarge {
-            width,
-            height,
-            bytes,
-            limit: MAX_IMAGE_MEMORY,
-        });
+    let (tiff_buffers, max_alloc) = if format == ImageFormat::Tiff {
+        check_memory((width, height), bytes, MAX_TIFF_MEMORY)?;
+        // The decoder unpacks to a buffer of the size of the image, with four
+        // samples for the three of an image in CMYK.
+        let buffer = match decoder.original_color_type() {
+            ExtendedColorType::Cmyk8 | ExtendedColorType::Cmyk16 => {
+                bytes.saturating_mul(4).div_ceil(3)
+            }
+            _ => bytes,
+        };
+        let buffers = buffer.saturating_add(strip_memory);
+        // Once the decoder is gone, the image is copied as RGB.
+        let rgb = u64::from(width)
+            .saturating_mul(height.into())
+            .saturating_mul(3);
+        // What a JPEG strip unpacks to is counted as the most that it can take,
+        // and few do. An image that is within the limit of other formats without
+        // it runs alone instead.
+        let without_unpacked = bytes.saturating_add(buffer).saturating_add(strip_copy);
+        if without_unpacked > MAX_IMAGE_MEMORY {
+            check_memory(
+                (width, height),
+                bytes.saturating_add(buffers.max(rgb)),
+                PIXELS.total() as u64,
+            )?;
+        }
+        // It takes the rest of its limit for the most that a strip may be said
+        // to have, and allocates none of it. An uncompressed image can be one
+        // strip.
+        (buffers, buffer + MAX_UNPACKED)
+    } else {
+        check_memory((width, height), bytes, MAX_IMAGE_MEMORY)?;
+        (0, MAX_IMAGE_MEMORY - bytes)
     };
-    // What the pixels leave is for the buffers of the decoder, which matters to
-    // a TIFF: it is decoded into one of the size of the image.
-    decoder.set_limits(image_limits(left))?;
-    Ok((decoder, format, strip_memory))
+    decoder.set_limits(image_limits(max_alloc))?;
+    Ok(Opened {
+        decoder,
+        format,
+        tiff_buffers,
+        max_alloc,
+    })
+}
+
+/// An image that [`open_image`] found within the limits.
+struct Opened<D> {
+    decoder: D,
+    format: ImageFormat,
+    /// Bytes that the decoder of a TIFF allocates besides the pixels.
+    tiff_buffers: u64,
+    /// The limit given to the decoder for all but the pixels.
+    max_alloc: u64,
 }
 
 fn image_limits(max_alloc: u64) -> image::Limits {
@@ -546,7 +630,12 @@ impl FullSize {
         let length = source
             .seek(io::SeekFrom::End(0))
             .map_err(ImageError::from)?;
-        let (decoder, format, strip_memory) = open_image(source, png_metadata)?;
+        let Opened {
+            decoder,
+            format,
+            tiff_buffers,
+            ..
+        } = open_image(source, png_metadata)?;
         let stored = decoder.total_bytes();
         let buffers = match format {
             ImageFormat::Png => png_metadata,
@@ -565,15 +654,7 @@ impl FullSize {
                     .saturating_add(canvas)
                     .saturating_add(tables)
             }
-            // A TIFF is decoded into a buffer, which has four samples for the
-            // three of an image in CMYK, and may be unpacked from a copy of the
-            // file.
-            _ => stored
-                .saturating_mul(4)
-                .div_ceil(3)
-                .saturating_add(length)
-                .min(MAX_IMAGE_MEMORY)
-                .saturating_add(strip_memory),
+            _ => tiff_buffers,
         };
         let bytes = |size| usize::try_from(size).expect("image size over usize");
         Ok(Self {
@@ -626,6 +707,12 @@ impl FullSize {
         }
     }
 
+    /// Fail if a JPEG of the image would be over the limit of the caller of a
+    /// preview, which decodes it to RGB with the default of the `image` crate.
+    pub(super) fn check_viewable(&self) -> Result<(), Error> {
+        check_memory(self.dimensions, self.rgb() as u64, MAX_IMAGE_MEMORY)
+    }
+
     /// Bytes of the image as RGB.
     pub(super) const fn rgb(&self) -> usize {
         3 * self.dimensions.0 as usize * self.dimensions.1 as usize
@@ -633,19 +720,20 @@ impl FullSize {
 
     /// Decode `source`, of which this is the size, and run `work` on the image,
     /// with the memory for both taken from the shared budgets. `work` may take
-    /// `extra` bytes.
+    /// `extra` bytes, which can be those of the decoder: it is gone by then.
     pub(super) fn decode<T>(
         &self,
         source: &mut (impl BufRead + Seek),
         extra: usize,
         work: impl FnOnce(DynamicImage) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        PIXELS.with(self.buffers + self.stored + extra, || {
-            let (decoder, ..) = open_image(source, self.png_metadata)?;
-            let left = MAX_IMAGE_MEMORY - decoder.total_bytes();
+        PIXELS.with(self.stored + self.buffers.max(extra), || {
+            let Opened {
+                decoder, max_alloc, ..
+            } = open_image(source, self.png_metadata)?;
             let img = COEFFICIENTS
                 .with(self.coefficients, || DynamicImage::from_decoder(decoder))
-                .map_err(|e| buffers_error(e, left))?;
+                .map_err(|e| buffers_error(e, max_alloc))?;
             work(img)
         })
     }
@@ -874,7 +962,7 @@ mod tests {
         memory_budget::tests::{reservations_of, reserved_by},
         thumbnail::tests::{
             encoded, flat_sequential, gray_with_ac_scans, png_chunk, progressive_header, real_jpeg,
-            tiff_with_jpeg,
+            tiff_with_depth_without_pixels, tiff_with_jpeg,
         },
     };
 
@@ -1034,16 +1122,29 @@ mod tests {
         let full = FullSize::of(&mut io::Cursor::new(&tiff)).expect("read size");
         assert_eq!(full.stored, stored);
         let row = 3 * 64;
-        assert_eq!(full.buffers, 4 * 64 * 48 + tiff.len() + row);
+        assert_eq!(full.buffers, stored + row);
+    }
+
+    #[test]
+    fn full_size_counts_the_cmyk_that_a_tiff_is_decoded_to() {
+        for depth in [1, 2] {
+            let tiff = tiff_with_depth_without_pixels(64, 48, 4, depth);
+            let full = FullSize::of(&mut io::Cursor::new(&tiff)).expect("read size");
+            let sample = depth as usize;
+            assert_eq!(full.stored, sample * 3 * 64 * 48);
+            let row = sample * 4 * 64;
+            assert_eq!(full.buffers, sample * 4 * 64 * 48 + row);
+        }
     }
 
     #[test]
     fn full_size_counts_the_jpeg_in_a_strip_of_a_tiff() {
         let tiff = tiff_with_jpeg(1);
         let full = FullSize::of(&mut io::Cursor::new(&tiff)).expect("read size");
-        // A gray row, and a JPEG block of 32x32 pixels with its coefficients.
-        let strip = 1 + 5 * 32 * 32;
-        assert_eq!(full.buffers, (2_usize * 4).div_ceil(3) + tiff.len() + strip);
+        // A gray row, the grown copy, and 32x32 pixels with their coefficients.
+        let jpeg = encoded(&DynamicImage::new_luma8(1, 1), ImageFormat::Jpeg);
+        let strip = 1 + 2 * jpeg.len() + 5 * 32 * 32;
+        assert_eq!(full.buffers, 2 + strip);
     }
 
     #[test]
@@ -1063,11 +1164,6 @@ mod tests {
         png.splice(33..33, png_chunk(*b"tEXt", &vec![b'a'; 20 << 20]));
         for (mut data, length, expected) in [
             (png, 200 << 20, limit),
-            (
-                encoded(&pixels, ImageFormat::Tiff),
-                600 << 20,
-                limit + 3 * 64,
-            ),
             (
                 encoded(&pixels, ImageFormat::WebP),
                 6 << 20,
@@ -1107,11 +1203,12 @@ mod tests {
                 .set_icc_profile(vec![0; size])
                 .expect("set color profile");
             encoder
-                .write_image(&[0; 3], 1, 1, image::ExtendedColorType::Rgb8)
+                .write_image(&[0; 3], 1, 1, ExtendedColorType::Rgb8)
                 .expect("encode test png");
 
             let mut source = io::Cursor::new(&png);
-            let (mut decoder, ..) = open_image(&mut source, PNG_METADATA_MEMORY).expect("open png");
+            let Opened { mut decoder, .. } =
+                open_image(&mut source, PNG_METADATA_MEMORY).expect("open png");
             let profile = decoder.icc_profile().expect("read color profile");
             assert_eq!(profile.is_some(), kept, "{size} bytes");
         }
