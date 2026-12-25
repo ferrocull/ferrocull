@@ -19,7 +19,7 @@ use quick_xml::{
     writer::Writer,
 };
 
-use crate::{copy, media::ColorLabel};
+use crate::{bounded_read, copy, media::ColorLabel};
 
 /// Metadata for XMP sidecar generation and reading.
 #[derive(Debug, Clone, Default)]
@@ -237,9 +237,19 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
     })
 }
 
-/// Reads and parses an XMP sidecar file.
+/// Largest sidecar read, in bytes. Sidecars hold kilobytes; one that records
+/// many brush strokes and masks reaches some megabytes.
+const MAX_SIDECAR_SIZE: u64 = 64 * 1024 * 1024;
+
+/// Largest sidecar compared with what [`generate_xmp`] writes, in bytes. That
+/// is under a kilobyte of markup plus one file name, so a larger file has
+/// another author.
+const MAX_GENERATED_SIZE: u64 = 64 * 1024;
+
+/// Reads and parses an XMP sidecar file. Fails on one over 64 MiB.
 pub fn read_sidecar(path: &Path) -> io::Result<Metadata> {
-    let content = fs::read(path)?;
+    let content = bounded_read::read(path, MAX_SIDECAR_SIZE)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     parse_xmp(&content).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -285,7 +295,11 @@ fn parse_generated(content: &[u8]) -> Option<Metadata> {
 /// Anything else belongs to another tool, or was edited by one, and may hold
 /// work that exists nowhere else.
 pub fn is_generated_sidecar(path: &Path) -> io::Result<bool> {
-    let content = fs::read(path)?;
+    let content = match bounded_read::read(path, MAX_GENERATED_SIZE) {
+        Ok(content) => content,
+        Err(e) if e.kind() == io::ErrorKind::FileTooLarge => return Ok(false),
+        Err(e) => return Err(e),
+    };
     Ok(parse_generated(&content).is_some_and(|metadata| generate_xmp(&metadata) == content))
 }
 
@@ -372,6 +386,40 @@ mod tests {
             let content = generate_xmp(&metadata);
             assert!(is_generated(&content), "{}", content.escape_ascii());
         }
+    }
+
+    #[test]
+    fn an_oversized_sidecar_is_foreign_and_never_overwritten() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let image = dir.path().join("IMG_0001.CR2");
+        let sidecar = sidecar_path_for(&image);
+        // Exactly what `generate_xmp` writes, but for a name no filesystem holds.
+        let content = generate_xmp(&Metadata {
+            original_filename: Some("n".repeat(64 * 1024)),
+            ..Metadata::default()
+        });
+        fs::write(&sidecar, &content).expect("write sidecar");
+
+        assert!(!is_generated_sidecar(&sidecar).expect("check sidecar"));
+        assert_eq!(
+            write_sidecar(&image, &Metadata::default()).expect("write over sidecar"),
+            SidecarWrite::KeptForeign
+        );
+        assert_eq!(fs::read(&sidecar).expect("read sidecar"), content);
+    }
+
+    #[test]
+    fn reading_an_oversized_sidecar_names_the_file_and_its_size() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("IMG_0001.CR2.xmp");
+        let file = File::create_new(&path).expect("create sidecar");
+        file.set_len(MAX_SIDECAR_SIZE + 1).expect("extend sidecar");
+
+        let error = read_sidecar(&path).expect_err("read oversized sidecar");
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        let message = error.to_string();
+        assert!(message.contains("IMG_0001.CR2.xmp"), "{message}");
+        assert!(message.contains("67108865 bytes"), "{message}");
     }
 
     #[test]

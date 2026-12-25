@@ -1133,7 +1133,6 @@ dependencies = [
  "cfg-if",
  "document-features",
  "num-traits",
- "rayon",
  "thiserror 2.0.21",
 ]
 
