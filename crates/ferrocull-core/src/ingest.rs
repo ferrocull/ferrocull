@@ -14,7 +14,7 @@ use std::{
 use crate::{
     FileCategory, MediaFile, READ_CONCURRENCY,
     copy::{
-        self, Checksum, ReadVersion, VersionError, check_copy, check_unchanged, copy_with_checksum,
+        self, Checksum, Version, VersionError, check_copy, check_unchanged, copy_with_checksum,
         hash_file,
     },
     metadata_store,
@@ -69,7 +69,8 @@ pub struct Success {
     pub rendered_dest: Option<String>,
     pub checksum: String,
     pub source_deleted: bool,
-    /// Backup destinations (including their extras and XMP) that failed. The
+    /// Backup destinations (including their extras and XMP) that failed, and
+    /// extras that changed, or whose destination did, during the run. The
     /// primary copy is intact; the source was kept if deletion was requested.
     pub backup_failures: Vec<(PathBuf, Error)>,
 }
@@ -203,16 +204,16 @@ fn separate_files<Id: Eq + Hash>(
         .collect()
 }
 
-/// Whether every one of `copies` still holds what was read from `source`, in a
-/// file of its own, logging the reason for each one that does not.
+/// Whether every one of `copies` that this run wrote still holds what was read
+/// from `source`, in a file of its own, logging the reason for each one that
+/// does not. As something else can have put a link to the source there since,
+/// it must not be the source.
 ///
-/// One in `matched` was there before and must be the file that was compared:
-/// whether it is a source is settled for the whole job. Any other was written
-/// by this run and must hold a copy of the source's version. As something else
-/// can have put a link to the source there since, it must not be the source.
+/// Those in `matched` were there before: they are compared, and whether one is
+/// a source is settled for the whole job, before this.
 fn still_hold_copies(
     source: &Path,
-    source_version: &ReadVersion,
+    source_version: &Version,
     copies: &[PathBuf],
     matched: &MatchedDests,
 ) -> bool {
@@ -229,13 +230,8 @@ fn still_hold_copies(
         );
     }
 
-    let changed = copies.iter().filter(|copy| {
-        matched
-            .get(*copy)
-            .map_or_else(
-                || check_copy(copy, source_version),
-                |version| check_unchanged(copy, version),
-            )
+    let changed = written.iter().filter(|copy| {
+        check_copy(copy, source_version)
             .inspect_err(|e| {
                 tracing::warn!(
                     dest = %copy.display(),
@@ -315,8 +311,11 @@ impl MissingSources {
 ///
 /// Another file can be there by now: the card was swapped, or the file was
 /// written again.
-fn remove_if_unchanged(path: &Path, read: &ReadVersion) -> Result<(), VersionError> {
+fn remove_if_unchanged(path: &Path, read: &Version) -> Result<(), VersionError> {
     check_unchanged(path, read)?;
+    if !read.has_reported_size() {
+        return Err(VersionError::Differs);
+    }
     Ok(fs::remove_file(path)?)
 }
 
@@ -342,7 +341,7 @@ fn warn_source_left(path: &Path, error: &VersionError) {
 /// Returns true if the primary source file was deleted.
 fn delete_source_files(
     media_file: &MediaFile,
-    source_version: &ReadVersion,
+    source_version: &Version,
     primary_sources: &HashSet<PathBuf>,
     copied_extras: &HashMap<PathBuf, CopiedExtra>,
 ) -> bool {
@@ -400,15 +399,15 @@ fn delete_source_xmp(xmp: &Path) {
 /// A source and an existing destination with the same contents.
 struct Match {
     checksum: Checksum,
-    source_version: ReadVersion,
-    dest_version: ReadVersion,
+    source_version: Version,
+    dest_version: Version,
 }
 
 /// Compare the contents of `src` with those of the existing `dest`. `None`
 /// means they differ.
-fn match_contents(src: &Path, dest: &Path) -> io::Result<Option<Match>> {
-    let (checksum, source_version) = hash_file(src)?;
-    let dest_version = match_checksum(&checksum, dest)?;
+fn match_contents(src: &Path, dest: &Path) -> Result<Option<Match>, copy::Error> {
+    let (checksum, source_version) = hash_file(src).map_err(|e| e.of_source(src, dest))?;
+    let dest_version = match_checksum(&checksum, dest).map_err(|e| e.of_destination(src, dest))?;
     Ok(dest_version.map(|dest_version| Match {
         checksum,
         source_version,
@@ -417,7 +416,7 @@ fn match_contents(src: &Path, dest: &Path) -> io::Result<Option<Match>> {
 }
 
 /// The version of the existing `dest` if its contents have this `checksum`.
-fn match_checksum(checksum: &Checksum, dest: &Path) -> io::Result<Option<ReadVersion>> {
+fn match_checksum(checksum: &Checksum, dest: &Path) -> Result<Option<Version>, VersionError> {
     let (dest_checksum, version) = hash_file(dest)?;
     Ok((dest_checksum == *checksum).then_some(version))
 }
@@ -426,20 +425,14 @@ fn match_checksum(checksum: &Checksum, dest: &Path) -> io::Result<Option<ReadVer
 /// match the source. This lets a re-run repair a partially failed ingest; a
 /// mismatch is a genuine collision.
 fn match_existing(src: &Path, dest: &Path) -> Result<Match, copy::Error> {
-    match_contents(src, dest)
-        .map_err(|source| copy::Error::Io {
-            src: src.to_path_buf(),
-            dest: dest.to_path_buf(),
-            source,
-        })?
-        .ok_or_else(|| copy::Error::DestinationExists {
-            path: dest.to_path_buf(),
-        })
+    match_contents(src, dest)?.ok_or_else(|| copy::Error::DestinationExists {
+        path: dest.to_path_buf(),
+    })
 }
 
 /// Destinations that already held a source's contents, with the version of
 /// each that was compared.
-type MatchedDests = HashMap<PathBuf, ReadVersion>;
+type MatchedDests = HashMap<PathBuf, Version>;
 
 /// Split backup failures into real failures and destinations that already
 /// hold the contents that were copied: an existing, matching backup is a
@@ -468,7 +461,7 @@ enum CopyOutcome {
     Copied,
     /// The destination already existed with contents matching the source. This
     /// is the version of it that was compared.
-    Matched(ReadVersion),
+    Matched(Version),
 }
 
 /// Copy `src` to `dest`, accepting an existing destination whose contents
@@ -482,11 +475,6 @@ fn copy_or_match(
     dest: &Path,
     first_read: &Checksum,
 ) -> Result<CopyOutcome, copy::Error> {
-    let map_io = |source: io::Error| copy::Error::Io {
-        src: src.to_path_buf(),
-        dest: dest.to_path_buf(),
-        source,
-    };
     match copy_with_checksum(src, dest, &[], |_| {}) {
         Ok(tee) if tee.checksum == *first_read => Ok(CopyOutcome::Copied),
         Ok(_) => {
@@ -496,7 +484,7 @@ fn copy_or_match(
             })
         }
         Err(copy::Error::DestinationExists { path }) => match_checksum(first_read, dest)
-            .map_err(map_io)?
+            .map_err(|e| e.of_destination(src, dest))?
             .map(CopyOutcome::Matched)
             .ok_or(copy::Error::DestinationExists { path }),
         Err(e) => Err(e),
@@ -539,21 +527,22 @@ fn copies_made(
         .collect()
 }
 
-/// The failure of each backup of `src`, which could not be read.
+/// The failure of each backup of `src`, which could not be read whole.
 fn unreadable_for_each(
     src: &Path,
     backup_dests: &[PathBuf],
-    error: &io::Error,
+    error: &VersionError,
 ) -> Vec<(PathBuf, copy::Error)> {
     backup_dests
         .iter()
         .map(|dest| {
-            let error = copy::Error::Io {
-                src: src.to_path_buf(),
-                dest: dest.clone(),
-                source: io::Error::new(error.kind(), error.to_string()),
+            let error = match error {
+                VersionError::Io(e) => io::Error::new(e.kind(), e.to_string()).into(),
+                VersionError::ChangedWhileRead | VersionError::Differs => {
+                    VersionError::ChangedWhileRead
+                }
             };
-            (dest.clone(), error)
+            (dest.clone(), error.of_source(src, dest))
         })
         .collect()
 }
@@ -561,7 +550,7 @@ fn unreadable_for_each(
 /// A paired or sidecar file that reached the primary destination.
 struct CopiedExtra {
     /// The version of it that was read first.
-    source_version: ReadVersion,
+    source_version: Version,
     /// Every destination that holds a copy of it. No backup that failed.
     copies: Vec<PathBuf>,
 }
@@ -576,6 +565,29 @@ struct Extras {
     /// Destinations that already held an extra's contents.
     matched: MatchedDests,
     backup_failures: Vec<(PathBuf, Error)>,
+}
+
+impl Extras {
+    /// Record that `src` was not verified at the primary destination `dest`.
+    ///
+    /// One that changed during the run is reported too, so that the file can
+    /// be retried: its copy is gone, or is of something else than was compared.
+    fn fail(&mut self, src: &Path, dest: &Path, error: copy::Error) {
+        self.all_verified = false;
+        tracing::warn!(
+            src = %src.display(),
+            dest = %dest.display(),
+            error = %error,
+            "failed to copy or compare paired/sidecar file"
+        );
+        if matches!(
+            error,
+            copy::Error::SourceChanged { .. } | copy::Error::DestinationChanged { .. }
+        ) {
+            self.backup_failures
+                .push((dest.to_path_buf(), error.into()));
+        }
+    }
 }
 
 /// Copy paired and sidecar files alongside the primary destination, teeing
@@ -637,26 +649,10 @@ fn copy_extras(
                             "destination paired/sidecar exists with different contents"
                         );
                     }
-                    Err(e) => {
-                        extras.all_verified = false;
-                        tracing::warn!(
-                            src = %extra.display(),
-                            dest = %extra_dest.display(),
-                            error = %e,
-                            "failed to compare paired/sidecar file with existing destination"
-                        );
-                    }
+                    Err(e) => extras.fail(extra, &extra_dest, e),
                 }
             }
-            Err(e) => {
-                extras.all_verified = false;
-                tracing::warn!(
-                    src = %extra.display(),
-                    dest = %extra_dest.display(),
-                    error = %e,
-                    "failed to copy paired/sidecar file"
-                );
-            }
+            Err(e) => extras.fail(extra, &extra_dest, e),
         }
 
         // The tee wrote no backups, so bring each destination up to date on
@@ -764,7 +760,7 @@ struct Copied<'a> {
     media_file: &'a MediaFile,
     success: Success,
     /// The version of the source that was copied.
-    source_version: ReadVersion,
+    source_version: Version,
     /// Every destination that holds a copy. No backup that failed.
     copies: Vec<PathBuf>,
     /// Destinations that already held the source's contents.
@@ -797,15 +793,11 @@ impl Copied<'_> {
             xmp_complete,
         } = self;
 
-        for path in matched.keys() {
-            let Err(source) = fs::metadata(path) else {
+        for (path, version) in matched.iter().chain(&extras.matched) {
+            let Err(e) = check_unchanged(path, version) else {
                 continue;
             };
-            let error = Error::from(copy::Error::Io {
-                src: success.source.clone(),
-                dest: path.clone(),
-                source,
-            });
+            let error = Error::from(e.of_destination(&success.source, path));
             if *path == success.destination {
                 return Err(Failure {
                     source: success.source,
@@ -1511,7 +1503,7 @@ mod tests {
     }
 
     #[test]
-    fn a_matched_destination_replaced_after_the_comparison_keeps_the_source() {
+    fn a_matched_destination_replaced_after_the_comparison_is_a_failure() {
         for replaced in ["a.CR2", "a.JPG"] {
             for (contents, delay) in [
                 (b"second", Duration::ZERO),
@@ -1526,13 +1518,33 @@ mod tests {
                 }
 
                 let copy = dest.join(replaced);
-                let success = ingest_with(&sources, &dest, &[], || {
+                let result = ingest_with(&sources, &dest, &[], || {
                     replace(&copy, contents, modified(&copy) + delay);
-                })
-                .expect("ingest failed");
+                });
 
                 let context = format!("{replaced} replaced after {delay:?}");
-                assert!(!success.source_deleted, "{context}");
+                let error = match result {
+                    Ok(mut success) => {
+                        assert_eq!(replaced, "a.JPG", "a replaced primary was accepted");
+                        assert!(!success.source_deleted, "{context}");
+                        success
+                            .backup_failures
+                            .pop()
+                            .expect("no failure reported")
+                            .1
+                    }
+                    Err(failure) => {
+                        assert_eq!(replaced, "a.CR2", "{}", failure.error);
+                        *failure.error
+                    }
+                };
+                assert!(
+                    matches!(
+                        &error,
+                        Error::Copy(copy::Error::DestinationChanged { path }) if *path == copy
+                    ),
+                    "{context}: {error}"
+                );
                 assert!(sources.iter().all(|source| source.exists()), "{context}");
             }
         }

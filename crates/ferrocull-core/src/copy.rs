@@ -2,7 +2,6 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
     time::SystemTime,
 };
 
@@ -24,6 +23,8 @@ pub enum Error {
     DestinationExists { path: PathBuf },
     #[error("source changed while it was being copied: {}", src.display())]
     SourceChanged { src: PathBuf },
+    #[error("destination changed after it was compared: {}", path.display())]
+    DestinationChanged { path: PathBuf },
 }
 
 /// SHA-256 of a file's contents.
@@ -42,47 +43,78 @@ const HEAD_SIZE: u64 = 64 * 1024;
 /// that differs only further in.
 #[derive(Debug)]
 pub(crate) struct Version {
+    /// How many bytes were read.
     size: u64,
+    /// The size the filesystem gave, which some mounts report too small.
+    reported_size: u64,
     modified: SystemTime,
     head: Checksum,
 }
 
+impl Version {
+    /// Whether as much was read as the filesystem said there is. If not,
+    /// nothing tells whether all of the file was there to read.
+    pub(crate) const fn has_reported_size(&self) -> bool {
+        self.size == self.reported_size
+    }
+}
+
 /// Why a file is not known to be the one that was read.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum VersionError {
     #[error("the file changed while it was read")]
     ChangedWhileRead,
     #[error("the file differs from the one that was read")]
     Differs,
-    /// Shared, so that a version that is unknown can be checked repeatedly.
     #[error(transparent)]
-    Io(Arc<io::Error>),
+    Io(#[from] io::Error),
 }
 
-impl From<io::Error> for VersionError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(Arc::new(error))
+impl VersionError {
+    /// The error of a copy or comparison that found this of its source.
+    pub(crate) fn of_source(self, src: &Path, dest: &Path) -> Error {
+        let src = src.to_path_buf();
+        match self {
+            Self::ChangedWhileRead | Self::Differs => Error::SourceChanged { src },
+            Self::Io(source) => Error::Io {
+                src,
+                dest: dest.to_path_buf(),
+                source,
+            },
+        }
+    }
+
+    /// The error of a comparison that found this of its destination.
+    pub(crate) fn of_destination(self, src: &Path, dest: &Path) -> Error {
+        let dest = dest.to_path_buf();
+        match self {
+            Self::ChangedWhileRead | Self::Differs => Error::DestinationChanged { path: dest },
+            Self::Io(source) => Error::Io {
+                src: src.to_path_buf(),
+                dest,
+                source,
+            },
+        }
     }
 }
-
-/// The version of a file that was read, or why it cannot be told.
-pub(crate) type ReadVersion = Result<Version, VersionError>;
 
 /// Check that `path` still leads to the version that was `read`.
-pub(crate) fn check_unchanged(path: &Path, read: &ReadVersion) -> Result<(), VersionError> {
-    let read = read.as_ref().map_err(Clone::clone)?;
+pub(crate) fn check_unchanged(path: &Path, read: &Version) -> Result<(), VersionError> {
     let now = VersionReader::open(path)?;
-    if now.modified != read.modified {
+    if (now.size, now.modified) != (read.reported_size, read.modified) {
         return Err(VersionError::Differs);
     }
-    now.check_contents(read)
+    now.check_head(read)
 }
 
 /// Check that `path` still holds a copy of the version that was `read`. A copy
 /// has a modification time of its own, so its time says nothing.
-pub(crate) fn check_copy(path: &Path, read: &ReadVersion) -> Result<(), VersionError> {
-    let read = read.as_ref().map_err(Clone::clone)?;
-    VersionReader::open(path)?.check_contents(read)
+pub(crate) fn check_copy(path: &Path, read: &Version) -> Result<(), VersionError> {
+    let now = VersionReader::open(path)?;
+    if now.size != read.size {
+        return Err(VersionError::Differs);
+    }
+    now.check_head(read)
 }
 
 /// Reads a file from start to end, taking its [`Version`] from the same handle.
@@ -107,11 +139,8 @@ impl VersionReader {
         })
     }
 
-    /// Check that an unread file has the size and start of `other`.
-    fn check_contents(mut self, other: &Version) -> Result<(), VersionError> {
-        if self.size != other.size {
-            return Err(VersionError::Differs);
-        }
+    /// Check that an unread file has the start of `other`.
+    fn check_head(mut self, other: &Version) -> Result<(), VersionError> {
         io::copy(&mut (&mut self).take(HEAD_SIZE), &mut io::sink())?;
         if Checksum::from(self.head.finalize()) != other.head {
             return Err(VersionError::Differs);
@@ -120,16 +149,20 @@ impl VersionReader {
     }
 
     /// The version that was read, once the end of the file is reached. An
-    /// error if the file changed on the way.
-    fn finish(self) -> ReadVersion {
+    /// error if the file changed on the way, or gave less than its size.
+    ///
+    /// More than its size is no change: some mounts report a size of zero or
+    /// one that is too small, and every file there would fail.
+    fn finish(self) -> Result<Version, VersionError> {
         let metadata = self.file.metadata()?;
-        if self.bytes_read != self.size
+        if self.bytes_read < self.size
             || (metadata.len(), metadata.modified()?) != (self.size, self.modified)
         {
             return Err(VersionError::ChangedWhileRead);
         }
         Ok(Version {
-            size: self.size,
+            size: self.bytes_read,
+            reported_size: self.size,
             modified: self.modified,
             head: self.head.finalize().into(),
         })
@@ -153,7 +186,7 @@ impl Read for VersionReader {
 pub(crate) struct Tee {
     /// SHA-256 of the source stream, shared by every copy.
     pub checksum: Checksum,
-    pub source_version: ReadVersion,
+    pub source_version: Version,
     pub backup_failures: Vec<(PathBuf, Error)>,
 }
 
@@ -196,10 +229,11 @@ pub(crate) fn remove_partial(path: &Path) {
 /// Copies a file from `src` to `dest` while computing SHA-256 in a single
 /// pass, teeing the stream to every backup destination along the way.
 ///
-/// The primary copy is all-or-nothing: any error on the source or `dest`
-/// removes every partial file and fails the call. A backup destination that
-/// fails (open, write, or sync) has its partial file removed and is reported
-/// in [`Tee::backup_failures`] without affecting the other copies.
+/// The primary copy is all-or-nothing: any error on the source or `dest`, or a
+/// source that changes while it is read, removes every file this call created
+/// and fails the call. A backup destination that fails (open, write, or sync)
+/// has its partial file removed and is reported in [`Tee::backup_failures`]
+/// without affecting the other copies.
 ///
 /// No copy is read back to verify it, and backups are not made afterwards
 /// from the primary copy. Either doubles the I/O and serializes the wall
@@ -212,6 +246,7 @@ pub(crate) fn remove_partial(path: &Path) {
 /// # Errors
 ///
 /// Returns `Error::DestinationExists` if `dest` already exists.
+/// Returns `Error::SourceChanged` if `src` changed while it was read.
 /// Returns `Error::Io` on source or primary-destination I/O failures.
 pub(crate) fn copy_with_checksum(
     src: &Path,
@@ -255,13 +290,14 @@ pub(crate) fn copy_with_checksum(
         }
 
         primary.sync_all().map_err(map_io)?;
-        Ok(Checksum::from(hasher.finalize()))
+        let source_version = src_file.finish().map_err(|e| e.of_source(src, dest))?;
+        Ok((Checksum::from(hasher.finalize()), source_version))
     })();
 
     match result {
-        Ok(checksum) => Ok(Tee {
+        Ok((checksum, source_version)) => Ok(Tee {
             checksum,
-            source_version: src_file.finish(),
+            source_version,
             backup_failures: finish_backups(backup_slots, src),
         }),
         Err(e) => {
@@ -320,7 +356,7 @@ fn finish_backups(slots: Vec<BackupSlot>, src: &Path) -> Vec<(PathBuf, Error)> {
 
 /// Hashes a file with SHA256 in a single buffered pass, along with the version
 /// that was hashed.
-pub(crate) fn hash_file(path: &Path) -> Result<(Checksum, ReadVersion), io::Error> {
+pub(crate) fn hash_file(path: &Path) -> Result<(Checksum, Version), VersionError> {
     let mut file = VersionReader::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; BUFFER_SIZE].into_boxed_slice();
@@ -333,11 +369,13 @@ pub(crate) fn hash_file(path: &Path) -> Result<(Checksum, ReadVersion), io::Erro
         hasher.update(&buffer[..bytes_read]);
     }
 
-    Ok((hasher.finalize().into(), file.finish()))
+    Ok((hasher.finalize().into(), file.finish()?))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{io::Seek, mem, time::Duration};
+
     use super::*;
 
     #[test]
@@ -354,9 +392,61 @@ mod tests {
             let version = reader.finish();
             let context = format!("read {read}, changed {changed}");
             assert_eq!(version.is_ok(), known, "{context}");
-            assert_eq!(check_unchanged(&path, &version).is_ok(), known, "{context}");
-            assert_eq!(check_copy(&path, &version).is_ok(), known, "{context}");
         }
+    }
+
+    #[test]
+    fn a_source_that_changes_while_it_is_copied_leaves_no_copy() {
+        type Change = fn(&File) -> io::Result<()>;
+        let changes: [(&str, Change); 3] = [
+            ("truncated", |file| file.set_len(1)),
+            ("extended", |mut file| {
+                file.seek(io::SeekFrom::End(0))?;
+                file.write_all(b"more")
+            }),
+            ("rewritten", |mut file| file.write_all(b"other")),
+        ];
+        for (kind, change) in changes {
+            let dir = tempfile::tempdir().expect("failed to create temp dir");
+            let [src, dest, fresh, prior] =
+                ["src", "dest", "fresh", "prior"].map(|name| dir.path().join(name));
+            fs::write(&src, vec![0; 2 * BUFFER_SIZE]).expect("failed to write source");
+            fs::write(&prior, b"earlier copy").expect("failed to write backup");
+            let start = SystemTime::now() - Duration::from_secs(60);
+            let source = File::options()
+                .write(true)
+                .open(&src)
+                .expect("failed to open");
+            source.set_modified(start).expect("failed to set time");
+
+            let mut done = false;
+            let backups = [fresh.clone(), prior.clone()];
+            let error = copy_with_checksum(&src, &dest, &backups, |_| {
+                if !mem::replace(&mut done, true) {
+                    change(&source).expect("failed to change source");
+                }
+            })
+            .expect_err("a torn copy was accepted");
+
+            assert!(
+                matches!(&error, Error::SourceChanged { src: path } if *path == src),
+                "{kind}: {error}"
+            );
+            assert!(!dest.exists() && !fresh.exists(), "{kind}: torn copy left");
+            assert_eq!(fs::read(&prior).expect("backup removed"), b"earlier copy");
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_wrong_reported_size_is_unchanged_but_no_copy() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("a.CR2");
+        fs::write(&path, b"contents").expect("failed to write file");
+        let (_, version) = hash_file(&path).expect("failed to hash");
+        let longer = Version { size: 9, ..version };
+
+        check_unchanged(&path, &longer).expect("same file taken for another");
+        check_copy(&path, &longer).expect_err("a shorter file taken for a copy");
     }
 
     #[test]
@@ -369,10 +459,7 @@ mod tests {
         let (_, version) = hash_file(&path).expect("failed to hash");
         check_unchanged(&path, &version).expect("same file taken for another");
 
-        let modified = version
-            .as_ref()
-            .expect("failed to read a version of the file")
-            .modified;
+        let modified = version.modified;
         let mut file = File::options()
             .append(true)
             .open(&path)
