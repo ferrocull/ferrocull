@@ -111,6 +111,12 @@ pub enum Error {
         frame: (u32, u32),
         limits: (u32, u32),
     },
+    #[error("strips of a TIFF unpack to {bytes} bytes, over the limit of {limit} bytes")]
+    TiffUnpacksTooLarge { bytes: u64, limit: u64 },
+    #[error("TIFF with a list of {count} values, over the limit of {limit}")]
+    TiffListTooLong { count: u32, limit: u32 },
+    #[error("image of {width}x{height} pixels has a side over the limit of {limit}")]
+    ImageTooLong { width: u32, height: u32, limit: u32 },
     #[error("strips of a TIFF add up to {read} bytes in a file of {length} bytes")]
     TiffStripsTooLarge { read: u64, length: u64 },
     #[error("a photo cannot be in the {0:?} format")]
@@ -2043,13 +2049,12 @@ mod tests {
     /// A gray TIFF of 1 pixel by `strips`, each strip said to be all of the
     /// `size` bytes of data.
     fn tiff_with_shared_strips(strips: u32, size: usize) -> Vec<u8> {
-        let entries = 9;
-        let after = 8 + 2 + 12 * entries + 4;
+        let after = tiff_data_offset(9);
         let data = after + 8 * strips;
         let counts = after + 4 * strips;
-        let mut tiff = b"II*\0\x08\0\0\0\x09\0".to_vec();
-        for (tag, kind, count, value) in [
-            (256_u16, 4_u16, 1, 1),
+        let length = u32::try_from(size).expect("strip over 4 GiB");
+        let mut tiff = tiff_header(&[
+            (256, 4, 1, 1),
             (257, 4, 1, strips),
             (258, 3, 1, 8),
             (259, 3, 1, 1),
@@ -2058,17 +2063,31 @@ mod tests {
             (277, 3, 1, 1),
             (278, 4, 1, 1),
             (279, 4, strips, counts),
-        ] {
-            tiff.extend(tag.to_le_bytes());
-            tiff.extend(kind.to_le_bytes());
-            tiff.extend(u32::to_le_bytes(count));
-            tiff.extend(u32::to_le_bytes(value));
-        }
-        tiff.extend([0; 4]);
-        let length = u32::try_from(size).expect("strip over 4 GiB");
+        ]);
         tiff.extend(data.to_le_bytes().repeat(strips as usize));
         tiff.extend(length.to_le_bytes().repeat(strips as usize));
         tiff.resize(tiff.len() + size, 0);
+        tiff
+    }
+
+    /// Offset of what follows the [`tiff_header`] with this many `entries`.
+    fn tiff_data_offset(entries: u32) -> u32 {
+        8 + 2 + 12 * entries + 4
+    }
+
+    /// The start of a little-endian TIFF, up to the end of its one table. An entry
+    /// is a tag, a type, a count and a value.
+    fn tiff_header(entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
+        let count = u16::try_from(entries.len()).expect("too many entries");
+        let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+        tiff.extend(count.to_le_bytes());
+        for (tag, kind, values, value) in entries {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(kind.to_le_bytes());
+            tiff.extend(values.to_le_bytes());
+            tiff.extend(value.to_le_bytes());
+        }
+        tiff.extend([0; 4]);
         tiff
     }
 
@@ -2117,54 +2136,157 @@ mod tests {
         ] {
             assert_eq!(
                 result.expect_err("decode a larger jpeg").to_string(),
-                "JPEG of 64x64 pixels in a TIFF strip of 1x1 pixels"
+                "JPEG of 64x64 pixels in a TIFF strip of 32x32 pixels"
             );
         }
     }
 
-    /// An uncompressed TIFF of 1x1 pixels, RGB with two more samples, in a tile of
-    /// `tile_width` by one pixels.
-    fn tiff_with_wide_tile(tile_width: u32) -> Vec<u8> {
-        let mut tiff = b"II*\0\x08\0\0\0\x0B\0".to_vec();
-        let data = 8 + 2 + 12 * 11 + 4;
-        for (tag, kind, count, value) in [
-            (256_u16, 4_u16, 1_u32, 1),
-            (257, 4, 1, 1),
+    /// A gray TIFF of `size` in tiles of `tile`, which all hold the same `jpeg`.
+    fn tiff_with_jpeg_tiles(size: (u32, u32), tile: (u32, u32), jpeg: &[u8]) -> Vec<u8> {
+        let tiles = size.0.div_ceil(tile.0) * size.1.div_ceil(tile.1);
+        assert!(tiles > 1, "one tile has its offset in the table");
+        let after = tiff_data_offset(10);
+        let length = u32::try_from(jpeg.len()).expect("jpeg over 4 GiB");
+        let mut tiff = tiff_header(&[
+            (256, 4, 1, size.0),
+            (257, 4, 1, size.1),
+            (258, 3, 1, 8),
+            (259, 3, 1, 7),
+            (262, 3, 1, 1),
+            (277, 3, 1, 1),
+            (322, 4, 1, tile.0),
+            (323, 4, 1, tile.1),
+            (324, 4, tiles, after),
+            (325, 4, tiles, after + 4 * tiles),
+        ]);
+        tiff.extend((after + 8 * tiles).to_le_bytes().repeat(tiles as usize));
+        tiff.extend(length.to_le_bytes().repeat(tiles as usize));
+        tiff.extend(jpeg);
+        tiff
+    }
+
+    #[test]
+    fn a_tiff_lower_than_its_jpeg_tiles_gets_a_thumbnail() {
+        let jpeg = encoded(&DynamicImage::new_luma8(256, 256), ImageFormat::Jpeg);
+        let tiff = tiff_with_jpeg_tiles((300, 20), (256, 256), &jpeg);
+        generate_photo_thumbnail(&tiff, Orientation::Normal, 32).expect("decode low tiles");
+    }
+
+    #[test]
+    fn a_jpeg_in_a_tiff_can_start_with_long_metadata() {
+        let mut jpeg = encoded(&DynamicImage::new_luma8(16, 16), ImageFormat::Jpeg);
+        let segment = [vec![0xFF, 0xE5, 0xFF, 0xFF], vec![0; 65_533]].concat();
+        jpeg.splice(2..2, segment.repeat(3));
+        let tiff = tiff_with_jpeg_tiles((32, 16), (16, 16), &jpeg);
+        generate_photo_thumbnail(&tiff, Orientation::Normal, 32).expect("decode late header");
+    }
+
+    #[test]
+    fn the_jpegs_in_a_tiff_are_counted_together() {
+        // Each counts as 16384x32 samples, for 16384 pixels of the image.
+        let jpeg = encoded(&DynamicImage::new_luma8(16_384, 1), ImageFormat::Jpeg);
+        let mut tiff = tiff_with_jpeg_tiles((16_384, 5000), (16_384, 1), &jpeg);
+        // Large enough for all tiles to be read.
+        tiff.resize(2 << 20, 0);
+        let error = generate_photo_thumbnail(&tiff, Orientation::Normal, 32)
+            .expect_err("decode jpegs with much padding");
+        assert_eq!(
+            error.to_string(),
+            "strips of a TIFF unpack to 2148007936 bytes, over the limit of 2147483648 bytes"
+        );
+    }
+
+    #[test]
+    fn a_tiff_with_a_long_list_is_refused_before_decoding() {
+        // The compression, which the decoder reads before it needs one value.
+        let with_list = |count: u32| {
+            let mut tiff = tiff_with_shared_strips(2, 10);
+            tiff[10 + 3 * 12 + 4..][..4].copy_from_slice(&count.to_le_bytes());
+            tiff
+        };
+        generate_photo_thumbnail(&with_list(1), Orientation::Normal, 32).expect("decode tiff");
+        let error = generate_photo_thumbnail(&with_list(131_073), Orientation::Normal, 32)
+            .expect_err("decode a long list");
+        assert_eq!(
+            error.to_string(),
+            "TIFF with a list of 131073 values, over the limit of 131072"
+        );
+    }
+
+    #[test]
+    fn an_image_with_a_long_side_is_refused_before_decoding() {
+        let png = |width| encoded(&DynamicImage::new_luma8(width, 1), ImageFormat::Png);
+        generate_photo_thumbnail(&png(1_000_000), Orientation::Normal, 32).expect("decode png");
+        let error = generate_photo_thumbnail(&png(1_000_001), Orientation::Normal, 32)
+            .expect_err("decode a long image");
+        assert_eq!(
+            error.to_string(),
+            "image of 1000001x1 pixels has a side over the limit of 1000000"
+        );
+    }
+
+    /// An uncompressed TIFF of `side` pixels squared, RGB with `extra` more
+    /// samples, in one tile of `tile_width` pixels. The file ends with a row.
+    fn tiff_with_tile(side: u32, extra: u32, tile_width: u32) -> Vec<u8> {
+        let row = (3 + extra) * side;
+        let entries = 11;
+        let mut tiff = tiff_header(&[
+            (256, 4, 1, side),
+            (257, 4, 1, side),
             (258, 3, 1, 8),
             (259, 3, 1, 1),
             (262, 3, 1, 2),
-            (277, 3, 1, 5),
+            (277, 3, 1, 3 + extra),
             (322, 4, 1, tile_width),
-            (323, 4, 1, 1),
-            (324, 4, 1, data),
-            (325, 4, 1, 5 * 16),
-            (338, 3, 2, 0),
-        ] {
-            tiff.extend(tag.to_le_bytes());
-            tiff.extend(kind.to_le_bytes());
-            tiff.extend(count.to_le_bytes());
-            tiff.extend(u32::to_le_bytes(value));
-        }
-        tiff.extend([0; 4]);
-        tiff.extend([0; 5 * 16]);
+            (323, 4, 1, side),
+            (324, 4, 1, tiff_data_offset(entries)),
+            (325, 4, 1, row),
+            // All zeros, which the first bytes of the file are not.
+            (
+                338,
+                3,
+                extra,
+                if extra > 2 {
+                    tiff_data_offset(entries)
+                } else {
+                    0
+                },
+            ),
+        ]);
+        tiff.resize(tiff.len() + row.max(2 * extra) as usize, 0);
         tiff
     }
 
     #[test]
     fn a_tiff_is_counted_with_the_padding_of_its_tiles() {
-        let narrow = tiff_with_wide_tile(16);
+        let narrow = tiff_with_tile(1, 2, 1);
         generate_photo_thumbnail(&narrow, Orientation::Normal, 32).expect("decode a tile");
 
-        let wide = tiff_with_wide_tile(1 << 28);
+        let wide = tiff_with_tile(1, 2, 1 << 28);
         for result in [
             generate_photo_thumbnail(&wide, Orientation::Normal, 32),
             preview_of("IMG_0001.TIF", &wide),
         ] {
             assert_eq!(
                 result.expect_err("decode a wide tile").to_string(),
-                "image of 1x1 pixels takes 1342177280 bytes, over the limit of 536870912 bytes"
+                "strips of a TIFF unpack to 1342177280 bytes, over the limit of 536870912 bytes"
             );
         }
+    }
+
+    #[test]
+    fn a_tiff_can_have_many_extra_samples() {
+        // 700 MB with all samples, of which the image has 300 MB.
+        let layered = tiff_with_tile(10_000, 4, 10_000);
+        let full = FullSize::of(&mut io::Cursor::new(&layered)).expect("read size");
+        assert_eq!(full.stored, 300_000_000);
+
+        let error = FullSize::of(&mut io::Cursor::new(tiff_with_tile(10_000, 19, 10_000)))
+            .expect_err("accept 2.2 GB of samples");
+        assert_eq!(
+            error.to_string(),
+            "strips of a TIFF unpack to 2200000000 bytes, over the limit of 2147483648 bytes"
+        );
     }
 
     /// A TIFF like [`tiff_with_shared_strips`], its strips said to be empty and
