@@ -20,7 +20,7 @@ The scan makes the RAW the primary (else the video, else the photo), so a paired
 A non-media file that shares its basename with a **Media file** and travels with it on **Ingest**, such as a thumbnail or audio note the camera wrote.
 *Avoid:* Companion file, auxiliary file
 
-The XMP sidecar is the one kind Ferrocull reads and writes rather than carrying along: it holds the **Rating** and **Color label** other photo tools read. Ferrocull reads it as a fallback for decisions it has not stored itself, and **Ingest** writes a new one at the destination instead of copying it, only when the media file has a rating or color label.
+The XMP sidecar is the one kind Ferrocull reads and writes rather than carrying along: it holds the **Rating** and **Color label** other photo tools read. Ferrocull reads it as a fallback for decisions it has not stored itself, and **Ingest** writes a new one at the destination instead of copying it, only when the media file has a rating or color label. Ingest never overwrites an XMP sidecar another tool wrote, nor deletes one whose contents it did not copy.
 
 ## Culling decisions
 
