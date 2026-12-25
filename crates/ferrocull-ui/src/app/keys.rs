@@ -1,3 +1,257 @@
+use std::path::PathBuf;
+
+use ferrocull_core::ColorLabel;
+use iced::{
+    Task,
+    keyboard::{Key, Modifiers, key::Named},
+};
+
+use super::{Ferrocull, Modal, ViewMode};
+use crate::messages::{Message, compare, grid, preview, settings};
+
+impl Ferrocull {
+    pub(super) fn handle_key_press(
+        &mut self,
+        key: &Key,
+        modified_key: &Key,
+        modifiers: Modifiers,
+    ) -> Task<Message> {
+        // A modal swallows every global shortcut so grid/rating keys can't fire
+        // behind the scrim. Esc dismisses any modal; the shortcut overlay also
+        // closes on `?`/F1, since those keys toggle it.
+        if let Some(ref modal) = self.modal {
+            let closes = match modal {
+                Modal::Shortcuts => {
+                    matches!(key, Key::Named(Named::Escape | Named::F1))
+                        || matches!(modified_key, Key::Character(c) if c == "?")
+                }
+                Modal::Settings(_) | Modal::IngestFailures => {
+                    matches!(key, Key::Named(Named::Escape))
+                }
+            };
+            if closes {
+                self.modal = None;
+            }
+            return Task::none();
+        }
+
+        // `?` is matched on the modified key: it lives on a different physical
+        // key per layout (Shift+/ on QWERTY, Shift+, on AZERTY, ...), and only
+        // the modified key resolves what the press actually typed.
+        if matches!(modified_key, Key::Character(c) if c == "?") {
+            return Task::done(Message::ToggleShortcuts);
+        }
+
+        match key {
+            Key::Named(named) => self.handle_named_key(*named, modifiers),
+            Key::Character(c) => self.handle_character_key(c, modified_key, modifiers),
+            Key::Unidentified => Task::none(),
+        }
+    }
+
+    fn handle_named_key(&mut self, key: Named, modifiers: Modifiers) -> Task<Message> {
+        let message = match (&self.view_mode, key) {
+            // F1 mirrors `?` (Shift+/) for the shortcut overlay.
+            (_, Named::F1) => Message::ToggleShortcuts,
+
+            (
+                ViewMode::Grid,
+                Named::ArrowRight | Named::ArrowLeft | Named::ArrowDown | Named::ArrowUp,
+            ) if modifiers.shift() => {
+                let direction = match key {
+                    Named::ArrowRight => grid::Direction::Right,
+                    Named::ArrowLeft => grid::Direction::Left,
+                    Named::ArrowDown => grid::Direction::Down,
+                    _ => grid::Direction::Up,
+                };
+                Message::Grid(grid::Message::ExtendFocus(direction))
+            }
+            (ViewMode::Grid, Named::ArrowRight) => Message::Grid(grid::Message::FocusNext),
+            (ViewMode::Grid, Named::ArrowLeft) => Message::Grid(grid::Message::FocusPrev),
+            (ViewMode::Grid, Named::ArrowDown) => Message::Grid(grid::Message::FocusDown),
+            (ViewMode::Grid, Named::ArrowUp) => Message::Grid(grid::Message::FocusUp),
+            (ViewMode::Grid, Named::PageDown) => Message::Grid(grid::Message::FocusPageDown),
+            (ViewMode::Grid, Named::PageUp) => Message::Grid(grid::Message::FocusPageUp),
+            (ViewMode::Grid, Named::Home) => Message::Grid(grid::Message::FocusHome),
+            (ViewMode::Grid, Named::End) => Message::Grid(grid::Message::FocusEnd),
+            (ViewMode::Grid, Named::Space | Named::Enter) => {
+                let Some(idx) = self.focused_index else {
+                    return Task::none();
+                };
+                Message::Grid(grid::Message::OpenPreview(idx))
+            }
+            (ViewMode::Grid, Named::Escape) => {
+                self.focused_index = None;
+                return Task::none();
+            }
+
+            (ViewMode::Preview(_), Named::ArrowRight | Named::ArrowDown) => {
+                Message::Preview(preview::Message::Next)
+            }
+            (ViewMode::Preview(_), Named::ArrowLeft | Named::ArrowUp) => {
+                Message::Preview(preview::Message::Prev)
+            }
+            (ViewMode::Preview(_), Named::Escape) => Message::Preview(preview::Message::Close),
+
+            // Arrows always move the candidate pane; the select stays as the
+            // reference.
+            (ViewMode::Compare(_), Named::ArrowRight | Named::ArrowDown) => {
+                Message::Compare(compare::Message::CandidateNext)
+            }
+            (ViewMode::Compare(_), Named::ArrowLeft | Named::ArrowUp) => {
+                Message::Compare(compare::Message::CandidatePrev)
+            }
+            (ViewMode::Compare(cmp), Named::Tab) => {
+                let other_pane = match cmp.active_pane {
+                    compare::Pane::Select => compare::Pane::Candidate,
+                    compare::Pane::Candidate => compare::Pane::Select,
+                };
+                Message::Compare(compare::Message::ActivePaneChanged(other_pane))
+            }
+            (ViewMode::Compare(_), Named::Escape) => Message::Compare(compare::Message::Exit),
+
+            _ => return Task::none(),
+        };
+        Task::done(message)
+    }
+
+    fn handle_character_key(
+        &self,
+        c: &str,
+        modified_key: &Key,
+        modifiers: Modifiers,
+    ) -> Task<Message> {
+        let Some(letter) = c.chars().next().map(|ch| ch.to_ascii_lowercase()) else {
+            return Task::none();
+        };
+
+        // Digits and +/- are matched on what the press typed, not on the base
+        // key: classic AZERTY puts digits behind Shift, 6 and 8 on the '-' and
+        // '_' keys. On QWERTY Shift+1 types '!', which is no digit, so it falls
+        // through to the letters below.
+        let typed = match modified_key {
+            Key::Character(m) => m.chars().next(),
+            _ => None,
+        };
+        match typed {
+            Some('+' | '=') => return self.action_on_target(grid::Message::FileTagged, false),
+            Some('-' | '_') => return self.action_on_target(grid::Message::FileUntagged, false),
+            // Cmd+0-7 (Mac) / Ctrl+0-7 (Win/Linux): color label
+            Some(digit @ '0'..='7') if modifiers.command() => {
+                let label = ColorLabel::try_from(digit as u8 - b'0').ok();
+                return self
+                    .action_on_target(|path| grid::Message::FileColorLabelSet(path, label), false);
+            }
+            // 0-5: star rating, a deliberate divergence from Photo Mechanic,
+            // where unmodified digits set the color class (Ferrocull matches
+            // PM shortcuts; this is one of the exceptions recorded in
+            // docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md).
+            Some(digit @ '0'..='5') if !modifiers.command() && !modifiers.alt() => {
+                #[expect(
+                    clippy::cast_possible_wrap,
+                    reason = "'0'..='5' yields 0..=5, well within i8 range"
+                )]
+                let rating = (digit as u8 - b'0') as i8;
+                return self
+                    .action_on_target(|path| grid::Message::FileRated(path, rating), rating > 0);
+            }
+            _ => {}
+        }
+
+        if modifiers.command() {
+            handle_command_chord(letter, modifiers.shift())
+        } else if modifiers.alt() || modifiers.shift() {
+            Task::none()
+        } else {
+            self.handle_unmodified_char(letter)
+        }
+    }
+
+    fn handle_unmodified_char(&self, letter: char) -> Task<Message> {
+        let message = match (&self.view_mode, letter) {
+            // T: tag toggle (selection toggle, Photo Mechanic convention)
+            (_, 't') => return self.action_on_target(grid::Message::FileTagToggled, false),
+            (_, 'x') => return self.action_on_target(grid::Message::RejectFile, true),
+
+            // Compare mode keys (Photo Mechanic conventions)
+            (_, 'h') if self.target_index().is_some() => {
+                Message::Compare(compare::Message::EnterHorizontal)
+            }
+            (_, 'v') if self.target_index().is_some() => {
+                Message::Compare(compare::Message::EnterVertical)
+            }
+            (ViewMode::Compare(_), 'o') => Message::Compare(compare::Message::Exit),
+            (ViewMode::Compare(_), 'g') => Message::Compare(compare::Message::Promote),
+            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleLockScroll),
+            (ViewMode::Compare(_), 'z') => Message::Compare(compare::Message::ResetZoom),
+            (ViewMode::Preview(_), 'z') => Message::Preview(preview::Message::ResetZoom),
+            // I: Photo Mechanic's Info binding, here the info strip.
+            (ViewMode::Compare(_) | ViewMode::Preview(_), 'i') => Message::ToggleInfoStrip,
+
+            // B: toggle collapse/expand of the burst the cursor sits on: the
+            // focused card in the grid, the shown frame in the preview.
+            (ViewMode::Preview(_), 'b') => Message::Preview(preview::Message::ToggleBurst),
+            (ViewMode::Grid, 'b') => Message::Grid(grid::Message::ToggleFocusedBurst),
+
+            _ => return Task::none(),
+        };
+        Task::done(message)
+    }
+
+    /// The frame rating, labelling, tagging and rejecting act on: the one a
+    /// full-screen view shows (compare's active pane), else the focused card.
+    fn target_index(&self) -> Option<usize> {
+        match &self.view_mode {
+            ViewMode::Compare(cmp) => Some(match cmp.active_pane {
+                compare::Pane::Select => cmp.select_index,
+                compare::Pane::Candidate => cmp.candidate_index,
+            }),
+            ViewMode::Preview(p) => Some(p.index),
+            ViewMode::Grid => self.focused_index,
+        }
+    }
+
+    /// Apply an action to the target frame, optionally advancing to the next.
+    fn action_on_target(
+        &self,
+        make_msg: impl FnOnce(PathBuf) -> grid::Message,
+        advance: bool,
+    ) -> Task<Message> {
+        let Some(idx) = self.target_index() else {
+            return Task::none();
+        };
+        let action = Task::done(Message::Grid(make_msg(self.media.item(idx).path.clone())));
+
+        if advance && let Some(next_idx) = self.adjacent_index(idx, true) {
+            let advance_msg = match self.view_mode {
+                ViewMode::Compare(_) => {
+                    Message::Compare(compare::Message::CandidateNavigateTo(next_idx))
+                }
+                ViewMode::Preview(_) => Message::Preview(preview::Message::NavigateTo(next_idx)),
+                ViewMode::Grid => Message::Grid(grid::Message::FocusOn(next_idx)),
+            };
+            Task::batch([action, Task::done(advance_msg)])
+        } else {
+            action
+        }
+    }
+}
+
+/// Cmd (Mac) / Ctrl (Win/Linux) chords, the same in every view mode.
+fn handle_command_chord(letter: char, shift: bool) -> Task<Message> {
+    let message = match letter {
+        'a' => Message::Grid(grid::Message::TagAll),
+        'd' => Message::Grid(grid::Message::UntagAll),
+        // Ctrl+Shift+Z redoes; plain Ctrl+Z undoes.
+        'z' if shift => Message::Grid(grid::Message::Redo),
+        'z' => Message::Grid(grid::Message::Undo),
+        'y' => Message::Grid(grid::Message::Redo),
+        ',' => Message::Settings(settings::Message::Open),
+        _ => return Task::none(),
+    };
+    Task::done(message)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
