@@ -66,8 +66,8 @@ pub(super) struct Checked {
     strip_memory: u64,
     /// Bytes in it for a copy of the file: the longest strip, if it is a JPEG.
     strip_copy: u64,
-    /// Whether a TIFF keeps the samples of each color apart.
-    is_planar: bool,
+    /// Whether [`is_stored_as_rgb`] is true of a TIFF.
+    is_rgb: bool,
     /// Whether a decoder without `max_read` may have the file too, and for a
     /// TIFF, whether one with the default limit of the `image` crate may.
     pub(super) is_safe_as_is: bool,
@@ -93,7 +93,7 @@ pub(super) fn check_format(
         max_read: u64::MAX,
         strip_memory: 0,
         strip_copy: 0,
-        is_planar: false,
+        is_rgb: false,
         is_safe_as_is: true,
     })
 }
@@ -245,13 +245,14 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
             max_read,
             strip_memory: 0,
             strip_copy: 0,
-            is_planar: false,
+            is_rgb: false,
             is_safe_as_is: true,
         });
     };
     let (width, height) = tiff.dimensions().map_err(tiff_error)?;
     check_sides(width, height)?;
     let color = tiff.colortype();
+    let is_rgb = is_stored_as_rgb(&mut tiff).unwrap_or(false);
     let (strip_width, strip_height) = tiff.chunk_dimensions();
     let mut values = |tag| {
         tiff.find_tag_unsigned_vec::<u64>(tag)
@@ -272,8 +273,6 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     let sizes = [Tag::StripByteCounts, Tag::TileByteCounts]
         .map(&mut values)
         .concat();
-
-    let is_planar = values(Tag::PlanarConfiguration).first() == Some(&2);
 
     // The decoder unpacks each row of a tile whole, with what is past the edge
     // of the image, and with the samples that the image leaves out.
@@ -374,7 +373,7 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
             .saturating_add((MAX_STRIP_OVERREAD * sizes.len() as u64).min(MAX_OVERREAD)),
         strip_memory,
         strip_copy,
-        is_planar,
+        is_rgb,
         is_safe_as_is: is_size_kept && is_within_default,
     })
 }
@@ -530,7 +529,7 @@ fn open_image(
         max_read,
         strip_memory,
         strip_copy,
-        is_planar,
+        is_rgb,
         ..
     } = check_format(&head, source)?;
     source.rewind().map_err(ImageError::from)?;
@@ -593,7 +592,7 @@ fn open_image(
         format,
         max_read,
         strip_memory,
-        is_planar,
+        is_rgb,
         tiff_buffers,
         max_alloc,
     })
@@ -606,7 +605,7 @@ struct Opened<D> {
     /// As in [`Checked`].
     max_read: u64,
     strip_memory: u64,
-    is_planar: bool,
+    is_rgb: bool,
     /// Bytes that the decoder of a TIFF allocates besides the pixels.
     tiff_buffers: u64,
     /// The limit given to the decoder for all but the pixels.
@@ -800,8 +799,7 @@ impl RgbTiff {
             return Ok(None);
         }
         let opened = open_image(source, PNG_METADATA_MEMORY)?;
-        let is_rgb = opened.decoder.original_color_type() == ExtendedColorType::Rgb8;
-        Ok((is_rgb && !opened.is_planar).then(|| Self {
+        Ok(opened.is_rgb.then(|| Self {
             dimensions: opened.decoder.dimensions(),
             strip_memory: usize::try_from(opened.strip_memory).expect("strip size over usize"),
             max_read: opened.max_read,
@@ -838,8 +836,20 @@ impl RgbTiff {
     }
 }
 
+/// Whether the pixels are whole numbers of 8 bits, with the three samples of
+/// each next to each other.
+fn is_stored_as_rgb(
+    tiff: &mut tiff::decoder::Decoder<impl Read + Seek>,
+) -> Result<bool, TiffError> {
+    let formats = tiff.find_tag_unsigned_vec::<u16>(Tag::SampleFormat)?;
+    let planes = tiff.find_tag_unsigned_vec::<u16>(Tag::PlanarConfiguration)?;
+    Ok(tiff.colortype()? == tiff::ColorType::RGB(8)
+        && formats.is_none_or(|formats| formats.iter().all(|format| *format == 1))
+        && planes.is_none_or(|planes| planes == [1]))
+}
+
 /// Decode the TIFF in `source` into `pixels`. Fails if it is no longer of the
-/// size and color of `tiff`, which its header is read again for.
+/// size of `tiff` and stored as RGB, which its header is read again for.
 fn read_tiff(
     source: &mut (impl BufRead + Seek),
     tiff: &RgbTiff,
@@ -860,7 +870,7 @@ fn read_tiff(
         .map_err(error)?
         .with_limits(limits);
     if decoder.dimensions().map_err(error)? != tiff.dimensions
-        || decoder.colortype().map_err(error)? != tiff::ColorType::RGB(8)
+        || !is_stored_as_rgb(&mut decoder).map_err(error)?
     {
         return Err(Error::ChangedWhileRead);
     }
@@ -1397,13 +1407,51 @@ mod tests {
     }
 
     #[test]
+    fn an_rgb_tiff_that_is_no_longer_one_is_an_error() {
+        let rgb = RgbTiff::of(&mut io::Cursor::new(rgb_tiff(false, false)))
+            .expect("read size")
+            .expect("not taken for an RGB TIFF");
+        let png = encoded(&DynamicImage::new_rgb8(5, 3), ImageFormat::Png);
+        for other in [rgb_tiff(false, true), png] {
+            let error = rgb
+                .decode(&mut io::Cursor::new(other), Ok)
+                .expect_err("decode another kind of image");
+            assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_rgb_tiff_of_an_unknown_compression_fails_as_in_the_image_crate() {
+        let mut tiff = rgb_tiff(false, false);
+        // The value of the fourth tag, the compression.
+        tiff[10 + 3 * 12 + 8..10 + 3 * 12 + 10].copy_from_slice(&34_712_u16.to_le_bytes());
+        let mut source = io::Cursor::new(&tiff);
+        let rgb = RgbTiff::of(&mut source)
+            .expect("read size")
+            .expect("not taken for an RGB TIFF");
+        let error = rgb
+            .decode(&mut source, Ok)
+            .expect_err("decode an unknown compression");
+        let expected = image::load_from_memory(&tiff).expect_err("decode with image");
+        assert_eq!(error.to_string(), Error::from(expected).to_string());
+    }
+
+    #[test]
     fn a_tiff_that_changed_after_the_last_check_is_an_error() {
         let rgb = RgbTiff::of(&mut io::Cursor::new(rgb_tiff(false, false)))
             .expect("read size")
             .expect("not taken for an RGB TIFF");
-        // Both fit in the buffer.
-        for other in [DynamicImage::new_rgb8(3, 3), DynamicImage::new_luma8(5, 3)] {
-            let other = encoded(&other, ImageFormat::Tiff);
+        // The last tag, the planar configuration, as a sample format: float.
+        let mut float = rgb_tiff(false, false);
+        float[10 + 9 * 12..10 + 9 * 12 + 2].copy_from_slice(&339_u16.to_le_bytes());
+        float[10 + 9 * 12 + 8] = 3;
+        // All fit in the buffer.
+        for other in [
+            encoded(&DynamicImage::new_rgb8(3, 3), ImageFormat::Tiff),
+            encoded(&DynamicImage::new_luma8(5, 3), ImageFormat::Tiff),
+            float,
+            rgb_tiff(false, true),
+        ] {
             let error = read_tiff(&mut io::Cursor::new(other), &rgb, &mut [0; 3 * 5 * 3])
                 .expect_err("decode another image");
             assert!(matches!(error, Error::ChangedWhileRead), "{error}");
