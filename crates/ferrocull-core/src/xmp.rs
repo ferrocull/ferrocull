@@ -181,14 +181,25 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
                     continue;
                 }
                 found_description = true;
-                for attr in e.attributes().flatten() {
+                // The first of a repeated property counts. Keeping it here, instead of
+                // checking every name for repeats, reads the attributes in one pass.
+                let mut first_rating = None;
+                let mut first_label = None;
+                for attr in e.attributes().with_checks(false).flatten() {
                     let (attr_namespace, name) = reader.resolver().resolve_attribute(attr.key);
                     match XmpName::new(&attr_namespace, name) {
-                        XmpName::Rating => rating = parse_rating(&attr.value),
-                        XmpName::Label => label = ColorLabel::from_xmp_str(&attr.value),
+                        XmpName::Rating => {
+                            first_rating.get_or_insert_with(|| parse_rating(&attr.value));
+                        }
+                        XmpName::Label => {
+                            first_label
+                                .get_or_insert_with(|| ColorLabel::from_xmp_str(&attr.value));
+                        }
                         _ => {}
                     }
                 }
+                rating = first_rating.unwrap_or(rating);
+                label = first_label.unwrap_or(label);
             }
             Event::Text(e) => text.push_str(&e),
             Event::CData(e) => text.push_str(&e),
@@ -642,6 +653,51 @@ mod tests {
                 "xmp:Rating {rating:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_repeated_attribute_is_skipped_with_its_whole_value() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    dc:source="IMG_0001" dc:source="copy with xmp:Rating='5' inside"/>"#
+            ),
+            (0, None)
+        );
+    }
+
+    #[test]
+    fn the_first_of_repeated_attributes_counts() {
+        for (attributes, expected) in [
+            (
+                r#"xmp:Rating="4" xmp:Label="Green" xmp:Rating="1" xmp:Label="Red""#,
+                (4, Some(ColorLabel::Green)),
+            ),
+            (
+                r#"xmp:Rating="9" xmp:Label="Rot" xmp:Rating="1" xmp:Label="Red""#,
+                (0, None),
+            ),
+        ] {
+            assert_eq!(
+                parse(&format!(
+                    r#"<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" {attributes}/>"#
+                )),
+                expected,
+                "{attributes}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_later_description_replaces_an_earlier_one() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4" xmp:Label="Green"/>
+  <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="2"/>"#
+            ),
+            (2, Some(ColorLabel::Green))
+        );
     }
 
     #[test]
