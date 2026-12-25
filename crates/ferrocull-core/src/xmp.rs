@@ -553,11 +553,19 @@ mod tests {
         assert_eq!(
             parse(
                 r#"<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
-    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmp:Rating="3">
+    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+    xmlns:darktable="http://darktable.sf.net/" xmp:Rating="3">
    <xmpMM:Pantry>
     <rdf:Bag>
      <rdf:li>
-      <rdf:Description xmp:Rating="5"><xmp:Label>Red</xmp:Label></rdf:Description>
+      <rdf:Description xmp:Rating="5"/>
+     </rdf:li>
+     <rdf:li>
+      <rdf:Description>
+       <xmp:Rating>4</xmp:Rating>
+       <xmp:Label>Red</xmp:Label>
+       <darktable:colorlabels><rdf:Seq><rdf:li>3</rdf:li></rdf:Seq></darktable:colorlabels>
+      </rdf:Description>
      </rdf:li>
     </rdf:Bag>
    </xmpMM:Pantry>
@@ -570,7 +578,14 @@ mod tests {
     /// The specification makes the rating a real number.
     #[test]
     fn a_rating_is_a_real_number_in_range() {
-        for (rating, expected) in [("5.0", 5), ("3.5", 3), ("-1", -1), ("6", 0), ("NaN", 0)] {
+        for (rating, expected) in [
+            ("5.0", 5),
+            ("3.5", 3),
+            ("-1", -1),
+            ("-2", 0),
+            ("6", 0),
+            ("NaN", 0),
+        ] {
             assert_eq!(
                 parse(&format!(
                     r#"<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="{rating}"/>"#
@@ -578,6 +593,24 @@ mod tests {
                 (expected, None),
                 "xmp:Rating {rating:?}"
             );
+        }
+    }
+
+    #[test]
+    fn content_without_readable_metadata_is_not_xmp() {
+        let rdf = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#;
+        for (content, problem) in [
+            (
+                format!("{rdf}<rdf:Description/></rdf:Wrong>"),
+                "mismatched end tag",
+            ),
+            (format!("{rdf}</rdf:RDF>"), "no description"),
+            (
+                format!("{rdf}<rdf:li><rdf:Description/></rdf:li></rdf:RDF>"),
+                "nested description only",
+            ),
+        ] {
+            assert!(parse_xmp(content.as_bytes()).is_none(), "{problem}");
         }
     }
 }
