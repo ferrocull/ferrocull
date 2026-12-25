@@ -96,9 +96,9 @@ pub fn generate_xmp(metadata: &Metadata) -> Vec<u8> {
     output
 }
 
-/// The XMP elements [`parse_xmp`] tells apart.
+/// The XMP element and attribute names [`parse_xmp`] tells apart.
 #[derive(Debug, Clone, Copy)]
-enum Element {
+enum XmpName {
     Rdf,
     Description,
     ArrayItem,
@@ -108,8 +108,7 @@ enum Element {
     Other,
 }
 
-impl Element {
-    /// A name is its namespace URI and local part; the prefix is free.
+impl XmpName {
     fn new(namespace: &ResolveResult, local_name: LocalName) -> Self {
         let ResolveResult::Bound(Namespace(uri)) = namespace else {
             return Self::Other;
@@ -158,7 +157,8 @@ fn parse_darktable_label(value: &str) -> Option<ColorLabel> {
 /// as a child element. The label is `xmp:Label` when it names a color Ferrocull
 /// knows, otherwise the first of darktable's own labels in palette order.
 ///
-/// Returns `None` if the content is not valid XMP or contains no `rdf:Description`.
+/// Returns `None` if the content is not valid XMP or contains no top-level
+/// `rdf:Description`.
 #[must_use]
 pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
     let mut reader = NsReader::from_str(std::str::from_utf8(content).ok()?);
@@ -175,24 +175,24 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
         let (namespace, event) = reader.read_resolved_event().ok()?;
         match event {
             Event::Start(e) => {
-                path.push(Element::new(&namespace, e.local_name()));
+                path.push(XmpName::new(&namespace, e.local_name()));
                 text.clear();
-                if !matches!(path[..], [.., Element::Rdf, Element::Description]) {
+                if !matches!(path[..], [.., XmpName::Rdf, XmpName::Description]) {
                     continue;
                 }
                 found_description = true;
                 for attr in e.attributes().flatten() {
                     let (attr_namespace, name) = reader.resolver().resolve_attribute(attr.key);
-                    match Element::new(&attr_namespace, name) {
-                        Element::Rating => rating = parse_rating(&attr.value),
-                        Element::Label => label = ColorLabel::from_xmp_str(&attr.value),
+                    match XmpName::new(&attr_namespace, name) {
+                        XmpName::Rating => rating = parse_rating(&attr.value),
+                        XmpName::Label => label = ColorLabel::from_xmp_str(&attr.value),
                         _ => {}
                     }
                 }
             }
             Event::Text(e) => text.push_str(&e),
             Event::CData(e) => text.push_str(&e),
-            // Kept as written, like in an attribute: no value read here needs one.
+            // Kept as written, as in an attribute, so the text around it never joins up.
             Event::GeneralRef(e) => {
                 text.push('&');
                 text.push_str(&e);
@@ -201,19 +201,19 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
             Event::End(_) => {
                 let value = text.trim();
                 match path[..] {
-                    [.., Element::Rdf, Element::Description, Element::Rating] => {
+                    [.., XmpName::Rdf, XmpName::Description, XmpName::Rating] => {
                         rating = parse_rating(value);
                     }
-                    [.., Element::Rdf, Element::Description, Element::Label] => {
+                    [.., XmpName::Rdf, XmpName::Description, XmpName::Label] => {
                         label = ColorLabel::from_xmp_str(value);
                     }
                     [
                         ..,
-                        Element::Rdf,
-                        Element::Description,
-                        Element::DarktableLabels,
+                        XmpName::Rdf,
+                        XmpName::Description,
+                        XmpName::DarktableLabels,
                         _,
-                        Element::ArrayItem,
+                        XmpName::ArrayItem,
                     ] => {
                         darktable_label = darktable_label
                             .into_iter()
@@ -395,7 +395,6 @@ mod tests {
         }
     }
 
-    /// Wraps top-level `rdf:Description` elements the way every tool does.
     fn parse(descriptions: &str) -> (i8, Option<ColorLabel>) {
         let metadata = parse_xmp(
             format!(
@@ -481,18 +480,42 @@ mod tests {
         }
     }
 
-    /// `ExifTool` 13.65 output for `-XMP-xmp:Rating=4 -XMP-xmp:Label=Green`.
+    /// `ExifTool` 13.65 output for `-XMP-xmp:Rating=4 -XMP-xmp:Label=Green
+    /// -XMP-dc:Format=image/jpeg -XMP-xmpMM:DocumentID=1`: one description per
+    /// namespace.
     #[test]
     fn properties_written_as_elements_are_read() {
         assert_eq!(
             parse(
                 " <rdf:Description rdf:about=''
+  xmlns:dc='http://purl.org/dc/elements/1.1/'>
+  <dc:format>image/jpeg</dc:format>
+ </rdf:Description>
+
+ <rdf:Description rdf:about=''
   xmlns:xmp='http://ns.adobe.com/xap/1.0/'>
   <xmp:Label>Green</xmp:Label>
   <xmp:Rating>4</xmp:Rating>
+ </rdf:Description>
+
+ <rdf:Description rdf:about=''
+  xmlns:xmpMM='http://ns.adobe.com/xap/1.0/mm/'>
+  <xmpMM:DocumentID>1</xmpMM:DocumentID>
  </rdf:Description>"
             ),
             (4, Some(ColorLabel::Green))
+        );
+    }
+
+    #[test]
+    fn an_escaped_character_stays_part_of_the_label() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <xmp:Label>Red&amp;</xmp:Label>
+  </rdf:Description>"#
+            ),
+            (0, None)
         );
     }
 
