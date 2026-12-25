@@ -75,8 +75,6 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: timing
       - name: Clippy
         run: cargo clippy -p ferrocull-devices -p ferrocull-core --all-targets -- -D warnings
       - name: Test
