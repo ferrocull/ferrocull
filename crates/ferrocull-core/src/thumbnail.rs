@@ -283,6 +283,7 @@ fn reorient_sized(
     full: &FullSize,
     orientation: Orientation,
 ) -> Result<Vec<u8>, Error> {
+    full.check_viewable()?;
     // The rotated image exists next to the stored one, then next to its own
     // RGB copy.
     full.decode(source, full.stored.max(full.rgb()), |img| {
@@ -2368,16 +2369,26 @@ mod tests {
     /// An uncompressed 16-bit TIFF in one strip, without its pixels: gray, RGB or
     /// CMYK, by its number of `samples`.
     fn tiff_without_pixels(width: u32, height: u32, samples: u32) -> Vec<u8> {
+        tiff_with_depth_without_pixels(width, height, samples, 2)
+    }
+
+    /// As [`tiff_without_pixels`], with `depth` bytes per sample.
+    pub(super) fn tiff_with_depth_without_pixels(
+        width: u32,
+        height: u32,
+        samples: u32,
+        depth: u32,
+    ) -> Vec<u8> {
         tiff_header(&[
             (256, 4, 1, width),
             (257, 4, 1, height),
-            (258, 3, 1, 16),
+            (258, 3, 1, 8 * depth),
             (259, 3, 1, 1),
             (262, 3, 1, [1, 1, 2, 5][samples as usize - 1]),
             (273, 4, 1, tiff_data_offset(9)),
             (277, 3, 1, samples),
             (278, 4, 1, height),
-            (279, 4, 1, 2 * samples * width * height),
+            (279, 4, 1, depth * samples * width * height),
         ])
     }
 
@@ -2404,9 +2415,29 @@ mod tests {
 
     #[test]
     fn a_tiff_that_the_viewer_can_decode_is_its_own_preview() {
-        let tiff = encoded(&DynamicImage::new_rgb16(64, 48), ImageFormat::Tiff);
-        let preview = preview_of("IMG_0001.TIF", &tiff).expect("extract preview");
-        assert_eq!(preview, tiff);
+        // Just within its limit, which counts CMYK as 3 samples and then 4, with
+        // a strip of 4. The second is too wide for a JPEG.
+        for (width, height, samples, depth) in [(6600, 4500, 3, 2), (70_000, 690, 4, 1)] {
+            let tiff = tiff_with_depth_without_pixels(width, height, samples, depth);
+            let preview = preview_of("IMG_0001.TIF", &tiff).expect("extract preview");
+            assert_eq!(preview, tiff, "{width}x{height}");
+            // Fails at the missing pixels, so past the limits.
+            let error = image::load_from_memory(&preview).expect_err("decode missing pixels");
+            assert!(
+                matches!(&error, ImageError::IoError(_)),
+                "{width}x{height}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_preview_too_large_for_the_viewer_is_an_error_with_its_size() {
+        let tiff = tiff_with_depth_without_pixels(20_000, 15_000, 3, 1);
+        let error = preview_of("IMG_0001.TIF", &tiff).expect_err("encode a preview of 300 MP");
+        assert_eq!(
+            error.to_string(),
+            "image of 20000x15000 pixels takes 900000000 bytes, over the limit of 536870912 bytes"
+        );
     }
 
     #[test]

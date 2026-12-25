@@ -242,6 +242,7 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     };
     let (width, height) = tiff.dimensions().map_err(tiff_error)?;
     check_sides(width, height)?;
+    let color = tiff.colortype();
     let (strip_width, strip_height) = tiff.chunk_dimensions();
     let mut values = |tag| {
         tiff.find_tag_unsigned_vec::<u64>(tag)
@@ -283,15 +284,24 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     }
 
     // The caller of a preview decodes with the default limit of the `image`
-    // crate, for the pixels, the buffer of the same size that they are decoded
-    // into, and the longest strip.
-    let sample_bytes = bits.div_ceil(8);
-    let pixels = u64::from(width)
+    // crate, for the pixels, the buffer that they are decoded into, and the
+    // longest strip. Both have the samples of the color, and no extra ones.
+    let color_samples = match color {
+        Ok(tiff::ColorType::Gray(_)) => 1 + 1,
+        Ok(tiff::ColorType::GrayA(_)) => 2 + 2,
+        Ok(tiff::ColorType::RGB(_)) => 3 + 3,
+        Ok(tiff::ColorType::RGBA(_)) => 4 + 4,
+        // Decoded as it is, and then to RGB.
+        Ok(tiff::ColorType::CMYK(_)) => 4 + 3,
+        // Refused by the `image` crate.
+        _ => 2 * samples,
+    };
+    let decoded = u64::from(width)
         .saturating_mul(height.into())
-        .saturating_mul(samples)
-        .saturating_mul(sample_bytes);
+        .saturating_mul(color_samples)
+        .saturating_mul(bits.div_ceil(8));
     let longest = sizes.iter().max().copied().unwrap_or(0);
-    let is_within_default = pixels.saturating_mul(2).saturating_add(longest) <= MAX_IMAGE_MEMORY;
+    let is_within_default = decoded.saturating_add(longest) <= MAX_IMAGE_MEMORY;
 
     let is_jpeg = compression == [7];
     let tables = if is_jpeg {
@@ -683,6 +693,12 @@ impl FullSize {
         }
     }
 
+    /// Fail if a JPEG of the image would be over the limit of the caller of a
+    /// preview, which decodes it to RGB with the default of the `image` crate.
+    pub(super) fn check_viewable(&self) -> Result<(), Error> {
+        check_memory(self.dimensions, self.rgb() as u64, MAX_IMAGE_MEMORY)
+    }
+
     /// Bytes of the image as RGB.
     pub(super) const fn rgb(&self) -> usize {
         3 * self.dimensions.0 as usize * self.dimensions.1 as usize
@@ -932,7 +948,7 @@ mod tests {
         memory_budget::tests::{reservations_of, reserved_by},
         thumbnail::tests::{
             encoded, flat_sequential, gray_with_ac_scans, png_chunk, progressive_header, real_jpeg,
-            tiff_with_jpeg,
+            tiff_with_depth_without_pixels, tiff_with_jpeg,
         },
     };
 
@@ -1093,6 +1109,18 @@ mod tests {
         assert_eq!(full.stored, stored);
         let row = 3 * 64;
         assert_eq!(full.buffers, stored + row);
+    }
+
+    #[test]
+    fn full_size_counts_the_cmyk_that_a_tiff_is_decoded_to() {
+        for depth in [1, 2] {
+            let tiff = tiff_with_depth_without_pixels(64, 48, 4, depth);
+            let full = FullSize::of(&mut io::Cursor::new(&tiff)).expect("read size");
+            let sample = depth as usize;
+            assert_eq!(full.stored, sample * 3 * 64 * 48);
+            let row = sample * 4 * 64;
+            assert_eq!(full.buffers, sample * 4 * 64 * 48 + row);
+        }
     }
 
     #[test]
