@@ -20,6 +20,13 @@
       "matchManagers": ["github-actions"],
       "semanticCommitType": "ci",
       "groupName": "github actions"
+    },
+    {
+      "description": "A nightly comes out every day, so bump the pin once a month. The top-level rangeStrategy would never bump it, since no lockfile records a toolchain.",
+      "matchManagers": ["rust-toolchain"],
+      "rangeStrategy": "replace",
+      "schedule": ["* 0-3 1 * *"],
+      "updateNotScheduled": false
     }
   ]
 }

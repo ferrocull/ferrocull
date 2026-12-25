@@ -16,7 +16,7 @@ Prefer fixing code as clippy suggests. Suppress a lint only when the suggested f
 
 ## Toolchain
 
-Rust **nightly** (pinned via `rust-toolchain.toml`), edition 2024 — nightly features are fair game.
+Rust **nightly**, edition 2024: nightly features are fair game. `rust-toolchain.toml` pins its date, the only place that names one; [`CONTRIBUTING.md`](CONTRIBUTING.md#bumping-the-toolchain) says how to bump it.
 
 ## Commands
 
