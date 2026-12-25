@@ -527,11 +527,15 @@ fn open_image(
         let rgb = u64::from(width)
             .saturating_mul(height.into())
             .saturating_mul(3);
-        check_memory(
-            (width, height),
-            bytes.saturating_add(buffers.max(rgb)),
-            PIXELS.total() as u64,
-        )?;
+        // The part of a JPEG strip in it is the most that one can take, and few
+        // do. An image of the size that any format may have runs alone instead.
+        if bytes.saturating_add(buffer) > MAX_IMAGE_MEMORY {
+            check_memory(
+                (width, height),
+                bytes.saturating_add(buffers.max(rgb)),
+                PIXELS.total() as u64,
+            )?;
+        }
         // It takes the rest of its limit for the most that a strip may be said
         // to have, and allocates none of it. An uncompressed image can be one
         // strip.

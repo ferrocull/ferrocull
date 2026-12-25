@@ -2167,6 +2167,24 @@ mod tests {
     }
 
     #[test]
+    fn a_small_tiff_can_have_jpeg_tiles_much_larger_than_it() {
+        let size_of = |width, height| {
+            let tiff = tiff_with_jpeg_tiles(
+                (width, height),
+                (16_384, 9216),
+                &progressive_header(16_384, 9216),
+            );
+            FullSize::of(&mut io::Cursor::new(tiff))
+        };
+        // The most that a tile can take is over the budget, so it runs alone.
+        let full = size_of(9000, 9300).expect("read size of a small image");
+        assert!(full.stored + full.buffers > PIXELS.total());
+        // With a larger image, the same tiles are refused.
+        let error = size_of(32_768, 9216).expect_err("accept a large image");
+        assert!(matches!(error, Error::ImageTooLarge { .. }), "{error}");
+    }
+
+    #[test]
     fn a_tiff_lower_than_its_jpeg_tiles_gets_a_thumbnail() {
         let jpeg = encoded(&DynamicImage::new_luma8(256, 256), ImageFormat::Jpeg);
         let tiff = tiff_with_jpeg_tiles((300, 20), (256, 256), &jpeg);
