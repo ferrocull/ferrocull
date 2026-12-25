@@ -40,7 +40,7 @@ Prefer fixing what clippy suggests. If a lint is wrong for a particular piece of
 
 ## Bumping the toolchain
 
-The date in `rust-toolchain.toml` picks the compiler for local builds, CI, releases and the Arch package. A new nightly can add or tighten a lint, so the bump gets its own pull request, along with whatever fixes it needs. That way only that pull request fails.
+The date in `rust-toolchain.toml` picks the compiler for local builds, CI and releases, and for the Arch package when rustup provides cargo. A new nightly can add or tighten a lint, so the bump gets its own pull request, along with whatever fixes it needs. That way only that pull request fails.
 
 Renovate is configured to propose a bump each month. To do one by hand, set `channel` to a newer `nightly-YYYY-MM-DD`, then run the gate above. rustup downloads the new nightly on the first command.
 
