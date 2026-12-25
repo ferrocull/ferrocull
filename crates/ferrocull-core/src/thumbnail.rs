@@ -2185,6 +2185,22 @@ mod tests {
     }
 
     #[test]
+    fn a_small_tiff_with_a_long_jpeg_tile_is_refused_before_decoding() {
+        let mut tiff = tiff_with_jpeg_tiles(
+            (9000, 9300),
+            (16_384, 9216),
+            &progressive_header(16_384, 9216),
+        );
+        // Each of the two tiles is said to have 600 MB, after their offsets.
+        let lengths = tiff_data_offset(10) as usize + 8;
+        tiff[lengths..lengths + 8].copy_from_slice(&600_000_000_u32.to_le_bytes().repeat(2));
+        let mut file = temp_file(&tiff);
+        file.set_len(700_000_000).expect("extend fixture");
+        let error = FullSize::of(&mut BufReader::new(&mut file)).expect_err("accept a long tile");
+        assert!(matches!(error, Error::ImageTooLarge { .. }), "{error}");
+    }
+
+    #[test]
     fn a_tiff_lower_than_its_jpeg_tiles_gets_a_thumbnail() {
         let jpeg = encoded(&DynamicImage::new_luma8(256, 256), ImageFormat::Jpeg);
         let tiff = tiff_with_jpeg_tiles((300, 20), (256, 256), &jpeg);

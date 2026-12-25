@@ -63,6 +63,8 @@ pub(super) struct Checked {
     max_read: u64,
     /// Bytes that a TIFF decoder allocates for one strip or tile.
     strip_memory: u64,
+    /// Bytes in it for a copy of the file: the longest strip, if it is a JPEG.
+    strip_copy: u64,
     /// Whether a decoder without `max_read` may have the file too, and for a
     /// TIFF, whether one with the default limit of the `image` crate may.
     pub(super) is_safe_as_is: bool,
@@ -87,6 +89,7 @@ pub(super) fn check_format(
         format,
         max_read: u64::MAX,
         strip_memory: 0,
+        strip_copy: 0,
         is_safe_as_is: true,
     })
 }
@@ -237,6 +240,7 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
             format: ImageFormat::Tiff,
             max_read,
             strip_memory: 0,
+            strip_copy: 0,
             is_safe_as_is: true,
         });
     };
@@ -324,9 +328,10 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         return Err(Error::TiffStripsTooLarge { read, length });
     }
     let mut strip_memory = strip_row;
+    let mut strip_copy = 0;
     if is_jpeg {
         // Only a JPEG is copied to memory to be decoded.
-        let copy = read_of(longest);
+        strip_copy = read_of(longest);
         // Some encoders pad a strip to whole blocks.
         let padded = |side: u32| side.checked_next_multiple_of(32).unwrap_or(side);
         let limits = (padded(strip_width), padded(strip_height));
@@ -341,7 +346,7 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
                 });
             }
             // The pixels, and at most 4 bytes for the coefficient of each sample.
-            strip_memory = strip_memory.max(strip_row + copy + 5 * frame);
+            strip_memory = strip_memory.max(strip_row + strip_copy + 5 * frame);
         }
     }
     Ok(Checked {
@@ -349,6 +354,7 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         max_read: max_read
             .saturating_add((MAX_STRIP_OVERREAD * sizes.len() as u64).min(MAX_OVERREAD)),
         strip_memory,
+        strip_copy,
         is_safe_as_is: is_size_kept && is_within_default,
     })
 }
@@ -490,6 +496,7 @@ fn open_image(
         format,
         max_read,
         strip_memory,
+        strip_copy,
         ..
     } = check_format(&head, source)?;
     source.rewind().map_err(ImageError::from)?;
@@ -527,9 +534,11 @@ fn open_image(
         let rgb = u64::from(width)
             .saturating_mul(height.into())
             .saturating_mul(3);
-        // The part of a JPEG strip in it is the most that one can take, and few
-        // do. An image of the size that any format may have runs alone instead.
-        if bytes.saturating_add(buffer) > MAX_IMAGE_MEMORY {
+        // What a JPEG strip unpacks to is counted as the most that it can take,
+        // and few do. An image that is within the limit of other formats without
+        // it runs alone instead.
+        let without_unpacked = bytes.saturating_add(buffer).saturating_add(strip_copy);
+        if without_unpacked > MAX_IMAGE_MEMORY {
             check_memory(
                 (width, height),
                 bytes.saturating_add(buffers.max(rgb)),
