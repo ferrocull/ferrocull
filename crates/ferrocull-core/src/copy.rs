@@ -23,7 +23,7 @@ pub enum Error {
     DestinationExists { path: PathBuf },
     #[error("source changed while it was being copied: {}", src.display())]
     SourceChanged { src: PathBuf },
-    #[error("destination changed after it was compared: {}", path.display())]
+    #[error("destination changed during the ingest: {}", path.display())]
     DestinationChanged { path: PathBuf },
 }
 
@@ -43,8 +43,7 @@ const HEAD_SIZE: u64 = 64 * 1024;
 /// that differs only further in.
 #[derive(Debug)]
 pub(crate) struct Version {
-    /// How many bytes were read.
-    size: u64,
+    bytes_read: u64,
     /// The size the filesystem gave, which some mounts report too small.
     reported_size: u64,
     modified: SystemTime,
@@ -55,7 +54,7 @@ impl Version {
     /// Whether as much was read as the filesystem said there is. If not,
     /// nothing tells whether all of the file was there to read.
     pub(crate) const fn has_reported_size(&self) -> bool {
-        self.size == self.reported_size
+        self.bytes_read == self.reported_size
     }
 }
 
@@ -111,7 +110,7 @@ pub(crate) fn check_unchanged(path: &Path, read: &Version) -> Result<(), Version
 /// has a modification time of its own, so its time says nothing.
 pub(crate) fn check_copy(path: &Path, read: &Version) -> Result<(), VersionError> {
     let now = VersionReader::open(path)?;
-    if now.size != read.size {
+    if now.size != read.bytes_read {
         return Err(VersionError::Differs);
     }
     now.check_head(read)
@@ -161,7 +160,7 @@ impl VersionReader {
             return Err(VersionError::ChangedWhileRead);
         }
         Ok(Version {
-            size: self.bytes_read,
+            bytes_read: self.bytes_read,
             reported_size: self.size,
             modified: self.modified,
             head: self.head.finalize().into(),
@@ -355,8 +354,8 @@ fn finish_backups(slots: Vec<BackupSlot>, src: &Path) -> Vec<(PathBuf, Error)> {
 }
 
 /// Hashes a file with SHA256 in a single buffered pass, along with the version
-/// that was hashed.
-pub(crate) fn hash_file(path: &Path) -> Result<(Checksum, Version), VersionError> {
+/// that was hashed, or why it cannot be told.
+pub(crate) fn hash_file(path: &Path) -> io::Result<(Checksum, Result<Version, VersionError>)> {
     let mut file = VersionReader::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; BUFFER_SIZE].into_boxed_slice();
@@ -369,7 +368,7 @@ pub(crate) fn hash_file(path: &Path) -> Result<(Checksum, Version), VersionError
         hasher.update(&buffer[..bytes_read]);
     }
 
-    Ok((hasher.finalize().into(), file.finish()?))
+    Ok((hasher.finalize().into(), file.finish()))
 }
 
 #[cfg(test)]
@@ -443,7 +442,11 @@ mod tests {
         let path = dir.path().join("a.CR2");
         fs::write(&path, b"contents").expect("failed to write file");
         let (_, version) = hash_file(&path).expect("failed to hash");
-        let longer = Version { size: 9, ..version };
+        let version = version.expect("file changed while it was hashed");
+        let longer = Version {
+            bytes_read: 9,
+            ..version
+        };
 
         check_unchanged(&path, &longer).expect("same file taken for another");
         check_copy(&path, &longer).expect_err("a shorter file taken for a copy");
@@ -457,6 +460,7 @@ mod tests {
         fs::write(&path, &contents).expect("failed to write file");
 
         let (_, version) = hash_file(&path).expect("failed to hash");
+        let version = version.expect("file changed while it was hashed");
         check_unchanged(&path, &version).expect("same file taken for another");
 
         let modified = version.modified;

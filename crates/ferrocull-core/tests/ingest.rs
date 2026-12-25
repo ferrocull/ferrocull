@@ -361,6 +361,26 @@ fn a_source_longer_than_its_reported_size_is_ingested_and_kept() {
     }
 }
 
+/// A photo and its paired file stay together at the source.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_paired_file_longer_than_its_reported_size_keeps_the_photo() {
+    let fx = Fixture::new();
+    let mut job = fx.job(true);
+    let paired = fx.card.join("IMG_0001.JPG");
+    link_source(&paired, "/proc/version");
+    job.files[0].paired_files.push(paired.clone());
+
+    let success = single_success(run(&job));
+
+    assert!(success.backup_failures.is_empty());
+    assert!(!success.source_deleted);
+    assert!(
+        fx.source().exists() && paired.is_symlink(),
+        "source deleted"
+    );
+}
+
 const FOREIGN_XMP: &[u8] = b"<x:xmpmeta><rdf:RDF><rdf:Description xmp:Rating=\"3\" \
     darktable:history_end=\"7\"/></rdf:RDF></x:xmpmeta>";
 
