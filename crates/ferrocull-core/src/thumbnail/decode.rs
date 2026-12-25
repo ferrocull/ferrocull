@@ -346,7 +346,8 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
                 });
             }
             // The pixels, and at most 4 bytes for the coefficient of each sample.
-            strip_memory = strip_memory.max(strip_row + strip_copy + 5 * frame);
+            // The buffer of the copy doubles as it grows.
+            strip_memory = strip_memory.max(strip_row + 2 * strip_copy + 5 * frame);
         }
     }
     Ok(Checked {
@@ -1140,9 +1141,9 @@ mod tests {
     fn full_size_counts_the_jpeg_in_a_strip_of_a_tiff() {
         let tiff = tiff_with_jpeg(1);
         let full = FullSize::of(&mut io::Cursor::new(&tiff)).expect("read size");
-        // A gray row, and a JPEG block of 32x32 pixels with its coefficients.
+        // A gray row, the grown copy, and 32x32 pixels with their coefficients.
         let jpeg = encoded(&DynamicImage::new_luma8(1, 1), ImageFormat::Jpeg);
-        let strip = 1 + jpeg.len() + 5 * 32 * 32;
+        let strip = 1 + 2 * jpeg.len() + 5 * 32 * 32;
         assert_eq!(full.buffers, 2 + strip);
     }
 
