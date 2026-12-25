@@ -2,6 +2,8 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
 };
 
 use sha2::{Digest, Sha256};
@@ -20,14 +22,138 @@ pub enum Error {
     },
     #[error("destination already exists: {}", path.display())]
     DestinationExists { path: PathBuf },
+    #[error("source changed while it was being copied: {}", src.display())]
+    SourceChanged { src: PathBuf },
+}
+
+/// SHA-256 of a file's contents.
+pub(crate) type Checksum = [u8; 32];
+
+/// How much of a file's start a [`Version`] covers: enough for the metadata at
+/// the head of a photo, and one small read to compare.
+const HEAD_SIZE: u64 = 64 * 1024;
+
+/// What tells the file that was read from any other file found at its path
+/// later, and from a later version of itself.
+///
+/// Inode numbers are left out: Linux vfat and exfat change them while a file
+/// stays the same, and two volumes can share them. The start of the file tells
+/// apart two photos of the same name, size and time. What is missed is a file
+/// that differs only further in.
+#[derive(Debug)]
+pub(crate) struct Version {
+    size: u64,
+    modified: SystemTime,
+    head: Checksum,
+}
+
+/// Why a file is not known to be the one that was read.
+#[derive(Debug, Clone, thiserror::Error)]
+pub(crate) enum VersionError {
+    #[error("the file changed while it was read")]
+    ChangedWhileRead,
+    #[error("the file differs from the one that was read")]
+    Differs,
+    /// Shared, so that a version that is unknown can be checked repeatedly.
+    #[error(transparent)]
+    Io(Arc<io::Error>),
+}
+
+impl From<io::Error> for VersionError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(Arc::new(error))
+    }
+}
+
+/// The version of a file that was read, or why it cannot be told.
+pub(crate) type ReadVersion = Result<Version, VersionError>;
+
+/// Check that `path` still leads to the version that was `read`.
+pub(crate) fn check_unchanged(path: &Path, read: &ReadVersion) -> Result<(), VersionError> {
+    let read = read.as_ref().map_err(Clone::clone)?;
+    let now = VersionReader::open(path)?;
+    if now.modified != read.modified {
+        return Err(VersionError::Differs);
+    }
+    now.check_contents(read)
+}
+
+/// Check that `path` still holds a copy of the version that was `read`. A copy
+/// has a modification time of its own, so its time says nothing.
+pub(crate) fn check_copy(path: &Path, read: &ReadVersion) -> Result<(), VersionError> {
+    let read = read.as_ref().map_err(Clone::clone)?;
+    VersionReader::open(path)?.check_contents(read)
+}
+
+/// Reads a file from start to end, taking its [`Version`] from the same handle.
+struct VersionReader {
+    file: File,
+    size: u64,
+    modified: SystemTime,
+    head: Sha256,
+    bytes_read: u64,
+}
+
+impl VersionReader {
+    fn open(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        let metadata = file.metadata()?;
+        Ok(Self {
+            file,
+            size: metadata.len(),
+            modified: metadata.modified()?,
+            head: Sha256::new(),
+            bytes_read: 0,
+        })
+    }
+
+    /// Check that an unread file has the size and start of `other`.
+    fn check_contents(mut self, other: &Version) -> Result<(), VersionError> {
+        if self.size != other.size {
+            return Err(VersionError::Differs);
+        }
+        io::copy(&mut (&mut self).take(HEAD_SIZE), &mut io::sink())?;
+        if Checksum::from(self.head.finalize()) != other.head {
+            return Err(VersionError::Differs);
+        }
+        Ok(())
+    }
+
+    /// The version that was read, once the end of the file is reached. An
+    /// error if the file changed on the way.
+    fn finish(self) -> ReadVersion {
+        let metadata = self.file.metadata()?;
+        if self.bytes_read != self.size
+            || (metadata.len(), metadata.modified()?) != (self.size, self.modified)
+        {
+            return Err(VersionError::ChangedWhileRead);
+        }
+        Ok(Version {
+            size: self.size,
+            modified: self.modified,
+            head: self.head.finalize().into(),
+        })
+    }
+}
+
+impl Read for VersionReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.file.read(buffer)?;
+        let head_left = HEAD_SIZE.saturating_sub(self.bytes_read);
+        let head_len = usize::try_from(head_left).map_or(count, |left| left.min(count));
+        self.head.update(&buffer[..head_len]);
+        self.bytes_read += count as u64;
+        Ok(count)
+    }
 }
 
 /// Outcome of a successful tee copy: the primary destination is written and
 /// synced; individual backup destinations may still have failed.
 #[derive(Debug)]
 pub(crate) struct Tee {
-    /// Hex-encoded SHA-256 of the source stream, shared by every copy.
-    pub checksum: String,
+    /// SHA-256 of the source stream, shared by every copy.
+    pub checksum: Checksum,
+    pub source_version: ReadVersion,
     pub backup_failures: Vec<(PathBuf, Error)>,
 }
 
@@ -99,7 +225,7 @@ pub(crate) fn copy_with_checksum(
         source,
     };
 
-    let mut src_file = File::open(src).map_err(map_io)?;
+    let mut src_file = VersionReader::open(src).map_err(map_io)?;
 
     let mut primary = open_writer(src, dest)?;
     let mut backup_slots: Vec<BackupSlot> = backups
@@ -129,12 +255,13 @@ pub(crate) fn copy_with_checksum(
         }
 
         primary.sync_all().map_err(map_io)?;
-        Ok(hex::encode(hasher.finalize()))
+        Ok(Checksum::from(hasher.finalize()))
     })();
 
     match result {
         Ok(checksum) => Ok(Tee {
             checksum,
+            source_version: src_file.finish(),
             backup_failures: finish_backups(backup_slots, src),
         }),
         Err(e) => {
@@ -191,9 +318,10 @@ fn finish_backups(slots: Vec<BackupSlot>, src: &Path) -> Vec<(PathBuf, Error)> {
         .collect()
 }
 
-/// Hashes a file with SHA256 in a single buffered pass.
-pub(crate) fn hash_file(path: &Path) -> Result<[u8; 32], io::Error> {
-    let mut file = File::open(path)?;
+/// Hashes a file with SHA256 in a single buffered pass, along with the version
+/// that was hashed.
+pub(crate) fn hash_file(path: &Path) -> Result<(Checksum, ReadVersion), io::Error> {
+    let mut file = VersionReader::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; BUFFER_SIZE].into_boxed_slice();
 
@@ -205,5 +333,52 @@ pub(crate) fn hash_file(path: &Path) -> Result<[u8; 32], io::Error> {
         hasher.update(&buffer[..bytes_read]);
     }
 
-    Ok(hasher.finalize().into())
+    Ok((hasher.finalize().into(), file.finish()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_has_a_version_only_when_read_whole_and_unchanged() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("a.CR2");
+        for (read, changed, known) in [(8, false, true), (8, true, false), (7, false, false)] {
+            fs::write(&path, b"contents").expect("failed to write file");
+            let mut reader = VersionReader::open(&path).expect("failed to open");
+            io::copy(&mut (&mut reader).take(read), &mut io::sink()).expect("failed to read");
+            if changed {
+                fs::write(&path, b"contents and more").expect("failed to write file");
+            }
+            let version = reader.finish();
+            let context = format!("read {read}, changed {changed}");
+            assert_eq!(version.is_ok(), known, "{context}");
+            assert_eq!(check_unchanged(&path, &version).is_ok(), known, "{context}");
+            assert_eq!(check_copy(&path, &version).is_ok(), known, "{context}");
+        }
+    }
+
+    #[test]
+    fn a_version_covers_the_start_and_size_of_a_long_file() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("a.CR2");
+        let contents: Vec<u8> = (0..=u8::MAX).cycle().take(2 * BUFFER_SIZE + 1).collect();
+        fs::write(&path, &contents).expect("failed to write file");
+
+        let (_, version) = hash_file(&path).expect("failed to hash");
+        check_unchanged(&path, &version).expect("same file taken for another");
+
+        let modified = version
+            .as_ref()
+            .expect("failed to read a version of the file")
+            .modified;
+        let mut file = File::options()
+            .append(true)
+            .open(&path)
+            .expect("failed to open");
+        file.write_all(b"more").expect("failed to append");
+        file.set_modified(modified).expect("failed to set time");
+        check_unchanged(&path, &version).expect_err("longer file taken for the same");
+    }
 }
