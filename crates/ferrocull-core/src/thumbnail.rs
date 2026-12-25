@@ -117,9 +117,10 @@ pub enum Error {
 
 /// Extract the largest embedded JPEG from a file for full-screen preview.
 ///
-/// Returns JPEG bytes. For JPEG/PNG with orientation == 1, returns the original
+/// Returns JPEG bytes. For a photo with orientation == 1, returns the original
 /// file bytes directly (zero decode). Otherwise decodes, orients, and re-encodes,
-/// as it does with a file too large to return. A JPEG or WebP that large is an
+/// as it does with a file too large to return, or only safe to decode with the
+/// limits here. A JPEG or WebP that large is an
 /// error.
 ///
 /// For RAW files, extracts the largest embedded JPEG preview.
@@ -145,7 +146,7 @@ pub fn extract_largest_preview(path: &Path) -> Result<Vec<u8>, Error> {
                 .read_to_end(&mut head)
                 .map_err(io_error)?;
             // The caller decodes the bytes returned here, by their content too.
-            check_format(&head, &mut BufReader::new(&file))?;
+            let checked = check_format(&head, &mut BufReader::new(&file))?;
             file.rewind().map_err(io_error)?;
             if !is_read_whole(size, &head) {
                 let mut file = BufReader::new(file);
@@ -157,7 +158,7 @@ pub fn extract_largest_preview(path: &Path) -> Result<Vec<u8>, Error> {
                 let mut data = Vec::new();
                 bounded_read::read_rest(&mut file, &mut data, MAX_PHOTO_SIZE).map_err(io_error)?;
                 match Orientation::of(&data) {
-                    Orientation::Normal => Ok(data),
+                    Orientation::Normal if checked.is_safe_as_is => Ok(data),
                     orientation => reorient_bytes(&data, orientation),
                 }
             })
@@ -2072,6 +2073,39 @@ mod tests {
         }
     }
 
+    /// A TIFF like [`tiff_with_shared_strips`], its strips said to be empty and
+    /// compressed: one zlib stream of empty blocks, and then zeros.
+    fn tiff_with_shared_streams(strips: u32, blocks: usize) -> Vec<u8> {
+        let mut stream = vec![0x78, 0x01];
+        stream.extend([0, 0, 0, 0xFF, 0xFF].repeat(blocks));
+        // A last block of one byte, and the checksum.
+        stream.extend([1, 1, 0, 0xFE, 0xFF, 0, 0, 1, 0, 1]);
+        let mut tiff = tiff_with_shared_strips(strips, stream.len());
+        let data = tiff.len() - stream.len();
+        tiff[data..].copy_from_slice(&stream);
+        tiff[data - 4 * strips as usize..data].fill(0);
+        // The value of the fourth tag, the compression.
+        tiff[10 + 3 * 12 + 8] = 8;
+        tiff
+    }
+
+    #[test]
+    fn a_compressed_tiff_is_read_only_up_to_a_limit() {
+        let small = tiff_with_shared_streams(4, 10);
+        generate_photo_thumbnail(&small, Orientation::Normal, 32).expect("decode shared streams");
+        let preview = preview_of("IMG_0001.TIF", &small).expect("decode shared streams");
+        assert!(is_jpeg_magic(&preview), "given to a decoder without limits");
+
+        let large = tiff_with_shared_streams(100, 200_000);
+        for result in [
+            generate_photo_thumbnail(&large, Orientation::Normal, 32),
+            preview_of("IMG_0001.TIF", &large),
+        ] {
+            let error = result.expect_err("read the same data for each strip");
+            assert!(error.to_string().contains("over and over"), "{error}");
+        }
+    }
+
     #[test]
     fn a_jpeg_of_many_profile_segments_is_refused_before_decoding() {
         let jpeg = real_jpeg(64, 48);
@@ -2087,9 +2121,13 @@ mod tests {
         // still reads.
         let mut late = with_segments(255);
         late.splice(late.len() - 2..late.len() - 2, [0xFF, 0xE2, 0, 2]);
+        // What is not a marker in the image data has no length to skip.
+        let mut stray = late.clone();
+        stray.splice(late.len() - 6..late.len() - 6, [0xFF, 0x02, 0xFF, 0xFF]);
         for result in [
             generate_photo_thumbnail(&many, Orientation::Normal, 32),
             generate_photo_thumbnail(&late, Orientation::Normal, 32),
+            generate_photo_thumbnail(&stray, Orientation::Normal, 32),
             preview_of("IMG_0001.JPG", &rotated(&many)),
         ] {
             let error = result.expect_err("accept too many segments");

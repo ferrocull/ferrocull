@@ -44,19 +44,33 @@ fn photo_format(head: &[u8]) -> Result<ImageFormat, Error> {
     }
 }
 
+/// What is known of a photo before any of it is decoded.
+pub(super) struct Checked {
+    format: ImageFormat,
+    /// Most bytes that the decoder may read, counting again what it reads again.
+    max_read: u64,
+    /// Whether a decoder without `max_read` may have the file too.
+    pub(super) is_safe_as_is: bool,
+}
+
 /// Check, before anything is decoded, that `source` is a photo that can be. Its
 /// first bytes are in `head`.
 pub(super) fn check_format(
     head: &[u8],
     source: &mut (impl BufRead + Seek),
-) -> Result<ImageFormat, Error> {
+) -> Result<Checked, Error> {
     let format = photo_format(head)?;
-    match format {
-        ImageFormat::WebP => webp::check_frame_size(source)?,
-        ImageFormat::Tiff => check_tiff_strips(source)?,
-        _ => {}
+    if format == ImageFormat::Tiff {
+        return check_tiff(source);
     }
-    Ok(format)
+    if format == ImageFormat::WebP {
+        webp::check_frame_size(source)?;
+    }
+    Ok(Checked {
+        format,
+        max_read: u64::MAX,
+        is_safe_as_is: true,
+    })
 }
 
 /// Most times the size of a TIFF that its strips may add up to. In a valid file
@@ -64,35 +78,97 @@ pub(super) fn check_format(
 /// JPEG strips share.
 const MAX_TIFF_READS: u64 = 8;
 
+/// Bytes that the decoder may read past the end of a strip: twice its buffer.
+const MAX_STRIP_OVERREAD: u64 = 64 * 1024;
+
 /// Fail if the strips or tiles of the TIFF in `source` overlap so much that the
 /// decoder would read the file over and over.
-fn check_tiff_strips(source: &mut (impl BufRead + Seek)) -> Result<(), Error> {
+fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     let length = source
         .seek(io::SeekFrom::End(0))
         .map_err(ImageError::from)?;
     source.rewind().map_err(ImageError::from)?;
+    let max_read = length.saturating_mul(MAX_TIFF_READS);
     // The decoder of the image crate is this one, and refuses what this cannot
     // read, with an error of its own.
     let Ok(mut tiff) = tiff::decoder::Decoder::new(source) else {
-        return Ok(());
+        return Ok(Checked {
+            format: ImageFormat::Tiff,
+            max_read,
+            is_safe_as_is: true,
+        });
     };
-    let mut sizes = |tag| {
+    let mut values = |tag| {
         tiff.find_tag_unsigned_vec::<u64>(tag)
             .ok()
             .flatten()
             .unwrap_or_default()
     };
-    let shared = sizes(Tag::JPEGTables).len() as u64;
-    let read = [Tag::StripByteCounts, Tag::TileByteCounts]
-        .into_iter()
-        .flat_map(&mut sizes)
+    // Uncompressed, fax, LZW, JPEG and PackBits. The others are read to where
+    // the compressed data ends, whatever size the strip is said to have.
+    let is_size_kept = values(Tag::Compression)
+        .iter()
+        .all(|method| matches!(method, 1 | 4 | 5 | 7 | 32_773));
+    let shared = values(Tag::JPEGTables).len() as u64;
+    let strips = [Tag::StripByteCounts, Tag::TileByteCounts]
+        .map(values)
+        .concat();
+    let read = strips
+        .iter()
         // A strip said to go past the end is read up to it.
-        .map(|size| size.min(length) + shared)
+        .map(|size| size.min(&length) + shared)
         .fold(0, u64::saturating_add);
-    if read > length.saturating_mul(MAX_TIFF_READS) {
+    if read > max_read {
         return Err(Error::TiffStripsTooLarge { read, length });
     }
-    Ok(())
+    Ok(Checked {
+        format: ImageFormat::Tiff,
+        max_read: max_read.saturating_add(MAX_STRIP_OVERREAD * strips.len() as u64),
+        is_safe_as_is: is_size_kept,
+    })
+}
+
+/// A source that fails once more than `left` bytes were read from it.
+struct Metered<R> {
+    source: R,
+    left: u64,
+}
+
+impl<R> Metered<R> {
+    fn count(&mut self, read: usize) -> io::Result<()> {
+        self.left = self
+            .left
+            .checked_sub(read as u64)
+            .ok_or_else(|| io::Error::other("the parts of the image are read over and over"))?;
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for Metered<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.source.read(buf)?;
+        self.count(read)?;
+        Ok(read)
+    }
+}
+
+impl<R: BufRead> BufRead for Metered<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        // Nothing is left when `consume`, which cannot fail, took too much.
+        self.count(usize::from(self.left == 0))?;
+        self.source.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.left = self.left.saturating_sub(amount as u64);
+        self.source.consume(amount);
+    }
+}
+
+impl<R: Seek> Seek for Metered<R> {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.source.seek(to)
+    }
 }
 
 /// Open `source` with the `image` crate. For a JPEG this copies all of it. For
@@ -107,8 +183,14 @@ fn open_image(
         .take(FORMAT_HEAD_SIZE)
         .read_to_end(&mut head)
         .map_err(ImageError::from)?;
-    let format = check_format(&head, source)?;
+    let Checked {
+        format, max_read, ..
+    } = check_format(&head, source)?;
     source.rewind().map_err(ImageError::from)?;
+    let source = Metered {
+        source,
+        left: max_read,
+    };
     let mut reader = ImageReader::with_format(source, format);
 
     let max_alloc = if format == ImageFormat::Png {
@@ -328,7 +410,9 @@ fn check_profile_segments(jpeg: &[u8]) -> Result<(), Error> {
         };
         pos += 1;
         match marker {
-            0x00 | 0x01 | 0xD0..=0xD7 => {}
+            // 02 to BF are not markers either: libjpeg-turbo looks on from there
+            // in image data, and refuses the file elsewhere.
+            0x00..=0xBF | 0xD0..=0xD7 => {}
             0xD8 | 0xD9 => break,
             _ => {
                 if *marker == 0xE2 {
