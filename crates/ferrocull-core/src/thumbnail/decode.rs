@@ -78,8 +78,14 @@ pub(super) fn check_format(
 /// JPEG strips share.
 const MAX_TIFF_READS: u64 = 8;
 
-/// Bytes that the decoder may read past the end of a strip: twice its buffer.
-const MAX_STRIP_OVERREAD: u64 = 64 * 1024;
+/// Bytes that the decoder may read past the end of a strip, the size of its
+/// buffer.
+const MAX_STRIP_OVERREAD: u64 = 32 * 1024;
+
+/// Most bytes that it may read past the end of all strips together. Enough for
+/// 32768 strips, while a photo of 150 megapixels has about 10000 rows, or 2300
+/// tiles of 256 pixels.
+const MAX_OVERREAD: u64 = 1024 * 1024 * 1024;
 
 /// Fail if the strips or tiles of the TIFF in `source` overlap so much that the
 /// decoder would read the file over and over.
@@ -123,7 +129,8 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     }
     Ok(Checked {
         format: ImageFormat::Tiff,
-        max_read: max_read.saturating_add(MAX_STRIP_OVERREAD * strips.len() as u64),
+        max_read: max_read
+            .saturating_add((MAX_STRIP_OVERREAD * strips.len() as u64).min(MAX_OVERREAD)),
         is_safe_as_is: is_size_kept,
     })
 }

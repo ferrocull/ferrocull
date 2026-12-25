@@ -2097,8 +2097,12 @@ mod tests {
         assert!(is_jpeg_magic(&preview), "given to a decoder without limits");
 
         let large = tiff_with_shared_streams(100, 200_000);
+        // The decoder fills its buffer for each strip, however short.
+        let mut many = tiff_with_shared_streams(40_000, 10);
+        many.resize(many.len() + 32 * 1024, 0);
         for result in [
             generate_photo_thumbnail(&large, Orientation::Normal, 32),
+            generate_photo_thumbnail(&many, Orientation::Normal, 32),
             preview_of("IMG_0001.TIF", &large),
         ] {
             let error = result.expect_err("read the same data for each strip");
