@@ -1,6 +1,8 @@
 use std::{
-    collections::HashSet,
-    fs, io,
+    collections::{HashMap, HashSet},
+    fs,
+    hash::Hash,
+    io, iter,
     path::{Component, Path, PathBuf},
     sync::{
         Mutex,
@@ -101,6 +103,10 @@ fn write_xmp_sidecar(media_file: &MediaFile, dest: &Path) -> io::Result<bool> {
 }
 
 /// Identity of a file, the same under every path that leads to it.
+///
+/// Only identities taken while the file stays loaded compare: a filesystem
+/// without inode numbers of its own (Linux vfat and exfat) makes one up each
+/// time it loads a file. [`separate_files`] accounts for that.
 #[cfg(unix)]
 type FileId = (u64, u64);
 #[cfg(not(unix))]
@@ -121,47 +127,77 @@ fn file_id(path: &Path) -> io::Result<FileId> {
     fs::canonicalize(path)
 }
 
-/// Identities of every source file of a job, taken before anything is copied.
+/// The paths in `matched` that lead to a file of their own, not to one of
+/// `sources`. A path whose identity cannot be established is left out.
 ///
-/// A destination that already existed may be one of the job's own sources:
-/// the file itself, or another one with the same contents. It is then no copy
-/// at all, and deleting the source could delete the last one.
-struct Sources(HashSet<FileId>);
-
-impl Sources {
-    fn new(files: &[MediaFile]) -> io::Result<Self> {
-        let mut ids = HashSet::new();
-        for file in files {
-            let extras = file.paired_files.iter().chain(&file.sidecars);
-            for source in std::iter::once(&file.path).chain(extras) {
-                match file_id(source) {
-                    Ok(id) => {
-                        ids.insert(id);
-                    }
-                    // Already gone, so no destination can be this file.
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
-                }
-            }
-        }
-        Ok(Self(ids))
+/// `matched` is identified both before and after `sources`. A number made up
+/// at load is never handed out twice, so a path that has the same one both
+/// times stayed loaded in between, and a source that is the same file showed
+/// that number too.
+///
+/// A path that differs from a source's only in letter case, as given or with
+/// links resolved, is left out as well: a mount that numbers files by name
+/// (many FUSE filesystems) can give each spelling of one file its own number.
+fn separate_files<Id: Eq + Hash>(
+    matched: &HashSet<PathBuf>,
+    sources: &[&Path],
+    resolve: impl Fn(&Path) -> io::Result<PathBuf>,
+    mut identify: impl FnMut(&Path) -> io::Result<Id>,
+) -> HashSet<PathBuf> {
+    if matched.is_empty() {
+        return HashSet::new();
     }
 
-    /// Whether every one of the pre-existing `matched` destinations is a file
-    /// of its own. One that cannot be checked counts as a source.
-    fn are_separate_from<'p>(&self, matched: impl IntoIterator<Item = &'p PathBuf>) -> bool {
-        matched.into_iter().all(|dest| match file_id(dest) {
-            Ok(id) => !self.0.contains(&id),
+    let warn = |path: &Path, e: &io::Error| {
+        tracing::warn!(
+            dest = %path.display(),
+            error = %e,
+            "failed to tell a destination from the source files"
+        );
+    };
+    let folded = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let spellings = |path: &Path| Ok([folded(path), folded(&resolve(path)?)]);
+
+    let mut before = Vec::new();
+    for path in matched {
+        match spellings(path).and_then(|names| Ok((names, identify(path)?))) {
+            Ok((names, id)) => before.push((path, names, id)),
+            Err(e) => warn(path, &e),
+        }
+    }
+
+    let mut source_names = HashSet::new();
+    let mut source_ids = HashSet::new();
+    for source in sources {
+        match spellings(source).and_then(|names| Ok((names, identify(source)?))) {
+            Ok((names, id)) => {
+                source_names.extend(names);
+                source_ids.insert(id);
+            }
+            // Not found included: a volume that drops out for a moment brings
+            // the file back.
             Err(e) => {
                 tracing::warn!(
-                    dest = %dest.display(),
+                    path = %source.display(),
                     error = %e,
-                    "failed to tell a destination from the source files"
+                    "failed to identify a source file; no existing destination counts as a copy"
                 );
-                false
+                return HashSet::new();
             }
-        })
+        }
     }
+
+    before
+        .into_iter()
+        .filter(|(path, names, id)| {
+            !source_ids.contains(id)
+                && !names.iter().any(|name| source_names.contains(name))
+                && identify(path)
+                    .inspect_err(|e| warn(path, e))
+                    .is_ok_and(|after| after == *id)
+        })
+        .map(|(path, ..)| path.clone())
+        .collect()
 }
 
 /// Whether every condition for deleting `source` holds, logging the reason for
@@ -171,6 +207,56 @@ fn may_delete_source(source: &Path, conditions: &[(bool, &str)]) -> bool {
         tracing::warn!(path = %source.display(), reason, "keeping source files");
     }
     conditions.iter().all(|(met, _)| *met)
+}
+
+/// The paired and sidecar files that are ingested with `media_file`. One that
+/// is a file of the job itself is copied, and deleted, as that file.
+fn own_extras<'a>(
+    media_file: &'a MediaFile,
+    primary_sources: &HashSet<PathBuf>,
+) -> impl Iterator<Item = &'a PathBuf> {
+    media_file
+        .paired_files
+        .iter()
+        .chain(&media_file.sidecars)
+        .filter(|extra| !primary_sources.contains(*extra))
+}
+
+/// The source files that were not there when the job started, with the error
+/// each gave.
+///
+/// A copy the job makes can land on such a path. Taken for the source, it would
+/// be copied on, maybe half written, and then deleted.
+struct MissingSources(HashMap<PathBuf, io::Error>);
+
+impl MissingSources {
+    /// Look up every source file of `files`. One that cannot be looked up for
+    /// any other reason is not missing: its copy is attempted, and tells.
+    fn find(files: &[MediaFile]) -> Self {
+        let sources = files.iter().flat_map(|file| {
+            iter::once(&file.path)
+                .chain(&file.paired_files)
+                .chain(&file.sidecars)
+        });
+        Self(
+            sources
+                .filter_map(|path| Some((path.clone(), fs::metadata(path).err()?)))
+                .filter(|(_, e)| e.kind() == io::ErrorKind::NotFound)
+                .collect(),
+        )
+    }
+
+    /// Fail the copy of `src` to `dest` if `src` was missing, whatever is at
+    /// its path now.
+    fn check(&self, src: &Path, dest: &Path) -> Result<(), copy::Error> {
+        self.0.get(src).map_or(Ok(()), |e| {
+            Err(copy::Error::Io {
+                src: src.to_path_buf(),
+                dest: dest.to_path_buf(),
+                source: io::Error::new(e.kind(), e.to_string()),
+            })
+        })
+    }
 }
 
 /// Delete the source file and its paired/sidecar files.
@@ -189,10 +275,7 @@ fn delete_source_files(
         return false;
     }
 
-    for extra in media_file.paired_files.iter().chain(&media_file.sidecars) {
-        if primary_sources.contains(extra) {
-            continue;
-        }
+    for extra in own_extras(media_file, primary_sources) {
         if !copied_extras.contains(extra) {
             tracing::warn!(
                 path = %extra.display(),
@@ -332,6 +415,7 @@ fn copy_extras(
     extras_dir: &Path,
     backups: &[PathBuf],
     primary_sources: &HashSet<PathBuf>,
+    missing: &MissingSources,
 ) -> Extras {
     let mut extras = Extras {
         copied_or_matched: HashSet::new(),
@@ -340,11 +424,7 @@ fn copy_extras(
         backup_failures: Vec::new(),
     };
 
-    for extra in media_file.paired_files.iter().chain(&media_file.sidecars) {
-        if primary_sources.contains(extra) {
-            continue;
-        }
-
+    for extra in own_extras(media_file, primary_sources) {
         let name = extra.file_name().expect("path has no filename");
         let extra_dest = extras_dir.join(name);
         let backup_dests: Vec<PathBuf> = backups
@@ -352,7 +432,10 @@ fn copy_extras(
             .map(|backup| backup.join(relative.with_file_name(name)))
             .collect();
 
-        match copy_with_checksum(extra, &extra_dest, &backup_dests, |_| {}) {
+        let copied = missing
+            .check(extra, &extra_dest)
+            .and_then(|()| copy_with_checksum(extra, &extra_dest, &backup_dests, |_| {}));
+        match copied {
             Ok(tee) => {
                 extras.copied_or_matched.insert(extra.clone());
                 let (failures, matched) = split_matched_backups(extra, tee.backup_failures);
@@ -400,7 +483,10 @@ fn copy_extras(
         // its own: a backup the extra never reached must be recorded as a
         // failure, not silently skipped.
         for backup_dest in backup_dests {
-            match copy_or_match(extra, &backup_dest) {
+            let backed_up = missing
+                .check(extra, &backup_dest)
+                .and_then(|()| copy_or_match(extra, &backup_dest));
+            match backed_up {
                 Ok(CopyOutcome::Copied) => {}
                 Ok(CopyOutcome::Matched) => extras.matched.push(backup_dest),
                 Err(e) => extras.backup_failures.push((backup_dest, e.into())),
@@ -411,34 +497,68 @@ fn copy_extras(
     extras
 }
 
+/// Whether Windows would take the path component `name` for something other
+/// than a plain file or folder of that name.
+///
+/// A colon makes it a drive, which replaces the path it is joined to, or an
+/// alternate data stream, which is hidden inside another file. A device name
+/// opens the device, with any extension or trailing spaces after it, and `NUL`
+/// discards what is written.
+fn is_windows_special(name: &str) -> bool {
+    const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+
+    if name.contains(':') {
+        return true;
+    }
+    let stem = name
+        .split_once('.')
+        .map_or(name, |(stem, _)| stem)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let is_port = |port: &str| {
+        stem.strip_prefix(port)
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']) || matches!(n, "¹" | "²" | "³"))
+    };
+    DEVICES.contains(&stem.as_str()) || is_port("COM") || is_port("LPT")
+}
+
 /// Resolve the destination path relative to the base directory: the rendered
-/// pattern when present (rejecting absolute or parent-escaping components),
-/// otherwise the source filename.
-fn resolve_relative_path(rendered: Option<&str>, source: &Path) -> Result<PathBuf, Error> {
+/// pattern when present (rejecting absolute or parent-escaping components, and
+/// with `windows_names` those [`is_windows_special`] finds), otherwise the
+/// source filename.
+fn resolve_relative_path(
+    rendered: Option<&str>,
+    source: &Path,
+    windows_names: bool,
+) -> Result<PathBuf, Error> {
     let filename = source.file_name().expect("path has no filename");
     let Some(rendered) = rendered else {
         return Ok(PathBuf::from(filename));
+    };
+    let invalid = || Error::InvalidDestinationPath {
+        path: source.to_path_buf(),
+        rendered: rendered.to_owned(),
     };
 
     let mut relative = PathBuf::new();
     for component in Path::new(rendered).components() {
         match component {
-            Component::Normal(part) => relative.push(part),
+            Component::Normal(part) => {
+                let name = part.to_str().expect("component of a str is not UTF-8");
+                if windows_names && is_windows_special(name) {
+                    return Err(invalid());
+                }
+                relative.push(name);
+            }
             Component::CurDir => {}
             Component::Prefix(_) | Component::RootDir | Component::ParentDir => {
-                return Err(Error::InvalidDestinationPath {
-                    path: source.to_path_buf(),
-                    rendered: rendered.to_owned(),
-                });
+                return Err(invalid());
             }
         }
     }
 
     if relative.as_os_str().is_empty() {
-        return Err(Error::InvalidDestinationPath {
-            path: source.to_path_buf(),
-            rendered: rendered.to_owned(),
-        });
+        return Err(invalid());
     }
 
     Ok(relative)
@@ -457,16 +577,16 @@ struct Copied<'a> {
 
 impl Copied<'_> {
     /// Settle the file once every worker is done, and delete its source when
-    /// `delete_from` holds the job's sources and every copy is verified. A
-    /// destination that is itself a source file, or that kept another tool's
-    /// XMP sidecar, keeps the source.
+    /// `separate` is given and every copy is verified. It holds the matched
+    /// destinations of the whole job that are no source it may delete; any other one
+    /// keeps the source, as does one that kept another tool's XMP sidecar.
     ///
     /// Waiting matters for a matched destination: another worker may have
     /// created it during this run, and removes it again if its own file fails.
     fn finish(
         self,
         primary_sources: &HashSet<PathBuf>,
-        delete_from: Option<&Sources>,
+        separate: Option<&HashSet<PathBuf>>,
     ) -> FileResult {
         let Self {
             media_file,
@@ -495,7 +615,7 @@ impl Copied<'_> {
             success.backup_failures.push((path.clone(), error));
         }
 
-        if let Some(sources) = delete_from {
+        if let Some(separate) = separate {
             success.source_deleted =
                 may_delete_source(
                     &success.source,
@@ -513,10 +633,16 @@ impl Copied<'_> {
                             "a destination kept an XMP sidecar Ferrocull did not write",
                         ),
                         (
-                            // Only a destination that existed before its copy was
-                            // attempted can be a source file.
-                            sources.are_separate_from(matched.iter().chain(&extras.matched)),
-                            "a destination is itself a source file",
+                            // A copy this run made needs no check. It is only
+                            // written where no file was, and a source missing at
+                            // the start is not taken up when one appears. Not
+                            // covered: a source that something else removes
+                            // during the job.
+                            matched
+                                .iter()
+                                .chain(&extras.matched)
+                                .all(|dest| separate.contains(dest)),
+                            "a destination is a source file, or cannot be told from one",
                         ),
                     ],
                 ) && delete_source_files(media_file, primary_sources, &extras.copied_or_matched);
@@ -532,6 +658,7 @@ fn ingest_file<'a>(
     media_file: &'a MediaFile,
     job: &Job,
     primary_sources: &HashSet<PathBuf>,
+    missing: &MissingSources,
     tracker: &Tracker,
 ) -> Result<Copied<'a>, Failure> {
     let source = media_file.path.clone();
@@ -541,22 +668,31 @@ fn ingest_file<'a>(
     } else {
         &job.dest_base
     };
-    let relative = match resolve_relative_path(media_file.rendered_dest.as_deref(), &source) {
-        Ok(relative) => relative,
-        Err(error) => {
-            return Err(Failure {
-                source,
-                destination: PathBuf::new(),
-                error: Box::new(error),
-            });
-        }
-    };
+    let relative =
+        match resolve_relative_path(media_file.rendered_dest.as_deref(), &source, cfg!(windows)) {
+            Ok(relative) => relative,
+            Err(error) => {
+                return Err(Failure {
+                    source,
+                    destination: PathBuf::new(),
+                    error: Box::new(error),
+                });
+            }
+        };
     let dest = base.join(&relative);
     let backup_dests: Vec<PathBuf> = job
         .backup_destinations
         .iter()
         .map(|backup| backup.join(&relative))
         .collect();
+
+    if let Err(error) = missing.check(&source, &dest) {
+        return Err(Failure {
+            source,
+            destination: dest,
+            error: Box::new(error.into()),
+        });
+    }
 
     // Destinations that already held the source's contents before this run.
     // A rollback must leave them in place: they are verified copies from an
@@ -660,6 +796,7 @@ fn ingest_file<'a>(
         dest.parent().expect("dest is a file within a directory"),
         &job.backup_destinations,
         primary_sources,
+        missing,
     );
     backup_failures.append(&mut extras.backup_failures);
 
@@ -701,18 +838,14 @@ fn ingest_file<'a>(
 /// sidecar another tool wrote is neither overwritten nor deleted. Deletion
 /// failures are logged but do not affect the overall success status.
 ///
+/// A source that is missing when the job starts is not copied, even if a file
+/// appears at its path later.
+///
 /// Returns a result for each file, in job order.
 pub fn execute_ingest(job: &Job, tracker: &Tracker) -> Vec<FileResult> {
     let primary_sources: HashSet<PathBuf> = job.files.iter().map(|f| f.path.clone()).collect();
-    let sources = if job.delete_after_ingest {
-        Sources::new(&job.files)
-            .inspect_err(|e| {
-                tracing::warn!(error = %e, "keeping every source file: failed to identify them");
-            })
-            .ok()
-    } else {
-        None
-    };
+    // Before the first copy, which may land on one of them.
+    let missing = MissingSources::find(&job.files);
     let queue = Mutex::new(job.files.iter().enumerate());
     let (tx, rx) = mpsc::channel::<(usize, Result<Copied, Failure>)>();
 
@@ -721,13 +854,14 @@ pub fn execute_ingest(job: &Job, tracker: &Tracker) -> Vec<FileResult> {
             let tx = tx.clone();
             let queue = &queue;
             let primary_sources = &primary_sources;
+            let missing = &missing;
             scope.spawn(move || {
                 // Keep the lock inside the closure: a `queue.lock()...next()`
                 // scrutinee holds the guard across the whole loop body, which
                 // serializes the workers.
                 let next_file = || queue.lock().expect("ingest queue lock poisoned").next();
                 while let Some((index, media_file)) = next_file() {
-                    let result = ingest_file(media_file, job, primary_sources, tracker);
+                    let result = ingest_file(media_file, job, primary_sources, missing, tracker);
                     tracker.files_completed.fetch_add(1, Ordering::Relaxed);
                     tx.send((index, result)).expect("result receiver dropped");
                 }
@@ -741,11 +875,280 @@ pub fn execute_ingest(job: &Job, tracker: &Tracker) -> Vec<FileResult> {
     for (index, result) in rx {
         results[index] = Some(result);
     }
+    let results: Vec<Result<Copied, Failure>> = results
+        .into_iter()
+        .map(|slot| slot.expect("worker sent no result for file index"))
+        .collect();
+
+    // Before the first deletion, while every source can still be identified.
+    let separate = job.delete_after_ingest.then(|| {
+        let matched = results
+            .iter()
+            .flatten()
+            .flat_map(|copied| copied.matched.iter().chain(&copied.extras.matched))
+            .cloned()
+            .collect();
+        // Only what this job could delete: a file that failed, or whose paired
+        // files and sidecars did not all verify, stays whole at the source, so
+        // a destination may be one of its files.
+        let sources: Vec<&Path> = results
+            .iter()
+            .flatten()
+            .filter(|copied| copied.extras.all_verified)
+            .flat_map(|copied| {
+                let file = copied.media_file;
+                iter::once(&file.path).chain(own_extras(file, &primary_sources))
+            })
+            .map(PathBuf::as_path)
+            .collect();
+        separate_files(&matched, &sources, |path| fs::canonicalize(path), file_id)
+    });
     results
         .into_iter()
-        .map(|slot| {
-            slot.expect("worker sent no result for file index")?
-                .finish(&primary_sources, sources.as_ref())
-        })
+        .map(|result| result?.finish(&primary_sources, separate.as_ref()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A filesystem that numbers a file when it loads it, and forgets every
+    /// number just before lookup `reload_at`.
+    struct Renumbering {
+        /// Which file each path leads to.
+        files: HashMap<PathBuf, u32>,
+        loaded: HashMap<u32, u32>,
+        next_number: u32,
+        lookups: usize,
+        reload_at: usize,
+    }
+
+    impl Renumbering {
+        fn new(files: &[(&str, u32)], reload_at: usize) -> Self {
+            Self {
+                files: files.iter().map(|(p, f)| (p.into(), *f)).collect(),
+                loaded: HashMap::new(),
+                next_number: 0,
+                lookups: 0,
+                reload_at,
+            }
+        }
+
+        fn identify(&mut self, path: &Path) -> io::Result<u32> {
+            if self.lookups == self.reload_at {
+                self.loaded.clear();
+            }
+            self.lookups += 1;
+            let file = *self.files.get(path).ok_or(io::ErrorKind::NotFound)?;
+            Ok(*self.loaded.entry(file).or_insert_with(|| {
+                self.next_number += 1;
+                self.next_number
+            }))
+        }
+    }
+
+    /// Resolves or identifies a path by the way it is written.
+    #[expect(clippy::unnecessary_wraps, reason = "stands in for a filesystem call")]
+    fn as_spelled(path: &Path) -> io::Result<PathBuf> {
+        Ok(path.to_path_buf())
+    }
+
+    const FILES: &[(&str, u32)] = &[
+        ("card/a", 1),
+        ("card/b", 2),
+        ("link/a", 1),
+        ("link/b", 2),
+        ("dest/copy", 3),
+    ];
+
+    #[test]
+    fn a_source_is_no_separate_file_whenever_numbers_change() {
+        let sources = ["card/a", "card/b"].map(Path::new);
+        for link in ["link/a", "link/b"] {
+            let matched = HashSet::from([PathBuf::from(link)]);
+            // Two lookups for the link and one for each source.
+            for reload_at in 0..=4 {
+                let mut fs = Renumbering::new(FILES, reload_at);
+                assert_eq!(
+                    separate_files(&matched, &sources, as_spelled, |path| fs.identify(path)),
+                    HashSet::new(),
+                    "{link} reloaded before lookup {reload_at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_source_in_another_letter_case_is_no_separate_file() {
+        let dest = PathBuf::from("Card/IMG_1.cr2");
+        // Every spelling has an identity of its own, and resolves to a place
+        // of its own.
+        let resolve = |path: &Path| Ok(PathBuf::from(if path == dest { "1" } else { "2" }));
+        let separate = separate_files(
+            &HashSet::from([dest.clone()]),
+            &[Path::new("card/IMG_1.CR2")],
+            resolve,
+            as_spelled,
+        );
+        assert_eq!(separate, HashSet::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_source_in_another_letter_case_is_no_separate_file() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let [card, link] = ["card", "link"].map(|name| dir.path().join(name));
+        fs::create_dir(&card).expect("failed to create dir");
+        std::os::unix::fs::symlink(&card, &link).expect("failed to link");
+        // Two files here, but one file under two spellings where case is
+        // ignored. Every spelling has an identity of its own.
+        for name in ["IMG_1.CR2", "IMG_1.cr2"] {
+            fs::write(card.join(name), b"same").expect("failed to write file");
+        }
+        let [source, dest] = [card.join("IMG_1.CR2"), link.join("IMG_1.cr2")];
+
+        for (matched, other) in [(&dest, &source), (&source, &dest)] {
+            let separate = separate_files(
+                &HashSet::from([matched.clone()]),
+                &[other],
+                |path| fs::canonicalize(path),
+                as_spelled,
+            );
+            assert_eq!(separate, HashSet::new(), "{}", matched.display());
+        }
+    }
+
+    #[test]
+    fn a_copy_is_a_separate_file_beside_a_matched_source() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let [source, other, copy, missing] =
+            ["a", "b", "copy", "missing"].map(|name| dir.path().join(name));
+        for path in [&source, &other, &copy] {
+            fs::write(path, b"same").expect("failed to write file");
+        }
+
+        let matched = HashSet::from([copy.clone(), source.clone(), missing]);
+        assert_eq!(
+            separate_files(
+                &matched,
+                &[&source, &other],
+                |path| fs::canonicalize(path),
+                file_id
+            ),
+            HashSet::from([copy])
+        );
+    }
+
+    #[test]
+    fn nothing_is_separate_when_a_source_cannot_be_identified() {
+        let matched = HashSet::from([PathBuf::from("dest/copy")]);
+        let sources = ["card/a", "card/b"].map(Path::new);
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::NotFound] {
+            let mut fs = Renumbering::new(FILES, usize::MAX);
+            let separate = separate_files(&matched, &sources, as_spelled, |path| {
+                if path == Path::new("card/b") {
+                    return Err(kind.into());
+                }
+                fs.identify(path)
+            });
+            assert_eq!(separate, HashSet::new(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_destination_that_cannot_be_identified_again_is_no_separate_file() {
+        let matched = HashSet::from([PathBuf::from("dest/copy")]);
+        let mut lookups = 0;
+        let separate = separate_files(&matched, &[Path::new("card/a")], as_spelled, |path| {
+            lookups += 1;
+            // The destination, the source, then the destination again.
+            if lookups == 3 {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(path.to_path_buf())
+        });
+        assert_eq!((separate, lookups), (HashSet::new(), 3));
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_resolved_leaves_no_separate_file() {
+        let matched = HashSet::from([PathBuf::from("dest/copy")]);
+        for unresolved in ["card/a", "dest/copy"] {
+            let resolve = |path: &Path| {
+                if path == Path::new(unresolved) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                as_spelled(path)
+            };
+            let separate = separate_files(&matched, &[Path::new("card/a")], resolve, as_spelled);
+            assert_eq!(separate, HashSet::new(), "{unresolved}");
+        }
+    }
+
+    #[test]
+    fn identifying_files_takes_a_linear_number_of_lookups() {
+        const COUNT: usize = 100;
+        let sources: Vec<PathBuf> = (0..COUNT).map(|n| format!("card/{n}").into()).collect();
+        let sources: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
+        let copies: HashSet<PathBuf> = (0..COUNT).map(|n| format!("dest/{n}").into()).collect();
+
+        for (matched, expected) in [(HashSet::new(), 0), (copies, 3 * COUNT)] {
+            let mut lookups = 0;
+            let separate = separate_files(&matched, &sources, as_spelled, |path| {
+                lookups += 1;
+                Ok(path.to_path_buf())
+            });
+            assert_eq!(separate, matched);
+            assert_eq!(lookups, expected);
+        }
+    }
+
+    #[test]
+    fn windows_names_must_be_plain_files_and_folders() {
+        let source = Path::new("card/IMG_0001.JPG");
+        for rendered in [
+            "X/D:/IMG.JPG",
+            "X/D:IMG.JPG",
+            "X/IMG:raw.JPG",
+            "X/IMG.JPG:raw",
+            "NUL",
+            "nul.JPG",
+            "Aux /IMG.JPG",
+            "X/COM1.JPG",
+            "X/LPT².tar.gz",
+            "X/CONOUT$",
+        ] {
+            assert!(
+                matches!(
+                    resolve_relative_path(Some(rendered), source, true),
+                    Err(Error::InvalidDestinationPath { .. })
+                ),
+                "{rendered}"
+            );
+        }
+        for rendered in [
+            "X/IMG.JPG",
+            "NIKON /IMG.JPG",
+            "Canon./IMG.JPG",
+            "CONTAX/NULL.JPG",
+            "COM/COM0/COM10.JPG",
+            "X/IMG.NUL",
+        ] {
+            assert_eq!(
+                resolve_relative_path(Some(rendered), source, true).expect("plain name rejected"),
+                Path::new(rendered)
+            );
+        }
+    }
+
+    #[test]
+    fn only_windows_restricts_special_names() {
+        let source = Path::new("card/IMG_0001.JPG");
+        let rendered = "10:14/NUL.JPG";
+        assert_eq!(
+            resolve_relative_path(Some(rendered), source, false).expect("plain name rejected"),
+            Path::new(rendered)
+        );
+    }
 }
