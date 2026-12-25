@@ -135,9 +135,9 @@ pub enum Error {
 ///
 /// Returns JPEG bytes. For a photo with orientation == 1, returns the original
 /// file bytes directly (zero decode). Otherwise decodes, orients, and re-encodes,
-/// as it does with a file too large to return, or only safe to decode with the
-/// limits here. A JPEG or WebP that large is an
-/// error.
+/// as it does with a file too large to return, or for the caller to decode, or
+/// only safe to decode with the limits here. A JPEG or WebP too large to return
+/// is an error.
 ///
 /// For RAW files, extracts the largest embedded JPEG preview.
 pub fn extract_largest_preview(path: &Path) -> Result<Vec<u8>, Error> {
@@ -2365,6 +2365,87 @@ mod tests {
         generate_photo_thumbnail(&tiff, Orientation::Normal, 32).expect("decode large tiff");
     }
 
+    /// An uncompressed 16-bit TIFF in one strip, without its pixels: RGB if it
+    /// has 3 `samples`, and CMYK if it has 4.
+    fn tiff_without_pixels(width: u32, height: u32, samples: u32) -> Vec<u8> {
+        tiff_header(&[
+            (256, 4, 1, width),
+            (257, 4, 1, height),
+            (258, 3, 1, 16),
+            (259, 3, 1, 1),
+            (262, 3, 1, if samples == 4 { 5 } else { 2 }),
+            (273, 4, 1, tiff_data_offset(9)),
+            (277, 3, 1, samples),
+            (278, 4, 1, height),
+            (279, 4, 1, 2 * samples * width * height),
+        ])
+    }
+
+    #[test]
+    fn a_16_bit_tiff_of_a_large_camera_is_within_the_limits() {
+        // Of 30, 45, 102 and 151 megapixels. To fail at the missing pixels takes
+        // the decoder past its limits, and never touches the memory for the image.
+        for (width, height) in [(6720, 4480), (8256, 5504), (11_664, 8750), (14_204, 10_652)] {
+            let tiff = tiff_without_pixels(width, height, 3);
+            for result in [
+                generate_photo_thumbnail(&tiff, Orientation::Normal, 32),
+                // Its size is over what the viewer decodes.
+                preview_of("IMG_0001.TIF", &tiff),
+            ] {
+                let error = result.expect_err("decode missing pixels");
+                assert!(
+                    matches!(&error, Error::Image(ImageError::IoError(e))
+                        if e.kind() == io::ErrorKind::UnexpectedEof),
+                    "{width}x{height}: {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tiff_that_the_viewer_can_decode_is_its_own_preview() {
+        let tiff = encoded(&DynamicImage::new_rgb16(64, 48), ImageFormat::Tiff);
+        let preview = preview_of("IMG_0001.TIF", &tiff).expect("extract preview");
+        assert_eq!(preview, tiff);
+    }
+
+    #[test]
+    fn a_16_bit_tiff_reserves_its_pixels_twice() {
+        let tiff = encoded(&DynamicImage::new_rgb16(64, 48), ImageFormat::Tiff);
+        let pixels = 6 * 64 * 48;
+        let (thumbnail, reserved) = reserved_by(&PIXELS, || {
+            generate_photo_thumbnail(&tiff, Orientation::Normal, 32)
+        });
+        thumbnail.expect("decode test tiff");
+        // With one row of a strip.
+        assert_eq!(reserved, 2 * pixels + 6 * 64);
+    }
+
+    #[test]
+    fn a_tiff_over_the_limits_is_an_error_with_its_size() {
+        for (width, height, samples, expected) in [
+            (
+                20_000,
+                10_000,
+                3,
+                "image of 20000x10000 pixels takes 1200000000 bytes, over the limit of 1073741824 bytes",
+            ),
+            // Within that limit as RGB, but not with the CMYK it is made from,
+            // and one row more.
+            (
+                16_000,
+                10_600,
+                4,
+                "image of 16000x10600 pixels takes 2374528000 bytes, over the limit of 2147483648 bytes",
+            ),
+        ] {
+            let tiff = tiff_without_pixels(width, height, samples);
+            let error = generate_photo_thumbnail(&tiff, Orientation::Normal, 32)
+                .expect_err("accept a tiff over the limits");
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
     #[test]
     fn a_tiff_too_large_to_hold_has_a_preview() {
         let dir = tempfile::tempdir().expect("create tempdir");
@@ -2498,7 +2579,8 @@ mod tests {
         ] {
             for (budget, bytes) in [
                 (&FILE_BODIES, data.len()),
-                (&PIXELS, jpeg_size + 2 * pixels),
+                // The copy of the JPEG is gone before the rotated image exists.
+                (&PIXELS, pixels + jpeg_size.max(pixels)),
                 (&COEFFICIENTS, 4 * pixels),
             ] {
                 let (preview, reserved) = reserved_by(budget, || preview_of(name, &data));
@@ -2545,18 +2627,19 @@ mod tests {
     }
 
     #[test]
-    fn png_thumbnail_reserves_its_pixels_and_their_rgb_copy() {
+    fn png_thumbnail_reserves_its_pixels_and_the_larger_of_metadata_and_copy() {
+        let metadata = usize::try_from(PNG_METADATA_MEMORY).expect("limit fits usize");
         for (img, bytes) in [
-            (DynamicImage::new_rgb8(64, 48), 3 * 64 * 48),
-            (DynamicImage::new_rgba8(64, 48), (4 + 3) * 64 * 48),
+            (DynamicImage::new_rgb8(64, 48), 3 * 64 * 48 + metadata),
+            (DynamicImage::new_rgba8(64, 48), 4 * 64 * 48 + metadata),
+            (DynamicImage::new_rgba8(2400, 2400), (4 + 3) * 2400 * 2400),
         ] {
             let png = encoded(&img, ImageFormat::Png);
             let (thumbnail, reserved) = reserved_by(&PIXELS, || {
                 generate_photo_thumbnail(&png, Orientation::Normal, 32)
             });
             thumbnail.expect("decode test png");
-            let metadata = usize::try_from(PNG_METADATA_MEMORY).expect("limit fits usize");
-            assert_eq!(reserved, metadata + bytes);
+            assert_eq!(reserved, bytes);
         }
     }
 

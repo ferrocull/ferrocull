@@ -17,10 +17,10 @@ pub(crate) const GIB: usize = 1024 * 1024 * 1024;
 /// first reads of 15 RAW files; a larger RAW file runs alone.
 pub(crate) static FILE_BODIES: MemoryBudget = MemoryBudget::new(GIB);
 
-/// Pixels of images decoded at full size, with their converted or rotated
-/// copy and the buffers of the decoder. Fits 512 MiB of gray pixels, the limit
-/// of the `image` crate, and three times that as RGB. The few images that need
-/// buffers on top of that much run alone.
+/// Pixels of images decoded at full size, with the buffers of the decoder, and
+/// then their converted or rotated copy. Fits 512 MiB of gray pixels, the limit
+/// of the `image` crate, and three times that as RGB, or 1 GiB of a TIFF twice.
+/// The few images that need more run alone.
 pub(crate) static PIXELS: MemoryBudget = MemoryBudget::new(2 * GIB);
 
 /// DCT coefficients of JPEGs in several scans. A 4:4:4 JPEG needs 6 bytes per
