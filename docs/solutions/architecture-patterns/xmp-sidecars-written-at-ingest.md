@@ -25,6 +25,8 @@ Culling edits (rating, color label, tag) persist only to Ferrocull's own databas
 
 The source's own XMP sidecar is read at scan time as a fallback and never copied: whatever else it held, such as keywords another tool wrote, does not reach the destination.
 
+Because of that, ingest never destroys the metadata another tool wrote. Delete-after-ingest leaves another tool's XMP sidecar at the source, and an existing one at a destination is not overwritten: the rating and color label are then not written there, and the source files are kept. A sidecar counts as Ferrocull's own only when it is byte for byte what `generate_xmp` produces, so an edit protects it unless all it changes is a value Ferrocull itself writes, such as the rating.
+
 ## Why This Matters
 
 Writing XMP on every edit, the Lightroom model, is the obvious design and was rejected:
