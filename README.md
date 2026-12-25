@@ -58,7 +58,7 @@ Everything in flight is on the [issue tracker](https://github.com/ferrocull/ferr
 
 ## Install
 
-Ferrocull builds against Rust nightly, which `rust-toolchain.toml` pins for you, plus two native libraries: libgphoto2 and libjpeg-turbo 3 or newer.
+Ferrocull builds against stable Rust, at the version `rust-toolchain.toml` pins for you, plus two native libraries: libgphoto2 and libjpeg-turbo 3 or newer.
 
 Watch the libjpeg-turbo version: several distributions still ship 2.1, which is too old. Arch and Fedora carry 3.x; on Debian and Ubuntu you may need the upstream release, which is what [CI](.github/workflows/ci.yml) installs.
 

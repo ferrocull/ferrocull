@@ -27,10 +27,11 @@ depends=(
   'udisks2'
   'xdg-desktop-portal'
 )
-# Any provider of a nightly cargo works. With rustup, the repository's
-# rust-toolchain.toml selects and installs the toolchain.
+# When rustup provides cargo, it installs the version that the repository's
+# rust-toolchain.toml pins. The rust package ignores the pin and builds with
+# its own version.
 makedepends=(
-  'cargo-nightly'
+  'cargo'
   'clang'
   'git'
 )
