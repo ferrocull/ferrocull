@@ -268,6 +268,138 @@ fn xmp_failure_spares_a_backup_from_an_earlier_run() {
     );
 }
 
+/// Kernel files stand in for sources that read unlike the size they report.
+/// The card holds a link, so nothing but the link can be deleted.
+#[cfg(target_os = "linux")]
+fn link_source(path: &Path, target: &str) {
+    if path.exists() {
+        fs::remove_file(path).expect("failed to remove fixture file");
+    }
+    std::os::unix::fs::symlink(target, path).expect("failed to link");
+}
+
+/// Reports 4096 bytes and gives fewer, as a file cut short while it is read.
+#[cfg(target_os = "linux")]
+const SHORT_FILE: &str = "/sys/devices/system/cpu/online";
+
+/// The message that a source changed.
+#[cfg(target_os = "linux")]
+fn changed(source: &Path) -> String {
+    format!(
+        "source changed while it was being copied: {}",
+        source.display()
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_source_cut_short_while_read_fails_and_leaves_no_copy() {
+    for delete in [false, true] {
+        let fx = Fixture::new();
+        link_source(&fx.source(), SHORT_FILE);
+
+        let failure = run(&fx.job(delete))
+            .pop()
+            .expect("results is empty")
+            .expect_err("a torn copy was reported as ingested");
+
+        assert_eq!(failure.error.to_string(), changed(&fx.source()));
+        assert_eq!(file_count(&fx.dest) + file_count(&fx.backup), 0);
+        assert!(fx.source().is_symlink(), "source deleted");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_paired_file_cut_short_while_read_is_reported() {
+    for delete in [false, true] {
+        let fx = Fixture::new();
+        let mut job = fx.job(delete);
+        let paired = fx.card.join("IMG_0001.JPG");
+        link_source(&paired, SHORT_FILE);
+        job.files[0].paired_files.push(paired.clone());
+        let copies = [&fx.dest, &fx.backup].map(|dir| dir.join("2024/IMG_0001.JPG"));
+
+        let success = single_success(run(&job));
+
+        assert!(!success.source_deleted);
+        for copy in &copies {
+            assert!(
+                success
+                    .backup_failures
+                    .iter()
+                    .any(|(path, error)| path == copy && error.to_string() == changed(&paired)),
+                "{} is not reported",
+                copy.display()
+            );
+            assert!(!copy.exists());
+        }
+        assert!(
+            fx.source().exists() && paired.is_symlink(),
+            "source deleted"
+        );
+        assert_eq!(fs::read(fx.primary()).expect("primary missing"), CONTENT);
+    }
+}
+
+/// `/proc` reports every file as empty, as some mounts do.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_source_longer_than_its_reported_size_is_ingested_and_kept() {
+    let fx = Fixture::new();
+    link_source(&fx.source(), "/proc/version");
+    let contents = fs::read("/proc/version").expect("failed to read");
+
+    // The second run compares with the copies of the first.
+    for _ in 0..2 {
+        let success = single_success(run(&fx.job(true)));
+
+        assert!(success.backup_failures.is_empty());
+        assert!(!success.source_deleted);
+        assert!(fx.source().is_symlink(), "source deleted");
+        assert_eq!(fs::read(fx.primary()).expect("primary missing"), contents);
+    }
+}
+
+/// A photo and its paired file stay together at the source.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_paired_file_longer_than_its_reported_size_keeps_the_photo() {
+    let fx = Fixture::new();
+    let mut job = fx.job(true);
+    let paired = fx.card.join("IMG_0001.JPG");
+    link_source(&paired, "/proc/version");
+    job.files[0].paired_files.push(paired.clone());
+
+    let success = single_success(run(&job));
+
+    assert!(success.backup_failures.is_empty());
+    assert!(!success.source_deleted);
+    assert!(
+        fx.source().exists() && paired.is_symlink(),
+        "source deleted"
+    );
+}
+
+#[test]
+fn a_paired_file_that_cannot_be_copied_is_reported_without_backups() {
+    let fx = Fixture::new();
+    let mut job = fx.job(false);
+    job.backup_destinations.clear();
+    // Opening a folder or reading from it fails, by platform.
+    let paired = fx.card.join("IMG_0001.JPG");
+    fs::create_dir(&paired).expect("failed to create dir");
+    job.files[0].paired_files.push(paired);
+
+    let success = single_success(run(&job));
+
+    let [(path, _)] = success.backup_failures.as_slice() else {
+        panic!("not one failure: {:?}", success.backup_failures);
+    };
+    assert_eq!(*path, fx.dest.join("2024/IMG_0001.JPG"));
+    assert!(!path.exists());
+}
+
 const FOREIGN_XMP: &[u8] = b"<x:xmpmeta><rdf:RDF><rdf:Description xmp:Rating=\"3\" \
     darktable:history_end=\"7\"/></rdf:RDF></x:xmpmeta>";
 
@@ -729,10 +861,10 @@ fn a_copy_on_the_path_of_a_missing_paired_file_is_not_that_file() {
             .expect("results is empty")
             .expect("last file failed");
         assert!(!last.source_deleted, "a paired file was not verified");
-        let backup = fx.backup.join("moved/2.CR2");
+        let copies = [&fx.card, &fx.backup].map(|dir| dir.join("moved/2.CR2"));
         let failed: Vec<&PathBuf> = last.backup_failures.iter().map(|(path, _)| path).collect();
-        assert_eq!(failed, [&backup]);
-        assert!(!backup.exists() && !fx.card.join("moved/2.CR2").exists());
+        assert_eq!(failed, [&copies[0], &copies[1]]);
+        assert!(copies.iter().all(|copy| !copy.exists()));
         let first = results.swap_remove(0).expect("first file failed");
         assert_eq!(first.source_deleted, delete);
         let copy = fs::read(fx.card.join("2.CR2")).expect("copy deleted");
