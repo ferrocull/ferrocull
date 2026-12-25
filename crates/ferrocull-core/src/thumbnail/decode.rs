@@ -294,6 +294,17 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         }
     }
 
+    // The decoder crops the last row of tiles to the image in the first plane
+    // only, so the tiles of the others have to end with the image.
+    let has_planes = values(Tag::PlanarConfiguration) == [2] && samples > 1;
+    let is_tiled = tiff.get_chunk_type() == tiff::decoder::ChunkType::Tile;
+    if has_planes && is_tiled && !height.is_multiple_of(strip_height) {
+        return Err(Error::PlanarTiffTiles {
+            height,
+            tile_height: strip_height,
+        });
+    }
+
     // The caller of a preview decodes with the default limit of the `image`
     // crate, for the pixels, the buffer that they are decoded into, and the
     // longest strip. Both have the samples of the color, and no extra ones.
