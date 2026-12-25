@@ -7,8 +7,9 @@
 use std::{borrow::Cow, io};
 
 /// Most entries in all tables together, each counted as often as it is read. A
-/// camera writes about a hundred.
-const MAX_ENTRIES: usize = 4096;
+/// camera writes about a hundred, but where the last table does not say that it
+/// is the last, the data after it is read as one more, of up to 65535.
+const MAX_ENTRIES: usize = 2 * 65_536;
 
 /// Most tables in the chain that starts at the header, as in the parser.
 const MAX_CHAIN: usize = 8;
@@ -248,8 +249,8 @@ mod tests {
         assert!(is_bounded(&few));
         assert_eq!(parsed_entries(&few), 10 * 100);
 
-        let many = overlapping(100, 100);
-        assert_eq!(parsed_entries(&many), 100 * 100);
+        let many = overlapping(200, 1000);
+        assert_eq!(parsed_entries(&many), 200 * 1000);
         assert!(!is_bounded(&many));
     }
 

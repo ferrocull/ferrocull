@@ -101,6 +101,16 @@ pub enum Error {
     TooManyWebpChunks { limit: usize },
     #[error("JPEG with more than {limit} color profile segments")]
     TooManyProfileSegments { limit: usize },
+    #[error("PNG of more than {limit} chunks besides its image data")]
+    TooManyPngChunks { limit: usize },
+    #[error(
+        "JPEG of {}x{} pixels in a TIFF strip of {}x{} pixels",
+        frame.0, frame.1, limits.0, limits.1
+    )]
+    TiffJpegSize {
+        frame: (u32, u32),
+        limits: (u32, u32),
+    },
     #[error("strips of a TIFF add up to {read} bytes in a file of {length} bytes")]
     TiffStripsTooLarge { read: u64, length: u64 },
     #[error("a photo cannot be in the {0:?} format")]
@@ -1657,6 +1667,16 @@ mod tests {
     }
 
     #[test]
+    fn orientation_is_read_despite_a_pointer_to_no_table() {
+        let mut data = tiff_with_orientation(3, 1, 6);
+        // Where the next table would be, which reads as one of 65535 entries.
+        data[22..26].copy_from_slice(&200_u32.to_le_bytes());
+        data.resize(200, 0);
+        data.resize(EXIF_HEAD_SIZE, 0xFF);
+        assert_eq!(orientation_of(&data), Orientation::Rotate90);
+    }
+
+    #[test]
     fn orientation_is_read_from_a_table_past_the_head() {
         let offset = u32::try_from(EXIF_HEAD_SIZE + 1000).expect("offset fits u32");
         let little = [
@@ -2073,6 +2093,80 @@ mod tests {
         }
     }
 
+    /// A TIFF of two gray strips of 1x1 pixels, which share a JPEG of `side`
+    /// pixels squared.
+    pub(super) fn tiff_with_jpeg(side: u32) -> Vec<u8> {
+        let jpeg = encoded(&DynamicImage::new_luma8(side, side), ImageFormat::Jpeg);
+        let mut tiff = tiff_with_shared_strips(2, jpeg.len());
+        let data = tiff.len() - jpeg.len();
+        tiff[data..].copy_from_slice(&jpeg);
+        // The value of the fourth tag, the compression.
+        tiff[10 + 3 * 12 + 8] = 7;
+        tiff
+    }
+
+    #[test]
+    fn a_tiff_with_a_jpeg_larger_than_its_strip_is_refused_before_decoding() {
+        let fits = tiff_with_jpeg(1);
+        generate_photo_thumbnail(&fits, Orientation::Normal, 32).expect("decode jpeg in tiff");
+
+        let larger = tiff_with_jpeg(64);
+        for result in [
+            generate_photo_thumbnail(&larger, Orientation::Normal, 32),
+            preview_of("IMG_0001.TIF", &larger),
+        ] {
+            assert_eq!(
+                result.expect_err("decode a larger jpeg").to_string(),
+                "JPEG of 64x64 pixels in a TIFF strip of 1x1 pixels"
+            );
+        }
+    }
+
+    /// An uncompressed TIFF of 1x1 pixels, RGB with two more samples, in a tile of
+    /// `tile_width` by one pixels.
+    fn tiff_with_wide_tile(tile_width: u32) -> Vec<u8> {
+        let mut tiff = b"II*\0\x08\0\0\0\x0B\0".to_vec();
+        let data = 8 + 2 + 12 * 11 + 4;
+        for (tag, kind, count, value) in [
+            (256_u16, 4_u16, 1_u32, 1),
+            (257, 4, 1, 1),
+            (258, 3, 1, 8),
+            (259, 3, 1, 1),
+            (262, 3, 1, 2),
+            (277, 3, 1, 5),
+            (322, 4, 1, tile_width),
+            (323, 4, 1, 1),
+            (324, 4, 1, data),
+            (325, 4, 1, 5 * 16),
+            (338, 3, 2, 0),
+        ] {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(kind.to_le_bytes());
+            tiff.extend(count.to_le_bytes());
+            tiff.extend(u32::to_le_bytes(value));
+        }
+        tiff.extend([0; 4]);
+        tiff.extend([0; 5 * 16]);
+        tiff
+    }
+
+    #[test]
+    fn a_tiff_is_counted_with_the_padding_of_its_tiles() {
+        let narrow = tiff_with_wide_tile(16);
+        generate_photo_thumbnail(&narrow, Orientation::Normal, 32).expect("decode a tile");
+
+        let wide = tiff_with_wide_tile(1 << 28);
+        for result in [
+            generate_photo_thumbnail(&wide, Orientation::Normal, 32),
+            preview_of("IMG_0001.TIF", &wide),
+        ] {
+            assert_eq!(
+                result.expect_err("decode a wide tile").to_string(),
+                "image of 1x1 pixels takes 1342177280 bytes, over the limit of 536870912 bytes"
+            );
+        }
+    }
+
     /// A TIFF like [`tiff_with_shared_strips`], its strips said to be empty and
     /// compressed: one zlib stream of empty blocks, and then zeros.
     fn tiff_with_shared_streams(strips: u32, blocks: usize) -> Vec<u8> {
@@ -2209,6 +2303,29 @@ mod tests {
         });
         thumbnail.expect("decode png with a long text");
         assert!(reserved >= 3 * png.len(), "reserved {reserved} bytes");
+    }
+
+    #[test]
+    fn png_with_many_texts_is_refused_before_decoding() {
+        let with_texts = |count| {
+            let mut png = encoded(&DynamicImage::new_rgb8(64, 48), ImageFormat::Png);
+            png.splice(33..33, png_chunk(*b"tEXt", b"a\0").repeat(count));
+            png
+        };
+        // One less, for the header chunk.
+        generate_photo_thumbnail(&with_texts(65_535), Orientation::Normal, 32)
+            .expect("decode png with short texts");
+
+        let many = with_texts(65_536);
+        for result in [
+            generate_photo_thumbnail(&many, Orientation::Normal, 32),
+            preview_of("IMG_0001.PNG", &many),
+        ] {
+            assert_eq!(
+                result.expect_err("decode png with many texts").to_string(),
+                "PNG of more than 65536 chunks besides its image data"
+            );
+        }
     }
 
     fn crc32(data: &[u8]) -> u32 {

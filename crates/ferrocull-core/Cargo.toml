@@ -30,6 +30,8 @@ tracing.workspace = true
 # disables the vendored cmake build); enables downscale-during-decode.
 turbojpeg = { version = "1", default-features = false, features = ["pkg-config"] }
 twox-hash = "2.1"
+# The decoder of the tiff crate, to check the JPEGs in a TIFF beforehand.
+zune-jpeg = { version = "0.5", default-features = false }
 
 [dev-dependencies]
 # The other formats of photos, whose decoders iced turns on in the app.
