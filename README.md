@@ -86,7 +86,11 @@ That builds the release binary and wraps it in `target/release/osx/Ferrocull.app
 
 The bundle is for the Mac that built it. It loads libjpeg-turbo from that machine's Homebrew and is not signed for distribution, so do not expect a copy to run on another Mac.
 
-To launch it from a terminal instead, run `./target/release/ferrocull`.
+To also have a `ferrocull` command in the terminal, link to the binary inside the installed app:
+
+```sh
+ln -s /Applications/Ferrocull.app/Contents/MacOS/ferrocull "$(brew --prefix)/bin/ferrocull"
+```
 
 ### Packages
 
