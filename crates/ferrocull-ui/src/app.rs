@@ -1323,9 +1323,8 @@ fn shortcut_group(
 }
 
 /// Keyboard-shortcut reference overlay (`?` / F1). Documents the real current
-/// bindings — every key here is verified against the handlers in
-/// `handle_key_press`/`handle_character_key`, and the wheel rows against
-/// `handle_grid_wheel`/`handle_thumbnail_size_wheel`.
+/// bindings — every key here is verified against the handlers in `keys`, and
+/// the wheel rows against `handle_grid_wheel`/`handle_thumbnail_size_wheel`.
 fn shortcuts_overlay() -> Element<'static, Message> {
     let palette = crate::theme::palette();
 

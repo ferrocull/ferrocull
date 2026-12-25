@@ -54,17 +54,17 @@ impl Ferrocull {
             // F1 mirrors `?` (Shift+/) for the shortcut overlay.
             (_, Named::F1) => Message::ToggleShortcuts,
 
-            (
-                ViewMode::Grid,
-                Named::ArrowRight | Named::ArrowLeft | Named::ArrowDown | Named::ArrowUp,
-            ) if modifiers.shift() => {
-                let direction = match key {
-                    Named::ArrowRight => grid::Direction::Right,
-                    Named::ArrowLeft => grid::Direction::Left,
-                    Named::ArrowDown => grid::Direction::Down,
-                    _ => grid::Direction::Up,
-                };
-                Message::Grid(grid::Message::ExtendFocus(direction))
+            (ViewMode::Grid, Named::ArrowRight) if modifiers.shift() => {
+                Message::Grid(grid::Message::ExtendFocus(grid::Direction::Right))
+            }
+            (ViewMode::Grid, Named::ArrowLeft) if modifiers.shift() => {
+                Message::Grid(grid::Message::ExtendFocus(grid::Direction::Left))
+            }
+            (ViewMode::Grid, Named::ArrowDown) if modifiers.shift() => {
+                Message::Grid(grid::Message::ExtendFocus(grid::Direction::Down))
+            }
+            (ViewMode::Grid, Named::ArrowUp) if modifiers.shift() => {
+                Message::Grid(grid::Message::ExtendFocus(grid::Direction::Up))
             }
             (ViewMode::Grid, Named::ArrowRight) => Message::Grid(grid::Message::FocusNext),
             (ViewMode::Grid, Named::ArrowLeft) => Message::Grid(grid::Message::FocusPrev),
@@ -146,7 +146,7 @@ impl Ferrocull {
             // where unmodified digits set the color class (Ferrocull matches
             // PM shortcuts; this is one of the exceptions recorded in
             // docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md).
-            Some(digit @ '0'..='5') if !modifiers.command() && !modifiers.alt() => {
+            Some(digit @ '0'..='5') if !modifiers.alt() => {
                 #[expect(
                     clippy::cast_possible_wrap,
                     reason = "'0'..='5' yields 0..=5, well within i8 range"
