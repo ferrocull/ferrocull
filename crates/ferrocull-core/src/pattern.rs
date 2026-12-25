@@ -2,6 +2,11 @@ use std::{borrow::Cow, fmt::Write};
 
 use jiff::{Timestamp, tz::TimeZone};
 
+/// Widest zero-padding a pattern may ask for. The longest padded value, a `u32`
+/// sequence number or ISO, has 10 digits, so 20 leaves room to spare and stays
+/// far below 65536, where the formatter panics.
+const MAX_WIDTH: usize = 20;
+
 /// A parsed pattern ready for rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pattern {
@@ -116,7 +121,7 @@ impl Pattern {
     /// # Errors
     /// Returns `Error::UnclosedBrace` if a `{` is not closed.
     /// Returns `Error::EmptyVariable` if `{}` is found.
-    /// Returns `Error::InvalidWidth` if width specifier is not a valid number.
+    /// Returns `Error::InvalidWidth` if width specifier is not a number from 1 to 20.
     /// Returns `Error::WidthNotSupported` when width is used on non-padded variables.
     ///
     /// # Syntax
@@ -148,12 +153,13 @@ impl Pattern {
                     Some(colon_pos) => {
                         let name_str = &var_content[..colon_pos];
                         let width_str = &var_content[colon_pos + 1..];
-                        let width: usize =
-                            width_str.parse().ok().filter(|&w| w > 0).ok_or_else(|| {
-                                Error::InvalidWidth {
-                                    position: var_start + colon_pos + 1,
-                                    width: width_str.to_owned(),
-                                }
+                        let width: usize = width_str
+                            .parse()
+                            .ok()
+                            .filter(|w| (1..=MAX_WIDTH).contains(w))
+                            .ok_or_else(|| Error::InvalidWidth {
+                                position: var_start + colon_pos + 1,
+                                width: width_str.to_owned(),
                             })?;
                         (name_str, Some(width))
                     }
@@ -263,7 +269,7 @@ fn decimal(value: f64) -> String {
 mod tests {
     use jiff::Timestamp;
 
-    use super::{Pattern, RenderContext};
+    use super::{Error, Pattern, RenderContext};
 
     fn context() -> RenderContext {
         RenderContext {
@@ -365,5 +371,21 @@ mod tests {
     #[test]
     fn iso_accepts_zero_padding() {
         assert_eq!(render("{iso:5}", &context()), "00400");
+    }
+
+    #[test]
+    fn widths_over_the_limit_are_rejected() {
+        assert_eq!(render("{seq:20}", &context()), "00000000000000000001");
+
+        // The formatter panics from 65536 on.
+        for width in ["21", "65536"] {
+            assert_eq!(
+                Pattern::parse(&format!("{{seq:{width}}}")),
+                Err(Error::InvalidWidth {
+                    position: 5,
+                    width: width.to_owned(),
+                })
+            );
+        }
     }
 }
