@@ -381,6 +381,25 @@ fn a_paired_file_longer_than_its_reported_size_keeps_the_photo() {
     );
 }
 
+#[test]
+fn a_paired_file_that_cannot_be_copied_is_reported_without_backups() {
+    let fx = Fixture::new();
+    let mut job = fx.job(false);
+    job.backup_destinations.clear();
+    // Opening a folder or reading from it fails, by platform.
+    let paired = fx.card.join("IMG_0001.JPG");
+    fs::create_dir(&paired).expect("failed to create dir");
+    job.files[0].paired_files.push(paired);
+
+    let success = single_success(run(&job));
+
+    let [(path, _)] = success.backup_failures.as_slice() else {
+        panic!("not one failure: {:?}", success.backup_failures);
+    };
+    assert_eq!(*path, fx.dest.join("2024/IMG_0001.JPG"));
+    assert!(!path.exists());
+}
+
 const FOREIGN_XMP: &[u8] = b"<x:xmpmeta><rdf:RDF><rdf:Description xmp:Rating=\"3\" \
     darktable:history_end=\"7\"/></rdf:RDF></x:xmpmeta>";
 
@@ -842,10 +861,10 @@ fn a_copy_on_the_path_of_a_missing_paired_file_is_not_that_file() {
             .expect("results is empty")
             .expect("last file failed");
         assert!(!last.source_deleted, "a paired file was not verified");
-        let backup = fx.backup.join("moved/2.CR2");
+        let copies = [&fx.card, &fx.backup].map(|dir| dir.join("moved/2.CR2"));
         let failed: Vec<&PathBuf> = last.backup_failures.iter().map(|(path, _)| path).collect();
-        assert_eq!(failed, [&backup]);
-        assert!(!backup.exists() && !fx.card.join("moved/2.CR2").exists());
+        assert_eq!(failed, [&copies[0], &copies[1]]);
+        assert!(copies.iter().all(|copy| !copy.exists()));
         let first = results.swap_remove(0).expect("first file failed");
         assert_eq!(first.source_deleted, delete);
         let copy = fs::read(fx.card.join("2.CR2")).expect("copy deleted");

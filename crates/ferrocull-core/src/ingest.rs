@@ -70,8 +70,9 @@ pub struct Success {
     pub checksum: String,
     pub source_deleted: bool,
     /// Backup destinations (including their extras and XMP) that failed, and
-    /// extras that changed, or whose destination did, during the run. The
-    /// primary copy is intact; the source was kept if deletion was requested.
+    /// extras that failed at the primary destination, unless a different file
+    /// was there. The primary copy is intact; the source was kept if deletion
+    /// was requested.
     pub backup_failures: Vec<(PathBuf, Error)>,
 }
 
@@ -601,9 +602,7 @@ struct Extras {
 
 impl Extras {
     /// Record that `src` was not verified at the primary destination `dest`.
-    ///
-    /// One that changed while it was read is reported too, so that the file can
-    /// be retried: its copy is gone.
+    /// It is reported with the failed backups, so that the file can be retried.
     fn fail(&mut self, src: &Path, dest: &Path, error: copy::Error) {
         self.all_verified = false;
         tracing::warn!(
@@ -612,10 +611,8 @@ impl Extras {
             error = %error,
             "failed to copy or compare paired/sidecar file"
         );
-        if matches!(error, copy::Error::SourceChanged { .. }) {
-            self.backup_failures
-                .push((dest.to_path_buf(), error.into()));
-        }
+        self.backup_failures
+            .push((dest.to_path_buf(), error.into()));
     }
 }
 
@@ -906,6 +903,15 @@ impl Copied<'_> {
                                 )
                             }),
                         "a destination is not known to hold a copy of its source",
+                    ),
+                    (
+                        // Before the photo is deleted: they stay together.
+                        extras.copied_or_matched.iter().all(|(source, extra)| {
+                            check_unchanged(source, &extra.source_version)
+                                .inspect_err(|e| warn_source_left(source, e))
+                                .is_ok()
+                        }),
+                        "a paired file or sidecar is not known to be what was copied",
                     ),
                 ],
             ) && delete_source_files(
@@ -1535,8 +1541,8 @@ mod tests {
                 .expect("ingest failed");
 
                 assert_eq!(fs::read(path).expect("replacement deleted"), contents);
-                assert_eq!(success.source_deleted, replaced != 0);
-                assert_eq!(sources[0].exists(), replaced == 0);
+                assert!(!success.source_deleted);
+                assert!(sources[0].exists(), "photo deleted without its pair");
             }
         }
     }
