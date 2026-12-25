@@ -14,7 +14,7 @@ use tiff::{TiffError, tags::Tag};
 use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
 
 use super::{Error, webp};
-use crate::memory_budget::{COEFFICIENTS, PIXELS};
+use crate::memory_budget::{COEFFICIENTS, PIXELS, Reservation};
 
 /// Most bytes the `image` crate may allocate for the pixels and buffers of one
 /// image that is not a TIFF. Its own default.
@@ -759,22 +759,22 @@ impl FullSize {
 
     /// Decode `source`, of which this is the size, and run `work` on the image,
     /// with the memory for both taken from the shared budgets. `work` may take
-    /// `extra` bytes, which can be those of the decoder: it is gone by then.
+    /// `extra` bytes, which can be those of the decoder: it is gone by then. It
+    /// can shrink the reservation of the pixels once it needs less.
     pub(super) fn decode<T>(
         &self,
         source: &mut (impl BufRead + Seek),
         extra: usize,
-        work: impl FnOnce(DynamicImage) -> Result<T, Error>,
+        work: impl FnOnce(DynamicImage, &mut Reservation) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        PIXELS.with(self.stored + self.buffers.max(extra), || {
-            let Opened {
-                decoder, max_alloc, ..
-            } = open_image(source, self.png_metadata)?;
-            let img = COEFFICIENTS
-                .with(self.coefficients, || DynamicImage::from_decoder(decoder))
-                .map_err(|e| buffers_error(e, max_alloc))?;
-            work(img)
-        })
+        let mut pixels = PIXELS.reserve(self.stored + self.buffers.max(extra));
+        let Opened {
+            decoder, max_alloc, ..
+        } = open_image(source, self.png_metadata)?;
+        let img = COEFFICIENTS
+            .with(self.coefficients, || DynamicImage::from_decoder(decoder))
+            .map_err(|e| buffers_error(e, max_alloc))?;
+        work(img, &mut pixels)
     }
 }
 

@@ -41,8 +41,7 @@ impl<'a> FileWindow<'a> {
         self.start
     }
 
-    /// Offset of the end of [`Self::data`] in the file.
-    pub(crate) const fn end(&self) -> usize {
+    const fn end(&self) -> usize {
         self.start + self.data.len()
     }
 
@@ -65,17 +64,29 @@ impl<'a> FileWindow<'a> {
         Ok(read > 0)
     }
 
-    /// Release what is held and go back to the start of the file.
-    pub(crate) fn restart(&mut self) -> io::Result<()> {
+    /// Drop the bytes before `offset`, which is within the window or at its end.
+    pub(crate) fn drop_before(&mut self, offset: usize) {
+        self.data.drain(..offset - self.start);
+        self.start = offset;
+    }
+
+    /// Release what is held, and read on from `offset`.
+    pub(crate) fn restart_at(&mut self, offset: usize) -> io::Result<()> {
         self.data = Vec::new();
-        self.start = 0;
-        self.file.rewind()
+        self.start = offset;
+        self.file.seek(SeekFrom::Start(offset as u64))?;
+        Ok(())
+    }
+
+    /// Whether all bytes at `range` are held.
+    pub(crate) const fn holds(&self, range: &Range<usize>) -> bool {
+        self.start <= range.start && range.end <= self.end()
     }
 
     /// The bytes at `range`. If they are no longer held, reads them again in
     /// place of what is, after which [`Self::read_chunk`] continues from there.
     pub(crate) fn bytes(&mut self, range: Range<usize>) -> io::Result<&[u8]> {
-        if range.start < self.start || range.end > self.end() {
+        if !self.holds(&range) {
             self.data = Vec::new();
             self.data.try_reserve_exact(range.len())?;
             self.data.resize(range.len(), 0);
@@ -144,6 +155,26 @@ mod tests {
             window.into_bytes(20..400).expect("take bytes"),
             &content[20..400]
         );
+    }
+
+    #[test]
+    fn a_window_reads_on_after_a_drop_or_a_restart() {
+        let (content, mut file) = numbered(2 * CHUNK_SIZE + 2000);
+        let mut window = FileWindow::new(Vec::new(), &mut file, 2 * CHUNK_SIZE);
+        window.read_chunk().expect("read chunk");
+        window.drop_before(1000);
+        window.read_chunk().expect("read chunk");
+        assert_eq!(window.data(), &content[1000..2 * CHUNK_SIZE]);
+
+        window.restart_at(2000).expect("restart");
+        assert_eq!(window.data.capacity(), 0);
+        window.read_chunk().expect("read chunk");
+        assert_eq!(window.data(), &content[2000..2000 + CHUNK_SIZE]);
+
+        window.drop_before(window.end());
+        assert_eq!(window.data(), b"");
+        window.read_chunk().expect("read chunk");
+        assert_eq!(window.data(), &content[2000 + CHUNK_SIZE..]);
     }
 
     #[test]

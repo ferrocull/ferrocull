@@ -27,7 +27,7 @@ use std::{
 
 use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image};
 use ferrocull_media::{FileCategory, categorize_extension};
-use image::{DynamicImage, ImageEncoder, ImageError, ImageFormat, RgbImage};
+use image::{DynamicImage, GenericImageView, ImageError, ImageFormat, Rgb, RgbImage};
 use jiff::{civil, tz::TimeZone};
 
 use self::decode::{FORMAT_HEAD_SIZE, FullSize, JpegFrame, MAX_JPEG_PIXELS, RgbTiff, check_format};
@@ -288,10 +288,21 @@ fn reorient_sized(
     orientation: Orientation,
 ) -> Result<Vec<u8>, Error> {
     full.check_viewable()?;
-    // The rotated image exists next to the stored one, then next to its own
-    // RGB copy.
-    full.decode(source, full.stored.max(full.rgb()), |img| {
-        encode_jpeg(&orientation.apply(img).into_rgb8(), PREVIEW_JPEG_QUALITY)
+    // Next to the stored image there may be its RGB copy. As much is reserved
+    // for any other, which bounds how many are decoded at once.
+    full.decode(source, full.stored.max(full.rgb()), |img, pixels| {
+        let img = img.into_rgb8();
+        // Encoding takes most of the time, and only the image. Half as much is
+        // kept on top: with a third, so many run at once that 32 JPEGs of 45
+        // megapixels peak at a tenth more memory than if nothing is given back.
+        pixels.shrink_to(full.rgb() + full.rgb().div_ceil(2));
+        encode_jpeg(
+            &Oriented {
+                stored: &img,
+                orientation,
+            },
+            PREVIEW_JPEG_QUALITY,
+        )
     })
 }
 
@@ -373,6 +384,45 @@ impl Orientation {
             Self::Rotate270 => Transform::Rotate270,
         });
         img
+    }
+}
+
+/// A stored image as it is displayed, without a rotated copy of it.
+struct Oriented<'a> {
+    stored: &'a RgbImage,
+    orientation: Orientation,
+}
+
+impl GenericImageView for Oriented<'_> {
+    type Pixel = Rgb<u8>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        let (width, height) = self.stored.dimensions();
+        match self.orientation {
+            Orientation::Normal
+            | Orientation::FlipHorizontal
+            | Orientation::Rotate180
+            | Orientation::FlipVertical => (width, height),
+            Orientation::Transpose
+            | Orientation::Rotate90
+            | Orientation::Transverse
+            | Orientation::Rotate270 => (height, width),
+        }
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
+        let (width, height) = self.stored.dimensions();
+        let (x, y) = match self.orientation {
+            Orientation::Normal => (x, y),
+            Orientation::FlipHorizontal => (width - 1 - x, y),
+            Orientation::Rotate180 => (width - 1 - x, height - 1 - y),
+            Orientation::FlipVertical => (x, height - 1 - y),
+            Orientation::Transpose => (y, x),
+            Orientation::Rotate90 => (y, height - 1 - x),
+            Orientation::Transverse => (width - 1 - y, height - 1 - x),
+            Orientation::Rotate270 => (width - 1 - y, x),
+        };
+        *self.stored.get_pixel(x, y)
     }
 }
 
@@ -520,14 +570,12 @@ fn clean_ascii(text: &str) -> Option<String> {
 }
 
 /// Encode an RGB image as JPEG bytes.
-fn encode_jpeg(img: &RgbImage, quality: u8) -> Result<Vec<u8>, Error> {
+fn encode_jpeg(
+    img: &impl GenericImageView<Pixel = Rgb<u8>>,
+    quality: u8,
+) -> Result<Vec<u8>, Error> {
     let mut buf = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality).write_image(
-        img.as_raw(),
-        img.width(),
-        img.height(),
-        image::ExtendedColorType::Rgb8,
-    )?;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality).encode_image(img)?;
     Ok(buf)
 }
 
@@ -582,9 +630,23 @@ fn scale_dimensions(src_w: u32, src_h: u32, target: u32) -> (u32, u32) {
     }
 }
 
-/// Walk the JPEG marker stream and return the frame's `(width, height)` in
-/// pixels if it is a displayable Huffman baseline/extended/progressive frame
-/// (SOF0/1/2), else `None`. The SOF segment is validated the way a conformant
+/// The frame header of a JPEG, as far as the data read so far tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Header {
+    /// The data ends before it.
+    Pending,
+    Displayable {
+        width: u32,
+        height: u32,
+        /// Bytes from the SOI to the end of what was read of the header.
+        header_len: usize,
+    },
+    /// There is none that can be displayed, whatever comes after the data.
+    Unusable,
+}
+
+/// Walk the JPEG marker stream to the frame header, which is displayable if it
+/// is of a Huffman baseline/extended/progressive frame (SOF0/1/2). The SOF segment is validated the way a conformant
 /// decoder does (length against component count, precision, component count),
 /// so garbage spans are rejected here rather than at decode time. The walk
 /// gives up after [`MAX_HEADER_STEPS`] or [`MAX_HEADER_FILL`]. Expects `data`
@@ -594,12 +656,14 @@ fn scale_dimensions(src_w: u32, src_h: u32, target: u32) -> (u32, u32) {
 /// SOF3, arithmetic-coded variants), and stray `FFD8`/`FFD9` pairs inside
 /// compressed data produce garbage spans. The full-screen preview path
 /// returns span bytes without decoding them, so the scanner is the only gate.
-fn displayable_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+fn read_header(data: &[u8]) -> Header {
     let mut pos = 2; // past SOI
     let mut fill_left = MAX_HEADER_FILL;
     for _ in 0..MAX_HEADER_STEPS {
-        let (Some(&0xFF), Some(&marker)) = (data.get(pos), data.get(pos + 1)) else {
-            return None;
+        let marker = match data.get(pos..).unwrap_or_default() {
+            [] | [0xFF] => return Header::Pending,
+            [0xFF, marker, ..] => *marker,
+            _ => return Header::Unusable,
         };
         match marker {
             // Fill bytes (0xFF padding before a marker). The last 0xFF of the
@@ -610,12 +674,15 @@ fn displayable_dimensions(data: &[u8]) -> Option<(u32, u32)> {
                     .take(fill_left + 1)
                     .take_while(|byte| **byte == 0xFF)
                     .count();
-                fill_left = fill_left.checked_sub(run)?;
+                let Some(left) = fill_left.checked_sub(run) else {
+                    return Header::Unusable;
+                };
+                fill_left = left;
                 pos += run;
             }
             // SOF layout after the marker: length(2), precision(1),
             // height(2), width(2), component_count(1), then 3 bytes per
-            // component. A truncated header yields None, rejecting the span.
+            // component.
             //
             // Validate the segment as a conformant decoder would before
             // trusting the dimensions: length must be the fixed 8-byte header
@@ -626,18 +693,23 @@ fn displayable_dimensions(data: &[u8]) -> Option<(u32, u32)> {
             // declare garbage dimensions that outscore the real preview, then
             // fail in the renderer. Do not relax.
             0xC0..=0xC2 => {
-                let length = u16::from_be_bytes([*data.get(pos + 2)?, *data.get(pos + 3)?]);
-                let precision = *data.get(pos + 4)?;
-                let height = u16::from_be_bytes([*data.get(pos + 5)?, *data.get(pos + 6)?]);
-                let width = u16::from_be_bytes([*data.get(pos + 7)?, *data.get(pos + 8)?]);
-                let components = *data.get(pos + 9)?;
+                let Some(&[l0, l1, precision, h0, h1, w0, w1, components]) =
+                    data[pos + 2..].first_chunk()
+                else {
+                    return Header::Pending;
+                };
+                let length = u16::from_be_bytes([l0, l1]);
                 if precision != 8
                     || !matches!(components, 1 | 3 | 4)
                     || usize::from(length) != 8 + 3 * usize::from(components)
                 {
-                    return None;
+                    return Header::Unusable;
                 }
-                return Some((u32::from(width), u32::from(height)));
+                return Header::Displayable {
+                    width: u16::from_be_bytes([w0, w1]).into(),
+                    height: u16::from_be_bytes([h0, h1]).into(),
+                    header_len: pos + 10,
+                };
             }
             // Lossless (C3, C7, CF), hierarchical (C5, C6, CD, CE),
             // arithmetic (C9..CB), and DAC (CC) frames are undecodable
@@ -648,16 +720,20 @@ fn displayable_dimensions(data: &[u8]) -> Option<(u32, u32)> {
             // 00 and 02..BF are not markers: a decoder looks for the next one
             // from there or gives up, so what a skipped segment would lead to
             // is not the frame it decodes.
-            0x00 | 0x02..=0xBF | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCF | 0xD8..=0xDA => return None,
+            0x00 | 0x02..=0xBF | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCF | 0xD8..=0xDA => {
+                return Header::Unusable;
+            }
             // Standalone markers (no length segment).
             0x01 | 0xD0..=0xD7 => pos += 2,
             _ => {
-                let seg = data.get(pos + 2..pos + 4)?;
-                pos += 2 + usize::from(u16::from_be_bytes([seg[0], seg[1]]));
+                let Some(length) = data[pos + 2..].first_chunk() else {
+                    return Header::Pending;
+                };
+                pos += 2 + usize::from(u16::from_be_bytes(*length));
             }
         }
     }
-    None
+    Header::Unusable
 }
 
 /// What a single EXIF pass over a file header yields. A file with no readable
@@ -717,7 +793,7 @@ pub(crate) fn generate_thumbnail_from(
     } else {
         full.rgb()
     };
-    full.decode(source, rgb_copy, |img| {
+    full.decode(source, rgb_copy, |img, _| {
         resize_orient_encode(img, orientation, size)
     })
 }
@@ -764,6 +840,10 @@ const MAX_HEADER_STEPS: usize = 64;
 /// their own because many headers can lead to the same run.
 const MAX_HEADER_FILL: usize = 1024;
 
+/// Most bytes from an SOI to the end of its frame header: each step reads at
+/// most a marker and the longest segment.
+const MAX_HEADER_SIZE: usize = 2 + MAX_HEADER_STEPS * (2 + 65_535) + MAX_HEADER_FILL;
+
 /// Most spans kept from one file, and most decoded in search of one that
 /// works. A RAW file embeds a handful of previews; the image tiles of a lossy
 /// DNG are JPEGs as well, but smaller than its previews.
@@ -778,17 +858,25 @@ const MAX_ATTEMPTED_PIXELS: u64 = 2 * MAX_JPEG_PIXELS as u64;
 /// about one per 64 KB.
 const MAX_OPEN_SOIS: usize = 64 * 1024;
 
+/// An SOI that hasn't found its EOI yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OpenSoi {
+    pos: usize,
+    header: Header,
+}
+
 /// Incremental JPEG span scanner. Tracks open SOI markers across multiple `scan()` calls
 /// so that [`PreviewSearch`] only scans newly-read bytes each iteration.
 struct JpegScanner {
     /// Byte offset to resume scanning from.
     offset: usize,
-    /// SOI positions that haven't found their EOI yet.
-    open_sois: Vec<usize>,
+    /// Oldest first.
+    open_sois: Vec<OpenSoi>,
+    /// Offset of the oldest byte that the next [`Self::scan`] needs.
+    needed_from: usize,
     /// Completed spans.
     spans: Vec<Span>,
-    /// Longest span to keep, in bytes. The caller of [`Self::scan`] provides
-    /// at least this much data before the newest byte.
+    /// Longest span to keep, in bytes.
     max_span: usize,
 }
 
@@ -797,6 +885,7 @@ impl JpegScanner {
         Self {
             offset: 0,
             open_sois: Vec::new(),
+            needed_from: 0,
             spans: Vec::new(),
             max_span: MAX_JPEG_SIZE,
         }
@@ -805,8 +894,8 @@ impl JpegScanner {
     /// Scan `data`, the bytes of the file from `start` on, for new JPEG markers,
     /// updating internal state.
     ///
-    /// Each call brings more of the file, and may leave out some of its start;
-    /// scanning stops one byte short of the end (`end = len - 1`) and resumes
+    /// Each call brings more of the file, and may leave out what lies before
+    /// `needed_from`; scanning stops one byte short of the end (`end = len - 1`) and resumes
     /// there next call, so a marker pair straddling a chunk boundary (`0xFF`
     /// last, `0xD8`/`0xD9` first) is caught once the following byte arrives.
     ///
@@ -816,6 +905,10 @@ impl JpegScanner {
     fn scan(&mut self, data: &[u8], start: usize) {
         let end = (start + data.len()).saturating_sub(1);
         let resume = self.offset;
+        if end <= resume {
+            // Data that was scanned before, read again.
+            return;
+        }
         for i in memchr::memchr_iter(0xFF, &data[resume - start..end - start]) {
             let pos = resume + i;
             match data[pos + 1 - start] {
@@ -823,18 +916,31 @@ impl JpegScanner {
                     if self.open_sois.len() == MAX_OPEN_SOIS {
                         self.open_sois.drain(..MAX_OPEN_SOIS.div_ceil(2));
                     }
-                    self.open_sois.push(pos);
+                    self.open_sois.push(OpenSoi {
+                        pos,
+                        header: Header::Pending,
+                    });
                 }
                 0xD9 => {
                     let eoi_end = pos + 2;
                     if let Some(soi) = self.open_sois.pop() {
-                        let len = eoi_end - soi;
-                        if (101..=self.max_span).contains(&len)
-                            && let Some((width, height)) =
-                                displayable_dimensions(&data[soi - start..eoi_end - start])
+                        let len = eoi_end - soi.pos;
+                        if !(101..=self.max_span).contains(&len) {
+                            continue;
+                        }
+                        let header = match soi.header {
+                            Header::Pending => read_header(&data[soi.pos - start..eoi_end - start]),
+                            header => header,
+                        };
+                        if let Header::Displayable {
+                            width,
+                            height,
+                            header_len,
+                        } = header
+                            && header_len <= len
                         {
                             self.keep(Span {
-                                start: soi,
+                                start: soi.pos,
                                 len,
                                 width,
                                 height,
@@ -846,6 +952,23 @@ impl JpegScanner {
             }
         }
         self.offset = end;
+
+        // Read the headers that are complete, so that their data can be dropped.
+        // Those of the SOIs further back already are.
+        self.needed_from = end;
+        for soi in self
+            .open_sois
+            .iter_mut()
+            .rev()
+            .take_while(|soi| soi.pos + MAX_HEADER_SIZE > resume)
+        {
+            if soi.header == Header::Pending {
+                soi.header = read_header(&data[soi.pos - start..]);
+                if soi.header == Header::Pending {
+                    self.needed_from = soi.pos;
+                }
+            }
+        }
     }
 
     fn keep(&mut self, span: Span) {
@@ -889,10 +1012,14 @@ impl JpegScanner {
     }
 }
 
-/// Bytes of a RAW file read before it is given memory for all of it. Previews
-/// lie before the sensor data, except in a few formats that put them last, and
-/// the largest are about 30 MB.
-const FIRST_READ: usize = 64 * 1024 * 1024;
+/// Most bytes held of a RAW file searched for a thumbnail: a frame header that
+/// is not complete yet, and what is read next. A chunk is all there is of it at
+/// most times.
+const SEARCH_WINDOW: usize = 8 * 1024 * 1024;
+const _: () = assert!(
+    SEARCH_WINDOW >= MAX_HEADER_SIZE + 1 + CHUNK_SIZE && SEARCH_WINDOW >= 2 * CHUNK_SIZE,
+    "a frame header does not fit in the window"
+);
 
 /// The search for a decodable preview in a RAW file. Uses incremental JPEG
 /// scanning to avoid re-scanning already-processed bytes.
@@ -912,8 +1039,21 @@ struct PreviewSearch<'a> {
     last_error: Option<Error>,
 }
 
+/// Where a [`PreviewSearch`] stops.
+enum Stop {
+    Finished(Result<Vec<u8>, Error>),
+    /// The next span to try is longer than what the window holds of it, and
+    /// needs memory of its own.
+    NeedsSpan(Span),
+}
+
 impl<'a> PreviewSearch<'a> {
-    fn new(path: &'a Path, window: FileWindow<'a>, orientation: Orientation, size: u32) -> Self {
+    const fn new(
+        path: &'a Path,
+        window: FileWindow<'a>,
+        orientation: Orientation,
+        size: u32,
+    ) -> Self {
         Self {
             path,
             window,
@@ -923,6 +1063,13 @@ impl<'a> PreviewSearch<'a> {
             attempted: Vec::new(),
             pixels_left: MAX_ATTEMPTED_PIXELS,
             last_error: None,
+        }
+    }
+
+    fn io_error(&self, source: io::Error) -> Error {
+        Error::Io {
+            path: self.path.to_path_buf(),
+            source,
         }
     }
 
@@ -955,70 +1102,76 @@ impl<'a> PreviewSearch<'a> {
         resize_orient_encode(img, self.orientation, self.size)
     }
 
+    /// Try `span` if the window holds it. `None` if it does not decode.
+    fn attempt_held(&mut self, span: Span) -> Option<Stop> {
+        if !self.window.holds(&span.range()) {
+            return Some(Stop::NeedsSpan(span));
+        }
+        let thumbnail = self.attempt(span)?;
+        Some(Stop::Finished(Ok(thumbnail)))
+    }
+
     /// Scan what was read since the last call, and try the new spans that are
     /// large enough for the thumbnail.
-    fn try_new_spans(&mut self) -> Option<Vec<u8>> {
+    fn try_new_spans(&mut self) -> Option<Stop> {
         self.scanner.scan(self.window.data(), self.window.start());
         while self.attempted.len() < MAX_SPANS
             && let Some(span) = self.scanner.next_preview_span(self.size, &self.attempted)
         {
-            if let Some(thumbnail) = self.attempt(span) {
-                return Some(thumbnail);
+            if let Some(stop) = self.attempt_held(span) {
+                return Some(stop);
             }
         }
         None
     }
 
-    /// Read on until `end` bytes into the file, trying the new spans after each
-    /// chunk, and the others if the file ends or no more spans may be tried.
-    /// Returns `None` if there is more to read.
-    fn read_on(&mut self, end: usize) -> Option<Result<Vec<u8>, Error>> {
-        while self.attempted.len() < MAX_SPANS {
-            if self.window.end() >= end {
-                return None;
+    /// Read on, trying the new spans after each chunk, and the others if the
+    /// file ends or no more spans may be tried.
+    fn read_on(&mut self) -> Stop {
+        loop {
+            if let Some(stop) = self.try_new_spans() {
+                return stop;
             }
+            if self.attempted.len() == MAX_SPANS {
+                return self.finish();
+            }
+            self.window.drop_before(self.scanner.needed_from);
             match self.window.read_chunk() {
                 Ok(true) => {}
-                Ok(false) => break,
-                Err(source) => {
-                    return Some(Err(Error::Io {
-                        path: self.path.to_path_buf(),
-                        source,
-                    }));
-                }
-            }
-            if let Some(thumbnail) = self.try_new_spans() {
-                return Some(Ok(thumbnail));
+                Ok(false) => return self.finish(),
+                Err(source) => return Stop::Finished(Err(self.io_error(source))),
             }
         }
-        Some(self.finish())
     }
 
-    /// Start again from the start of the file, with nothing in memory. Spans
-    /// already tried are not tried again.
-    fn restart(&mut self) -> io::Result<()> {
-        self.scanner = JpegScanner::new();
-        self.window.restart()
+    /// Release the window, so that the next [`Self::read_on`] reads its data
+    /// again. A thread that waits for more memory must not hold any.
+    fn release_window(&mut self) -> Result<(), Error> {
+        self.window
+            .restart_at(self.scanner.needed_from)
+            .map_err(|source| self.io_error(source))
     }
 
     /// Final pass: try the spans not yet attempted, best (most pixels) first.
     /// Fails with the last error, so the caller sees what actually went wrong;
     /// [`Error::NoEmbeddedPreview`] is reported only when no candidate span
     /// existed at all.
-    fn finish(&mut self) -> Result<Vec<u8>, Error> {
+    fn finish(&mut self) -> Stop {
         for span in self.scanner.sorted_spans() {
             if self.attempted.len() == MAX_SPANS {
                 break;
             }
             if !self.attempted.contains(&span)
-                && let Some(thumbnail) = self.attempt(span)
+                && let Some(stop) = self.attempt_held(span)
             {
-                return Ok(thumbnail);
+                return stop;
             }
         }
-        Err(self.last_error.take().unwrap_or(Error::NoEmbeddedPreview {
-            path: self.path.to_path_buf(),
-        }))
+        Stop::Finished(Err(self.last_error.take().unwrap_or(
+            Error::NoEmbeddedPreview {
+                path: self.path.to_path_buf(),
+            },
+        )))
     }
 }
 
@@ -1038,40 +1191,37 @@ pub(crate) fn generate_raw_with_preread(
     };
     let file_len = file.metadata().map_err(io_error)?.len();
     let read = head.len() as u64;
-    let window = FileWindow::new(head, file, RAW_WINDOW);
+    let window = FileWindow::new(head, file, SEARCH_WINDOW);
     let mut search = PreviewSearch::new(path, window, orientation, size);
-    if let Some(thumbnail) = search.try_new_spans() {
-        return Ok(thumbnail);
-    }
-    if read >= file_len {
-        return search.finish();
-    }
-    if file_len > MAX_RAW_SIZE {
+    let mut stop = search.try_new_spans();
+    if stop.is_none() && file_len > MAX_RAW_SIZE {
         search.last_error = Some(io_error(bounded_read::too_large(file_len, MAX_RAW_SIZE)));
-        return search.finish();
     }
-    let file_len = usize::try_from(file_len).expect("RAW size over usize");
+    // The head holds all the spans found in it.
+    if stop.is_none() && (read >= file_len || file_len > MAX_RAW_SIZE) {
+        stop = Some(search.finish());
+    }
 
-    // A thread that waits for more memory must not hold any, so the few files
-    // that need more than this are read again, mostly from the system's cache.
-    let end = if file_len > FIRST_READ {
-        FIRST_READ
-    } else {
-        usize::MAX
-    };
-    let found = FILE_BODIES.with(file_len.min(FIRST_READ + CHUNK_SIZE), || {
-        let found = search.read_on(end);
-        search.restart().map_err(io_error)?;
-        found.transpose()
-    })?;
-    if let Some(thumbnail) = found {
-        return Ok(thumbnail);
+    let window_len = usize::try_from(file_len).map_or(SEARCH_WINDOW, |len| len.min(SEARCH_WINDOW));
+    loop {
+        match stop {
+            Some(Stop::Finished(result)) => return result,
+            Some(Stop::NeedsSpan(span)) => {
+                let thumbnail = FILE_BODIES.with(span.len, || {
+                    let thumbnail = search.attempt(span);
+                    search.release_window().map(|()| thumbnail)
+                })?;
+                if let Some(thumbnail) = thumbnail {
+                    return Ok(thumbnail);
+                }
+            }
+            None => {}
+        }
+        stop = Some(FILE_BODIES.with(window_len, || {
+            let next = search.read_on();
+            search.release_window().map(|()| next)
+        })?);
     }
-    FILE_BODIES.with(file_len, move || {
-        search
-            .read_on(usize::MAX)
-            .expect("search stopped before the end of the file")
-    })
 }
 
 #[cfg(test)]
@@ -1083,7 +1233,10 @@ mod tests {
     };
 
     use super::{decode::PNG_METADATA_MEMORY, *};
-    use crate::memory_budget::{COEFFICIENTS, PIXELS, tests::reserved_by};
+    use crate::memory_budget::{
+        COEFFICIENTS, PIXELS,
+        tests::{reservations_of, reserved_by},
+    };
 
     #[test]
     fn camera_identity_keeps_its_spaces_and_case() {
@@ -1114,6 +1267,13 @@ mod tests {
             None,
             "a newline would corrupt the line-per-field sidecar"
         );
+    }
+
+    fn displayable_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+        match read_header(data) {
+            Header::Displayable { width, height, .. } => Some((width, height)),
+            Header::Pending | Header::Unusable => None,
+        }
     }
 
     /// A minimal SOF0 frame header (baseline, 8-bit, one component) carrying
@@ -1188,7 +1348,7 @@ mod tests {
         // unscanned, so no span completes yet.
         scanner.scan(&jpeg[..split], 0);
         assert_eq!(scanner.spans, Vec::<Span>::new());
-        assert_eq!(scanner.open_sois, vec![0]);
+        assert_eq!(scanner.open_sois.len(), 1);
 
         // Growing buffer delivers the 0xD9; the split EOI is now recognized.
         scanner.scan(&jpeg, 0);
@@ -1411,7 +1571,7 @@ mod tests {
     /// A genuinely decodable JPEG of `width` x `height`, encoded by the `image`
     /// crate, for exercising the full decode path rather than only the scanner.
     pub(super) fn real_jpeg(width: u32, height: u32) -> Vec<u8> {
-        let img = RgbImage::from_pixel(width, height, image::Rgb([90, 140, 200]));
+        let img = RgbImage::from_pixel(width, height, Rgb([90, 140, 200]));
         encoded(&DynamicImage::ImageRgb8(img), ImageFormat::Jpeg)
     }
 
@@ -2722,6 +2882,15 @@ mod tests {
             let shown = orientation.apply(DynamicImage::ImageLuma8(stored.clone()));
             assert_eq!(shown.width(), width, "{orientation:?}");
             assert_eq!(shown.as_bytes(), pixels, "{orientation:?}");
+
+            let stored = DynamicImage::ImageLuma8(stored.clone()).into_rgb8();
+            let view = Oriented {
+                stored: &stored,
+                orientation,
+            };
+            let viewed: Vec<u8> = view.pixels().map(|(_, _, pixel)| pixel.0[0]).collect();
+            assert_eq!(view.width(), width, "{orientation:?}");
+            assert_eq!(viewed, pixels, "{orientation:?}");
         }
     }
 
@@ -2756,6 +2925,18 @@ mod tests {
         let (preview, reserved) = reserved_by(&FILE_BODIES, || preview_of("IMG_0001.JPG", &jpeg));
         preview.expect("read preview");
         assert_eq!(reserved, jpeg.len());
+    }
+
+    #[test]
+    fn rotated_preview_gives_back_memory_before_it_is_encoded() {
+        let jpeg = rotated(&real_jpeg(64, 48));
+        let pixels = 3 * 64 * 48;
+        let (preview, reserved) = reservations_of(&PIXELS, || preview_of("IMG_0001.JPG", &jpeg));
+        preview.expect("rotate preview");
+        assert_eq!(
+            reserved,
+            [jpeg.len(), 2 * pixels, pixels + pixels.div_ceil(2)]
+        );
     }
 
     #[test]
@@ -2836,25 +3017,90 @@ mod tests {
         }
     }
 
+    /// A JPEG of `size` bytes, most of them in segments before its frame.
+    fn padded(jpeg: &[u8], size: usize) -> Vec<u8> {
+        let segment = [vec![0xFF, 0xEF, 0xFF, 0xFF], vec![0; 65_533]].concat();
+        let segments = segment.repeat((size - jpeg.len()).div_ceil(segment.len()));
+        [&jpeg[..2], &segments, &jpeg[2..]].concat()
+    }
+
     #[test]
-    fn raw_reserves_its_whole_size_only_when_the_preview_is_late() {
-        let size = FIRST_READ + 10 * CHUNK_SIZE;
-        let raw_with_preview_at = |offset: usize| {
+    fn raw_reserves_only_a_window_however_late_the_preview_is() {
+        for offset in [CHUNK_SIZE, 9 * SEARCH_WINDOW] {
             let mut file = temp_file(&[]);
-            file.set_len(size as u64).expect("extend raw fixture");
-            file.seek(io::SeekFrom::Start(offset as u64))
+            file.set_len(10 * SEARCH_WINDOW as u64)
+                .expect("extend raw fixture");
+            file.seek(io::SeekFrom::Start(offset as u64 + 1000))
                 .and_then(|_| file.write_all(&real_jpeg(640, 480)))
                 .expect("write preview");
-            file
-        };
-        for (offset, bytes) in [
-            (CHUNK_SIZE, FIRST_READ + CHUNK_SIZE),
-            (FIRST_READ + 5 * CHUNK_SIZE, size),
-        ] {
-            let raw = raw_with_preview_at(offset);
-            let (thumbnail, reserved) = reserved_by(&FILE_BODIES, || raw_thumbnail(raw, 10));
+            let (thumbnail, reserved) = reservations_of(&FILE_BODIES, || raw_thumbnail(file, 10));
             thumbnail.expect("decode embedded preview");
-            assert_eq!(reserved, bytes);
+            assert_eq!(reserved, [SEARCH_WINDOW], "preview at {offset}");
+        }
+    }
+
+    /// `jpeg` made longer than what a search holds, with comments at `at`.
+    fn lengthened(mut jpeg: Vec<u8>, at: usize) -> Vec<u8> {
+        let comment = [vec![0xFF, 0xFE, 0xFF, 0xFF], vec![0; 65_533]].concat();
+        let count = SEARCH_WINDOW.div_ceil(comment.len());
+        jpeg.splice(at..at, comment.repeat(count));
+        jpeg
+    }
+
+    #[test]
+    fn raw_search_goes_on_after_a_span_it_did_not_hold() {
+        // Both are lengthened after their frame header.
+        let small = real_jpeg(640, 480);
+        let scan = memchr::memmem::rfind(&small, &[0xFF, 0xDA]).expect("find image data");
+        let good = lengthened(small.clone(), scan);
+        let no_image = jpeg_with_dimensions(800, 600, 0x60);
+        let damaged = lengthened(no_image.clone(), no_image.len() - 2);
+        let expected = generate_photo_thumbnail(&small, Orientation::Normal, 256)
+            .expect("decode the preview alone");
+        let raw = [vec![0; 1000], damaged.clone(), good.clone(), vec![0; 1000]].concat();
+        let (thumbnail, reserved) =
+            reservations_of(&FILE_BODIES, || raw_thumbnail(temp_file(&raw), 10));
+        assert_eq!(thumbnail.expect("decode the good preview"), expected);
+        assert_eq!(
+            reserved,
+            [SEARCH_WINDOW, damaged.len(), SEARCH_WINDOW, good.len()]
+        );
+    }
+
+    #[test]
+    fn scan_finds_the_same_spans_whatever_is_dropped() {
+        // Headers that a chunk ends in, an EOI inside of a header, which leaves
+        // its SOI without a frame, and spans within and across others.
+        let thumbnail = minimal_jpeg();
+        let mut cut_header = padded(&jpeg_with_dimensions(800, 600, 0x60), 200_000);
+        cut_header.splice(100_000..100_002, [0xFF, 0xD9]);
+        let mut nested = padded(&jpeg_with_dimensions(1600, 1200, 0x60), 300_000);
+        nested.splice(80_000..80_000 + thumbnail.len(), thumbnail.clone());
+        let data = [
+            vec![0xFF, 0xD8, 0],
+            nested,
+            cut_header,
+            vec![0xFF, 0xD8, 0xFF, 0xCC],
+            padded(&thumbnail, 140_000),
+            thumbnail,
+            vec![0xFF; 5000],
+            vec![0xFF, 0xD9, 0xFF, 0xD9, 0],
+        ]
+        .concat();
+        let mut whole = JpegScanner::new();
+        whole.scan(&data, 0);
+        assert_eq!(whole.spans.len(), 4);
+
+        for chunk in [1000, 4096, 65_537, 150_000] {
+            let mut scanner = JpegScanner::new();
+            let mut most_held = 0;
+            for end in (chunk..data.len()).step_by(chunk).chain([data.len()]) {
+                let from = scanner.needed_from;
+                most_held = most_held.max(end - from);
+                scanner.scan(&data[from..end], from);
+            }
+            assert_eq!(scanner.spans, whole.spans, "chunks of {chunk}");
+            assert!(most_held < data.len(), "chunks of {chunk}");
         }
     }
 
@@ -2873,7 +3119,14 @@ mod tests {
     fn scan_ignores_a_span_over_the_size_of_the_largest_jpeg() {
         let mut scanner = JpegScanner::new();
         // As if it started with the file, whose start is no longer held.
-        scanner.open_sois.push(0);
+        scanner.open_sois.push(OpenSoi {
+            pos: 0,
+            header: Header::Displayable {
+                width: 64,
+                height: 48,
+                header_len: 100,
+            },
+        });
         scanner.offset = MAX_JPEG_SIZE;
         scanner.scan(&[0xFF, 0xD9, 0], MAX_JPEG_SIZE);
         assert_eq!(scanner.spans, []);
