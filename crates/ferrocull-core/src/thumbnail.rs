@@ -123,6 +123,8 @@ pub enum Error {
     NotAPhotoFormat(ImageFormat),
     #[error("image takes over {limit} bytes besides its pixels")]
     ImageBuffersTooLarge { limit: u64 },
+    #[error("the file changed while it was read")]
+    ChangedWhileRead,
     #[error("resize failed: {0}")]
     Resize(String),
     #[error("unsupported file format: {}", path.display())]

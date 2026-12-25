@@ -818,38 +818,42 @@ impl RgbTiff {
             // A file on disk may have changed while this waited for memory, and
             // an image that fits in the buffer would decode to a wrong one.
             if Self::of(source)?.as_ref() != Some(self) {
-                let error = io::Error::other("the file changed while it was read");
-                return Err(ImageError::from(error).into());
+                return Err(Error::ChangedWhileRead);
             }
             let mut pixels = vec![0; bytes];
-            read_tiff(source, self.max_read, &mut pixels)
-                .map_err(|e| buffers_error(e, self.max_alloc))?;
+            read_tiff(source, self, &mut pixels)?;
             work(RgbImage::from_raw(width, height, pixels).expect("buffer of another size"))
         })
     }
 }
 
-/// Decode the TIFF in `source` into `pixels`, reading at most `max_read` bytes.
+/// Decode the TIFF in `source` into `pixels`. Fails if it is no longer of the
+/// size and color of `tiff`, which its header is read again for.
 fn read_tiff(
     source: &mut (impl BufRead + Seek),
-    max_read: u64,
+    tiff: &RgbTiff,
     pixels: &mut [u8],
-) -> Result<(), ImageError> {
-    source.rewind()?;
+) -> Result<(), Error> {
+    let error = |e| buffers_error(tiff_error(e), tiff.max_alloc);
+    source.rewind().map_err(ImageError::from)?;
     let source = Metered {
         source,
-        left: max_read,
+        left: tiff.max_read,
     };
     // What `open_image` leaves the decoder besides the pixels.
     let max_strip = usize::try_from(MAX_UNPACKED).expect("limit over usize");
     let mut limits = tiff::decoder::Limits::default();
     limits.intermediate_buffer_size = max_strip;
     limits.ifd_value_size = max_strip;
-    tiff::decoder::Decoder::new(source)
-        .map_err(tiff_error)?
-        .with_limits(limits)
-        .read_image_bytes(pixels)
-        .map_err(tiff_error)
+    let mut decoder = tiff::decoder::Decoder::new(source)
+        .map_err(error)?
+        .with_limits(limits);
+    if decoder.dimensions().map_err(error)? != tiff.dimensions
+        || decoder.colortype().map_err(error)? != tiff::ColorType::RGB(8)
+    {
+        return Err(Error::ChangedWhileRead);
+    }
+    decoder.read_image_bytes(pixels).map_err(error)
 }
 
 /// Most pixels a JPEG may declare. Decode time grows with the declared size,
@@ -1366,7 +1370,53 @@ mod tests {
         let error = rgb
             .decode(&mut io::Cursor::new(tiff(48, 64)), Ok)
             .expect_err("decode another image");
-        assert!(error.to_string().contains("changed"), "{error}");
+        assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+    }
+
+    #[test]
+    fn an_rgb_tiff_with_another_layout_since_it_was_checked_is_an_error() {
+        let other = encoded(&DynamicImage::new_rgb8(5, 3), ImageFormat::Tiff);
+        let rgb = RgbTiff::of(&mut io::Cursor::new(rgb_tiff(false, false)))
+            .expect("read size")
+            .expect("not taken for an RGB TIFF");
+        let error = rgb
+            .decode(&mut io::Cursor::new(other), Ok)
+            .expect_err("decode another layout");
+        assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+    }
+
+    #[test]
+    fn a_tiff_that_changed_after_the_last_check_is_an_error() {
+        let rgb = RgbTiff::of(&mut io::Cursor::new(rgb_tiff(false, false)))
+            .expect("read size")
+            .expect("not taken for an RGB TIFF");
+        // Both fit in the buffer.
+        for other in [DynamicImage::new_rgb8(3, 3), DynamicImage::new_luma8(5, 3)] {
+            let other = encoded(&other, ImageFormat::Tiff);
+            let error = read_tiff(&mut io::Cursor::new(other), &rgb, &mut [0; 3 * 5 * 3])
+                .expect_err("decode another image");
+            assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_rgb_tiff_with_a_strip_over_the_limit_is_refused() {
+        let mut tiff = rgb_tiff(false, false);
+        // The list of byte counts follows the list of the two offsets.
+        let counts = tiff_data_offset(10) as usize + 8;
+        let over = u32::try_from(MAX_UNPACKED + 1).expect("limit over u32");
+        tiff[counts..counts + 4].copy_from_slice(&over.to_le_bytes());
+        let mut source = io::Cursor::new(&tiff);
+        let rgb = RgbTiff::of(&mut source)
+            .expect("read size")
+            .expect("not taken for an RGB TIFF");
+        let error = rgb
+            .decode(&mut source, Ok)
+            .expect_err("accept a long strip");
+        assert!(
+            matches!(error, Error::ImageBuffersTooLarge { .. }),
+            "{error}"
+        );
     }
 
     #[test]
