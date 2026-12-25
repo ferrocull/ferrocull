@@ -14,7 +14,8 @@ use jiff::{Timestamp, civil, tz::TimeZone};
 use quick_xml::{
     XmlVersion,
     events::{BytesEnd, BytesPI, BytesStart, Event},
-    reader::Reader,
+    name::{LocalName, Namespace, ResolveResult},
+    reader::{NsReader, Reader},
     writer::Writer,
 };
 
@@ -95,60 +96,144 @@ pub fn generate_xmp(metadata: &Metadata) -> Vec<u8> {
     output
 }
 
+/// The XMP elements [`parse_xmp`] tells apart.
+#[derive(Debug, Clone, Copy)]
+enum Element {
+    Rdf,
+    Description,
+    ArrayItem,
+    Rating,
+    Label,
+    DarktableLabels,
+    Other,
+}
+
+impl Element {
+    /// A name is its namespace URI and local part; the prefix is free.
+    fn new(namespace: &ResolveResult, local_name: LocalName) -> Self {
+        let ResolveResult::Bound(Namespace(uri)) = namespace else {
+            return Self::Other;
+        };
+        match (*uri, local_name.as_ref()) {
+            ("http://www.w3.org/1999/02/22-rdf-syntax-ns#", "RDF") => Self::Rdf,
+            ("http://www.w3.org/1999/02/22-rdf-syntax-ns#", "Description") => Self::Description,
+            ("http://www.w3.org/1999/02/22-rdf-syntax-ns#", "li") => Self::ArrayItem,
+            ("http://ns.adobe.com/xap/1.0/", "Rating") => Self::Rating,
+            ("http://ns.adobe.com/xap/1.0/", "Label") => Self::Label,
+            ("http://darktable.sf.net/", "colorlabels") => Self::DarktableLabels,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Parses an `xmp:Rating`: a real number, of which Ferrocull keeps whole stars.
+/// Anything out of range counts as unrated.
+fn parse_rating(value: &str) -> i8 {
+    match value.parse::<f32>() {
+        Ok(rating) if (-1.0..=5.0).contains(&rating) => {
+            #[expect(clippy::cast_possible_truncation, reason = "range -1..=5 fits i8")]
+            let stars = rating as i8;
+            stars
+        }
+        _ => 0,
+    }
+}
+
+/// Parses an entry of `darktable:colorlabels`, numbered as in darktable's
+/// `dt_colorlabels_enum`.
+fn parse_darktable_label(value: &str) -> Option<ColorLabel> {
+    match value {
+        "0" => Some(ColorLabel::Red),
+        "1" => Some(ColorLabel::Yellow),
+        "2" => Some(ColorLabel::Green),
+        "3" => Some(ColorLabel::Blue),
+        "4" => Some(ColorLabel::Purple),
+        _ => None,
+    }
+}
+
 /// Parses XMP content and extracts rating and color label metadata.
+///
+/// A property counts only on a top-level `rdf:Description`, as an attribute or
+/// as a child element. The label is `xmp:Label` when it names a color Ferrocull
+/// knows, otherwise the first of darktable's own labels in palette order.
 ///
 /// Returns `None` if the content is not valid XMP or contains no `rdf:Description`.
 #[must_use]
 pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
-    let content_str = std::str::from_utf8(content).ok()?;
-    let mut reader = Reader::from_str(content_str);
-    reader.config_mut().trim_text(true);
+    let mut reader = NsReader::from_str(std::str::from_utf8(content).ok()?);
+    reader.config_mut().expand_empty_elements = true;
 
     let mut found_description = false;
-    let mut rating_value: Option<i32> = None;
-    let mut label: Option<ColorLabel> = None;
+    let mut rating = 0;
+    let mut label = None;
+    let mut darktable_label = None;
 
+    let mut path = Vec::new();
+    let mut text = String::new();
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e) | Event::Empty(ref e))
-                if e.name().local_name().as_ref() == "Description" =>
-            {
+        let (namespace, event) = reader.read_resolved_event().ok()?;
+        match event {
+            Event::Start(e) => {
+                path.push(Element::new(&namespace, e.local_name()));
+                text.clear();
+                if !matches!(path[..], [.., Element::Rdf, Element::Description]) {
+                    continue;
+                }
                 found_description = true;
                 for attr in e.attributes().flatten() {
-                    match attr.key.local_name().as_ref() {
-                        "Rating" => {
-                            rating_value = attr.value.parse().ok();
-                        }
-                        "Label" => {
-                            label = ColorLabel::from_xmp_str(&attr.value);
-                        }
+                    let (attr_namespace, name) = reader.resolver().resolve_attribute(attr.key);
+                    match Element::new(&attr_namespace, name) {
+                        Element::Rating => rating = parse_rating(&attr.value),
+                        Element::Label => label = ColorLabel::from_xmp_str(&attr.value),
                         _ => {}
                     }
                 }
             }
-            Ok(Event::Eof) => break,
-            Err(_) => return None,
+            Event::Text(e) => text.push_str(&e),
+            Event::CData(e) => text.push_str(&e),
+            // Kept as written, like in an attribute: no value read here needs one.
+            Event::GeneralRef(e) => {
+                text.push('&');
+                text.push_str(&e);
+                text.push(';');
+            }
+            Event::End(_) => {
+                let value = text.trim();
+                match path[..] {
+                    [.., Element::Rdf, Element::Description, Element::Rating] => {
+                        rating = parse_rating(value);
+                    }
+                    [.., Element::Rdf, Element::Description, Element::Label] => {
+                        label = ColorLabel::from_xmp_str(value);
+                    }
+                    [
+                        ..,
+                        Element::Rdf,
+                        Element::Description,
+                        Element::DarktableLabels,
+                        _,
+                        Element::ArrayItem,
+                    ] => {
+                        darktable_label = darktable_label
+                            .into_iter()
+                            .chain(parse_darktable_label(value))
+                            .min();
+                    }
+                    _ => {}
+                }
+                path.pop();
+                text.clear();
+            }
+            Event::Eof => break,
             _ => {}
         }
     }
 
-    if !found_description {
-        return None;
-    }
-
-    let rating = match rating_value {
-        Some(r @ -1..=5) => {
-            #[expect(clippy::cast_possible_truncation, reason = "range -1..=5 fits i8")]
-            let r = r as i8;
-            r
-        }
-        _ => 0,
-    };
-
-    Some(Metadata {
+    found_description.then(|| Metadata {
         rating,
-        color_label: label,
-        ..Default::default()
+        color_label: label.or(darktable_label),
+        ..Metadata::default()
     })
 }
 
@@ -307,6 +392,169 @@ mod tests {
         ] {
             assert_ne!(foreign, own);
             assert!(!is_generated(foreign.as_bytes()), "{foreign}");
+        }
+    }
+
+    /// Wraps top-level `rdf:Description` elements the way every tool does.
+    fn parse(descriptions: &str) -> (i8, Option<ColorLabel>) {
+        let metadata = parse_xmp(
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+{descriptions}
+ </rdf:RDF>
+</x:xmpmeta>"#
+            )
+            .as_bytes(),
+        )
+        .expect("parse XMP");
+        (metadata.rating, metadata.color_label)
+    }
+
+    /// The layout Exiv2 writes for darktable: plain values as attributes, the
+    /// labels as an `rdf:Seq` (`_exif_xmp_read_data` in darktable's `exif.cc`).
+    fn darktable(attributes: &str, labels: &[u8]) -> (i8, Option<ColorLabel>) {
+        let items = labels
+            .iter()
+            .map(|label| format!("     <rdf:li>{label}</rdf:li>\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        parse(&format!(
+            r#"  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:darktable="http://darktable.sf.net/"
+   {attributes}
+   darktable:xmp_version="5">
+   <darktable:colorlabels>
+    <rdf:Seq>
+{items}    </rdf:Seq>
+   </darktable:colorlabels>
+   <darktable:history>
+    <rdf:Seq>
+     <rdf:li>0</rdf:li>
+    </rdf:Seq>
+   </darktable:history>
+  </rdf:Description>"#
+        ))
+    }
+
+    #[test]
+    fn darktable_labels_and_rejection_are_read() {
+        for (number, label) in [
+            (0, ColorLabel::Red),
+            (1, ColorLabel::Yellow),
+            (2, ColorLabel::Green),
+            (3, ColorLabel::Blue),
+            (4, ColorLabel::Purple),
+        ] {
+            assert_eq!(
+                darktable(r#"xmp:Rating="-1""#, &[number]),
+                (-1, Some(label)),
+                "darktable label {number}"
+            );
+        }
+        assert_eq!(darktable(r#"xmp:Rating="2""#, &[]), (2, None));
+        assert_eq!(darktable(r#"xmp:Rating="2""#, &[5]), (2, None));
+    }
+
+    #[test]
+    fn the_first_darktable_label_in_palette_order_wins() {
+        assert_eq!(
+            darktable(r#"xmp:Rating="0""#, &[3, 1, 4]),
+            (0, Some(ColorLabel::Yellow))
+        );
+    }
+
+    #[test]
+    fn a_known_xmp_label_beats_darktable_labels() {
+        for (label, expected) in [
+            ("Green", ColorLabel::Green),
+            ("Winner alt", ColorLabel::Red),
+            ("Rot", ColorLabel::Red),
+            ("", ColorLabel::Red),
+        ] {
+            assert_eq!(
+                darktable(&format!(r#"xmp:Rating="1" xmp:Label="{label}""#), &[0]),
+                (1, Some(expected)),
+                "xmp:Label {label:?}"
+            );
+        }
+    }
+
+    /// `ExifTool` 13.65 output for `-XMP-xmp:Rating=4 -XMP-xmp:Label=Green`.
+    #[test]
+    fn properties_written_as_elements_are_read() {
+        assert_eq!(
+            parse(
+                " <rdf:Description rdf:about=''
+  xmlns:xmp='http://ns.adobe.com/xap/1.0/'>
+  <xmp:Label>Green</xmp:Label>
+  <xmp:Rating>4</xmp:Rating>
+ </rdf:Description>"
+            ),
+            (4, Some(ColorLabel::Green))
+        );
+    }
+
+    /// Four stars as Windows writes them: `ExifTool`'s Microsoft tag table maps
+    /// them to 75. The attributes are Exiv2's layout.
+    #[test]
+    fn another_namespace_does_not_replace_the_rating() {
+        assert_eq!(
+            parse(
+                r#"  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:MicrosoftPhoto="http://ns.microsoft.com/photo/1.0/"
+   xmp:Rating="4"
+   MicrosoftPhoto:Rating="75"/>"#
+            ),
+            (4, None)
+        );
+    }
+
+    #[test]
+    fn a_property_is_known_by_its_namespace_not_its_prefix() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:xap="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmp="http://example.com/" xap:Rating="3" xmp:Rating="1"/>"#
+            ),
+            (3, None)
+        );
+    }
+
+    /// `xmpMM:Pantry` (XMP specification part 2) holds the metadata of the
+    /// files a composite was made from.
+    #[test]
+    fn a_nested_resource_does_not_speak_for_the_photo() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmp:Rating="3">
+   <xmpMM:Pantry>
+    <rdf:Bag>
+     <rdf:li>
+      <rdf:Description xmp:Rating="5"><xmp:Label>Red</xmp:Label></rdf:Description>
+     </rdf:li>
+    </rdf:Bag>
+   </xmpMM:Pantry>
+  </rdf:Description>"#
+            ),
+            (3, None)
+        );
+    }
+
+    /// The specification makes the rating a real number.
+    #[test]
+    fn a_rating_is_a_real_number_in_range() {
+        for (rating, expected) in [("5.0", 5), ("3.5", 3), ("-1", -1), ("6", 0), ("NaN", 0)] {
+            assert_eq!(
+                parse(&format!(
+                    r#"<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="{rating}"/>"#
+                )),
+                (expected, None),
+                "xmp:Rating {rating:?}"
+            );
         }
     }
 }
