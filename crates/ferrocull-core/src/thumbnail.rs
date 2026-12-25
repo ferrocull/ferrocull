@@ -30,7 +30,7 @@ use ferrocull_media::{FileCategory, categorize_extension};
 use image::{DynamicImage, ImageEncoder, ImageError, ImageFormat, RgbImage};
 use jiff::{civil, tz::TimeZone};
 
-use self::decode::{FORMAT_HEAD_SIZE, FullSize, JpegFrame, MAX_JPEG_PIXELS, check_format};
+use self::decode::{FORMAT_HEAD_SIZE, FullSize, JpegFrame, MAX_JPEG_PIXELS, RgbTiff, check_format};
 
 use crate::{
     bounded_read,
@@ -125,6 +125,8 @@ pub enum Error {
     NotAPhotoFormat(ImageFormat),
     #[error("image takes over {limit} bytes besides its pixels")]
     ImageBuffersTooLarge { limit: u64 },
+    #[error("the file changed while it was read")]
+    ChangedWhileRead,
     #[error("resize failed: {0}")]
     Resize(String),
     #[error("unsupported file format: {}", path.display())]
@@ -703,6 +705,11 @@ pub(crate) fn generate_thumbnail_from(
     orientation: Orientation,
     size: u32,
 ) -> Result<Vec<u8>, Error> {
+    if let Some(tiff) = RgbTiff::of(source)? {
+        return tiff.decode(source, |img| {
+            resize_orient_encode(img.into(), orientation, size)
+        });
+    }
     let full = FullSize::of(source)?;
     // The resize takes RGB, so any other image is copied.
     let rgb_copy = if full.stored == full.rgb() {
@@ -2074,13 +2081,13 @@ mod tests {
     }
 
     /// Offset of what follows the [`tiff_header`] with this many `entries`.
-    fn tiff_data_offset(entries: u32) -> u32 {
+    pub(super) fn tiff_data_offset(entries: u32) -> u32 {
         8 + 2 + 12 * entries + 4
     }
 
     /// The start of a little-endian TIFF, up to the end of its one table. An entry
     /// is a tag, a type, a count and a value.
-    fn tiff_header(entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
+    pub(super) fn tiff_header(entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
         let count = u16::try_from(entries.len()).expect("too many entries");
         let mut tiff = b"II*\0\x08\0\0\0".to_vec();
         tiff.extend(count.to_le_bytes());
@@ -2412,7 +2419,7 @@ mod tests {
 
     /// A TIFF like [`tiff_with_shared_strips`], its strips said to be empty and
     /// compressed: one zlib stream of empty blocks, and then zeros.
-    fn tiff_with_shared_streams(strips: u32, blocks: usize) -> Vec<u8> {
+    pub(super) fn tiff_with_shared_streams(strips: u32, blocks: usize) -> Vec<u8> {
         let mut stream = vec![0x78, 0x01];
         stream.extend([0, 0, 0, 0xFF, 0xFF].repeat(blocks));
         // A last block of one byte, and the checksum.
