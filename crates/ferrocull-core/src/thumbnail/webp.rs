@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Seek};
 
 use image::ImageError;
 
-use crate::thumbnail::Error;
+use super::Error;
 
 /// Where the chunks start, after `RIFF`, the size of the file and `WEBP`.
 const FIRST_CHUNK: u64 = 12;
@@ -26,7 +26,7 @@ const ANIMATION: u8 = 0b10;
 ///
 /// A file that breaks off before its frame is left to the decoder, which
 /// refuses it before it decodes a lossy frame.
-pub(crate) fn check_frame_size(source: &mut (impl BufRead + Seek)) -> Result<(), Error> {
+pub(super) fn check_frame_size(source: &mut (impl BufRead + Seek)) -> Result<(), Error> {
     match Frame::find_first(source) {
         Ok(Some(Frame::Lossy { size, expected })) if size != expected => {
             Err(Error::WebpFrameSize {
@@ -35,8 +35,10 @@ pub(crate) fn check_frame_size(source: &mut (impl BufRead + Seek)) -> Result<(),
             })
         }
         Ok(_) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
-        Err(e) => Err(ImageError::from(e).into()),
+        Err(Error::Image(ImageError::IoError(e))) if e.kind() == io::ErrorKind::UnexpectedEof => {
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -48,7 +50,8 @@ enum Frame {
         /// Width and height in the chunk around it.
         expected: (u32, u32),
     },
-    /// The decoder checks the size of these first.
+    /// Lossless, for which the decoder checks the size first, or broken off,
+    /// which it refuses.
     Other,
 }
 
@@ -56,16 +59,18 @@ impl Frame {
     /// Find the frame, by the rules of `image-webp`. `None` if there is none, or
     /// if the size is given only once. Fails if there are more than
     /// [`MAX_CHUNKS`].
-    fn find_first(source: &mut (impl BufRead + Seek)) -> io::Result<Option<Self>> {
-        source.rewind()?;
-        let riff = Chunk::read(source)?;
-        source.seek(io::SeekFrom::Start(FIRST_CHUNK))?;
-        let extended = Chunk::read(source)?;
+    fn find_first(source: &mut (impl BufRead + Seek)) -> Result<Option<Self>, Error> {
+        source.rewind().map_err(ImageError::from)?;
+        let riff = Chunk::read(source).map_err(ImageError::from)?;
+        source
+            .seek(io::SeekFrom::Start(FIRST_CHUNK))
+            .map_err(ImageError::from)?;
+        let extended = Chunk::read(source).map_err(ImageError::from)?;
         if &extended.name != b"VP8X" {
             return Ok(None);
         }
-        let [flags, _, _, _] = read_bytes(source)?;
-        let canvas = read_size(source)?;
+        let [flags, _, _, _] = read_bytes(source).map_err(ImageError::from)?;
+        let canvas = read_size(source).map_err(ImageError::from)?;
         let is_animated = flags & ANIMATION != 0;
 
         let mut position = FIRST_CHUNK + extended.total_size();
@@ -76,29 +81,36 @@ impl Frame {
             if position >= end {
                 return Ok(first_frame);
             }
-            source.seek(io::SeekFrom::Start(position))?;
+            source
+                .seek(io::SeekFrom::Start(position))
+                .map_err(ImageError::from)?;
             let chunk = match Chunk::read(source) {
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                     return Ok(first_frame);
                 }
-                chunk => chunk?,
+                chunk => chunk.map_err(ImageError::from)?,
             };
             if first_frame.is_none() {
-                first_frame = match &chunk.name {
-                    b"ANMF" if is_animated => Some(Self::find_in_animation(source)?),
-                    b"VP8 " if !is_animated => Some(Self::Lossy {
-                        size: read_frame_size(source)?,
-                        expected: canvas,
+                let frame = match &chunk.name {
+                    b"ANMF" if is_animated => Self::find_in_animation(source).map(Some),
+                    b"VP8 " if !is_animated => read_frame_size(source).map(|size| {
+                        Some(Self::Lossy {
+                            size,
+                            expected: canvas,
+                        })
                     }),
-                    _ => None,
+                    _ => Ok(None),
+                };
+                first_frame = match frame {
+                    // The decoder reads on to count the chunks before it finds
+                    // that the frame breaks off, so this does as well.
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Some(Self::Other),
+                    frame => frame.map_err(ImageError::from)?,
                 };
             }
             position += chunk.total_size();
         }
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("WebP of more than {MAX_CHUNKS} chunks"),
-        ))
+        Err(Error::TooManyWebpChunks { limit: MAX_CHUNKS })
     }
 
     /// Find the frame in the `ANMF` chunk that `source` is in.

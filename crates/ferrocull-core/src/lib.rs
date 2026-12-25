@@ -19,7 +19,6 @@ pub mod persistence;
 pub mod profiles;
 pub mod scan;
 pub mod thumbnail;
-pub(crate) mod webp;
 pub mod xmp;
 
 use std::path::PathBuf;

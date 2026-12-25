@@ -40,6 +40,8 @@ use crate::{
 };
 
 mod decode;
+mod exif_tables;
+mod webp;
 
 /// Bytes at the head of a file in which its EXIF is looked for. The parser
 /// takes many times the size of a malformed tag, so it never gets more.
@@ -95,6 +97,12 @@ pub enum Error {
         frame: (u32, u32),
         expected: (u32, u32),
     },
+    #[error("WebP of more than {limit} chunks")]
+    TooManyWebpChunks { limit: usize },
+    #[error("JPEG with more than {limit} color profile segments")]
+    TooManyProfileSegments { limit: usize },
+    #[error("strips of a TIFF add up to {read} bytes in a file of {length} bytes")]
+    TiffStripsTooLarge { read: u64, length: u64 },
     #[error("a photo cannot be in the {0:?} format")]
     NotAPhotoFormat(ImageFormat),
     #[error("image takes over {limit} bytes besides its pixels")]
@@ -111,7 +119,8 @@ pub enum Error {
 ///
 /// Returns JPEG bytes. For JPEG/PNG with orientation == 1, returns the original
 /// file bytes directly (zero decode). Otherwise decodes, orients, and re-encodes,
-/// as it does with a file too large to return. A JPEG that large is an error.
+/// as it does with a file too large to return. A JPEG or WebP that large is an
+/// error.
 ///
 /// For RAW files, extracts the largest embedded JPEG preview.
 pub fn extract_largest_preview(path: &Path) -> Result<Vec<u8>, Error> {
@@ -161,10 +170,29 @@ pub fn extract_largest_preview(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 /// Whether a photo of `size` bytes that starts with `head` is to be read whole:
-/// any photo within [`MAX_PHOTO_SIZE`], and a JPEG over it, which is an error.
-/// The others are decoded from disk.
+/// any photo within [`MAX_PHOTO_SIZE`], and a JPEG or WebP over it, which is an
+/// error, as their decoders hold the whole file. The others are decoded from
+/// disk.
 pub(crate) fn is_read_whole(size: u64, head: &[u8]) -> bool {
-    size <= MAX_PHOTO_SIZE || is_jpeg_magic(head)
+    let is_webp = matches!(
+        head,
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..
+        ]
+    );
+    size <= MAX_PHOTO_SIZE || is_jpeg_magic(head) || is_webp
 }
 
 /// Most bytes of a RAW file held while searching it. Half of it holds the
@@ -327,11 +355,13 @@ impl Orientation {
 }
 
 /// Parse the EXIF of the head of a file. Skips a value that is damaged or lies
-/// past the head, and keeps the others.
+/// past the head, and keeps the others. `None` as well for tables that would
+/// take the parser too long.
 fn read_exif(head: &[u8]) -> Option<exif::Exif> {
+    let tables = exif_tables::find(head).filter(|tables| exif_tables::is_bounded(tables))?;
     exif::Reader::new()
         .continue_on_error(true)
-        .read_from_container(&mut io::Cursor::new(head))
+        .read_raw(tables.into_owned())
         .or_else(|e| e.distill_partial_result(|_| ()))
         .ok()
 }
@@ -1025,12 +1055,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use image::ImageDecoder;
-
-    use super::{
-        decode::{PNG_METADATA_MEMORY, coefficient_bytes, open_image},
-        *,
-    };
+    use super::{decode::PNG_METADATA_MEMORY, *};
     use crate::memory_budget::{COEFFICIENTS, PIXELS, tests::reserved_by};
 
     #[test]
@@ -1358,7 +1383,7 @@ mod tests {
 
     /// A genuinely decodable JPEG of `width` x `height`, encoded by the `image`
     /// crate, for exercising the full decode path rather than only the scanner.
-    fn real_jpeg(width: u32, height: u32) -> Vec<u8> {
+    pub(super) fn real_jpeg(width: u32, height: u32) -> Vec<u8> {
         let img = RgbImage::from_pixel(width, height, image::Rgb([90, 140, 200]));
         encoded(&DynamicImage::ImageRgb8(img), ImageFormat::Jpeg)
     }
@@ -1444,7 +1469,7 @@ mod tests {
     }
 
     /// The headers of a progressive YCbCr 4:4:4 JPEG, with no image data.
-    fn progressive_header(width: u16, height: u16) -> Vec<u8> {
+    pub(super) fn progressive_header(width: u16, height: u16) -> Vec<u8> {
         let mut data = vec![0xFF, 0xD8];
         let mut sof = sof_header(17, 8, width, height, 3);
         sof[1] = 0xC2;
@@ -1455,31 +1480,9 @@ mod tests {
         data
     }
 
-    #[test]
-    fn jpeg_over_the_coefficient_budget_is_too_large() {
-        let mut jpeg = progressive_header(20_000, 20_000);
-        // Long enough for its dimensions.
-        jpeg.resize(jpeg.len() + (3 << 20), 0);
-        let error = decode_scaled(&jpeg, 256).expect_err("decode an oversized frame");
-        assert!(
-            matches!(
-                error,
-                Error::JpegTooLarge {
-                    width: 20_000,
-                    height: 20_000
-                }
-            ),
-            "{error}"
-        );
-    }
-
-    fn decode_scaled(jpeg: &[u8], target: u32) -> Result<DynamicImage, Error> {
-        JpegFrame::open(jpeg)?.decode_scaled(target)
-    }
-
     /// A complete flat gray sequential JPEG, with each of its `components` in
     /// a scan of its own.
-    fn flat_sequential(width: u16, height: u16, components: u8) -> Vec<u8> {
+    pub(super) fn flat_sequential(width: u16, height: u16, components: u8) -> Vec<u8> {
         let mut data = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
         data.extend([1; 64]);
         let length = 8 + 3 * u16::from(components);
@@ -1502,24 +1505,10 @@ mod tests {
         data
     }
 
-    #[test]
-    fn jpeg_over_the_pixel_limit_is_too_large() {
-        let error = decode_scaled(&flat_sequential(40_000, 40_000, 1), 256)
-            .expect_err("decode an oversized frame");
-        assert!(matches!(error, Error::JpegTooLarge { .. }), "{error}");
-    }
-
-    #[test]
-    fn jpeg_too_short_for_its_dimensions_is_refused_before_decoding() {
-        let error = decode_scaled(&progressive_header(4000, 4000), 256)
-            .expect_err("decode a frame without its data");
-        assert!(matches!(error, Error::JpegTooShort { .. }), "{error}");
-    }
-
     /// A gray 8x8 progressive JPEG whose coefficients are all zero, coded in
     /// one DC scan and then `ac_scans` AC scans: a first pass over each of the
     /// 63 coefficients, then their refinements.
-    fn gray_with_ac_scans(ac_scans: u8) -> Vec<u8> {
+    pub(super) fn gray_with_ac_scans(ac_scans: u8) -> Vec<u8> {
         let mut data = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
         data.extend([1; 64]);
         data.extend_from_slice(&[0xFF, 0xC2, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]);
@@ -1539,90 +1528,6 @@ mod tests {
         }
         data.extend_from_slice(&[0xFF, 0xD9]);
         data
-    }
-
-    #[test]
-    fn jpeg_scan_count_is_limited() {
-        decode_scaled(&gray_with_ac_scans(63), 8).expect("decode 64 scans");
-        decode_scaled(&gray_with_ac_scans(126), 8).expect_err("decode 127 scans");
-    }
-
-    /// The header calls this JPEG sequential, so it is first decoded with no
-    /// memory set aside for the coefficients, which it needs all the same.
-    #[test]
-    fn sequential_jpeg_in_several_scans_decodes() {
-        for (width, height) in [
-            (4000, 3000),
-            // Coefficients just under the memory of the first attempt.
-            (3640, 1536),
-        ] {
-            let decoded = decode_scaled(&flat_sequential(width, height, 3), 256)
-                .expect("decode sequential jpeg");
-            assert_eq!(decoded.width(), u32::from(width).div_ceil(8));
-        }
-    }
-
-    #[test]
-    fn large_progressive_jpeg_decodes() {
-        let pixels = vec![128; 4000 * 3000 * 3];
-        let image = turbojpeg::Image {
-            pixels: pixels.as_slice(),
-            width: 4000,
-            pitch: 4000 * 3,
-            height: 3000,
-            format: turbojpeg::PixelFormat::RGB,
-        };
-        let mut compressor = turbojpeg::Compressor::new().expect("create compressor");
-        compressor
-            .set_subsamp(turbojpeg::Subsamp::None)
-            .expect("set subsampling");
-        compressor.set_progressive(true).expect("set progressive");
-        let jpeg = compressor.compress_to_vec(image).expect("encode test jpeg");
-
-        let decoded = decode_scaled(&jpeg, 256).expect("decode progressive jpeg");
-        assert_eq!((decoded.width(), decoded.height()), (500, 375));
-    }
-
-    #[test]
-    fn decode_in_several_scans_reserves_its_coefficients() {
-        // The second one is sequential, which the header does not tell.
-        for (jpeg, coefficients) in [
-            (gray_with_ac_scans(63), 2 * 8 * 8),
-            (flat_sequential(4000, 3000, 3), 2 * 4000 * 3000 * 3),
-        ] {
-            let (decoded, reserved) = reserved_by(&COEFFICIENTS, || decode_scaled(&jpeg, 8));
-            decoded.expect("decode test jpeg");
-            assert_eq!(reserved, coefficients);
-        }
-    }
-
-    #[test]
-    fn coefficients_take_two_bytes_per_padded_sample() {
-        let header = |jpeg: &[u8]| {
-            turbojpeg::Decompressor::new()
-                .and_then(|mut decompressor| decompressor.read_header(jpeg))
-                .expect("read header")
-        };
-        for (components, expected) in [
-            (1, 2 * 104 * 56),
-            (3, 2 * 104 * 56 * 3),
-            (4, 2 * 104 * 56 * 4),
-        ] {
-            let header = header(&flat_sequential(100, 50, components));
-            assert_eq!(coefficient_bytes(&header), expected, "{header:?}");
-        }
-
-        // The luma factors of the first component subsample the other two.
-        for (factors, expected) in [(0x21, 2 * 112 * 56 * 2), (0x22, 112 * 64 * 3)] {
-            let mut jpeg = progressive_header(100, 50);
-            let component = jpeg
-                .windows(2)
-                .position(|bytes| bytes == [1, 0x11])
-                .expect("find first component");
-            jpeg[component + 1] = factors;
-            let header = header(&jpeg);
-            assert_eq!(coefficient_bytes(&header), expected, "{header:?}");
-        }
     }
 
     #[test]
@@ -1791,6 +1696,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_chunk_past_the_head_is_searched_only_up_to_the_limits() {
+        let signature = b"\x89PNG\r\n\x1a\n".to_vec();
+        let pixels = png_chunk(*b"IDAT", &vec![0; EXIF_HEAD_SIZE]);
+        let exif = tiff_with_orientation(3, 1, 6);
+        for (names, expected) in [(7, Orientation::Rotate90), (8, Orientation::Normal)] {
+            let data = [
+                signature.clone(),
+                pixels.clone(),
+                png_chunk(*b"eXIf", &exif),
+                b"eXIf".repeat(names),
+            ];
+            assert_eq!(orientation_of(&data.concat()), expected, "{names} names");
+        }
+
+        // The table is in the chunk, further on than the parser gets.
+        let offset = u32::try_from(EXIF_HEAD_SIZE + 1000).expect("offset fits u32");
+        let mut late = [b"II*\0".as_slice(), &offset.to_le_bytes()].concat();
+        late.resize(EXIF_HEAD_SIZE + 1000, 0);
+        late.extend_from_slice(&exif[8..]);
+        let data = [signature, pixels, png_chunk(*b"eXIf", &late)];
+        assert_eq!(orientation_of(&data.concat()), Orientation::Normal);
+    }
+
     /// The parser copies each text of a value, at 24 bytes and more for an
     /// empty one, so it must not get a value of any length.
     #[test]
@@ -1863,49 +1792,11 @@ mod tests {
         displayable_dimensions(jpeg).expect("read frame size")
     }
 
-    #[test]
-    fn full_size_counts_everything_a_jpeg_decode_allocates() {
-        let progressive = gray_with_ac_scans(63);
-        let sequential = real_jpeg(64, 48);
-        for (jpeg, dimensions, samples, bytes_per_sample) in
-            [(progressive, (8, 8), 1, 2), (sequential, (64, 48), 3, 4)]
-        {
-            let stored = samples * dimensions.0 as usize * dimensions.1 as usize;
-            assert_eq!(
-                FullSize::of_jpeg(&jpeg).expect("read size"),
-                FullSize {
-                    dimensions,
-                    stored,
-                    buffers: jpeg.len(),
-                    png_metadata: PNG_METADATA_MEMORY,
-                    coefficients: bytes_per_sample * stored,
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn a_header_only_the_decoder_reads_counts_as_the_largest_frame() {
-        let full = FullSize::of_jpeg(&real_jpeg(64, 48)).expect("read size");
-        assert_eq!(full.jpeg_coefficients(&[]), 16 * 64 * 64);
-        // Another size than the one the decoder reads.
-        assert_eq!(full.jpeg_coefficients(&real_jpeg(8, 8)), 16 * 64 * 64);
-    }
-
-    fn encoded(img: &DynamicImage, format: ImageFormat) -> Vec<u8> {
+    pub(super) fn encoded(img: &DynamicImage, format: ImageFormat) -> Vec<u8> {
         let mut data = Vec::new();
         img.write_to(&mut io::Cursor::new(&mut data), format)
             .expect("encode test image");
         data
-    }
-
-    #[test]
-    fn full_size_counts_the_buffers_of_a_tiff() {
-        let tiff = encoded(&DynamicImage::new_rgb8(64, 48), ImageFormat::Tiff);
-        let stored = 3 * 64 * 48;
-        let full = FullSize::of(&mut io::Cursor::new(&tiff)).expect("read size");
-        assert_eq!(full.stored, stored);
-        assert_eq!(full.buffers, 4 * 64 * 48 + tiff.len());
     }
 
     #[test]
@@ -1950,13 +1841,6 @@ mod tests {
                 assert_eq!(error.to_string(), expected);
             }
         }
-    }
-
-    #[test]
-    fn full_size_counts_the_canvas_and_tables_of_a_webp() {
-        let webp = encoded(&DynamicImage::new_rgb8(64, 48), ImageFormat::WebP);
-        let full = FullSize::of(&mut io::Cursor::new(&webp)).expect("read size");
-        assert_eq!(full.buffers, 201 * webp.len() + 8 * 64 * 48);
     }
 
     #[test]
@@ -2047,8 +1931,14 @@ mod tests {
 
     #[test]
     fn a_webp_frame_of_its_expected_size_gets_a_thumbnail() {
+        // Without the header of the file, a chunk of lossless pixels.
+        let lossless = &encoded(&DynamicImage::new_rgb8(6, 6), ImageFormat::WebP)[12..];
+        let place = [0, 0, 0, 0, 0, 0, 5, 0, 0, 5, 0, 0, 0, 0, 0, 0];
+        let lossless = webp_chunk(*b"ANMF", &[&place, lossless].concat());
+        let lossless = extended_webp(0b10, &[webp_chunk(*b"ANIM", &[0; 6]), lossless]);
         for (webp, case) in [
             (still_webp(&lossy_frame(8, 8)), "still"),
+            (lossless, "animated lossless"),
             (animated_webp(&lossy_frame(6, 6), false), "animated"),
             (animated_webp(&lossy_frame(6, 6), true), "with alpha"),
         ] {
@@ -2093,19 +1983,121 @@ mod tests {
     fn a_webp_is_searched_only_up_to_a_limit() {
         let still = webp_chunk(*b"VP8 ", &lossy_frame(8, 8));
         let empty = webp_chunk(*b"JUNK", &[]).repeat(1 << 16);
-        let many = extended_webp(0, &[still.clone(), empty.clone()]);
-        for result in [
-            generate_photo_thumbnail(&many, Orientation::Normal, 32),
-            preview_of("IMG_0001.JPG", &many),
+        // The transparency of this frame goes past the end of the file.
+        let broken = [vec![0; 16], b"ALPH\xF0\xFF\xFF\xFF".to_vec()].concat();
+        let broken = webp_chunk(*b"ANMF", &broken);
+        for many in [
+            extended_webp(0, &[still.clone(), empty.clone()]),
+            extended_webp(0b10, &[broken, empty.clone()]),
         ] {
-            let error = result.expect_err("accept too many chunks").to_string();
-            assert!(error.contains("more than 65536 chunks"), "{error}");
+            for result in [
+                generate_photo_thumbnail(&many, Orientation::Normal, 32),
+                preview_of("IMG_0001.JPG", &many),
+            ] {
+                let error = result.expect_err("accept too many chunks").to_string();
+                assert_eq!(error, "WebP of more than 65536 chunks");
+            }
         }
 
         // Past the end that the file declares, nothing is read.
         let trailing = [extended_webp(0, &[still]), empty].concat();
         generate_photo_thumbnail(&trailing, Orientation::Normal, 32)
             .expect("decode a WebP with trailing data");
+    }
+
+    #[test]
+    fn a_webp_too_large_to_hold_is_refused() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("IMG_0001.JPG");
+        fs::write(&path, still_webp(&lossy_frame(8, 8))).expect("write fixture");
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_len(MAX_PHOTO_SIZE + 1))
+            .expect("extend fixture");
+        let error = extract_largest_preview(&path).expect_err("accept a large webp");
+        assert!(error.to_string().contains("536870913 bytes"), "{error}");
+    }
+
+    /// A gray TIFF of 1 pixel by `strips`, each strip said to be all of the
+    /// `size` bytes of data.
+    fn tiff_with_shared_strips(strips: u32, size: usize) -> Vec<u8> {
+        let entries = 9;
+        let after = 8 + 2 + 12 * entries + 4;
+        let data = after + 8 * strips;
+        let counts = after + 4 * strips;
+        let mut tiff = b"II*\0\x08\0\0\0\x09\0".to_vec();
+        for (tag, kind, count, value) in [
+            (256_u16, 4_u16, 1, 1),
+            (257, 4, 1, strips),
+            (258, 3, 1, 8),
+            (259, 3, 1, 1),
+            (262, 3, 1, 1),
+            (273, 4, strips, after),
+            (277, 3, 1, 1),
+            (278, 4, 1, 1),
+            (279, 4, strips, counts),
+        ] {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(kind.to_le_bytes());
+            tiff.extend(u32::to_le_bytes(count));
+            tiff.extend(u32::to_le_bytes(value));
+        }
+        tiff.extend([0; 4]);
+        let length = u32::try_from(size).expect("strip over 4 GiB");
+        tiff.extend(data.to_le_bytes().repeat(strips as usize));
+        tiff.extend(length.to_le_bytes().repeat(strips as usize));
+        tiff.resize(tiff.len() + size, 0);
+        tiff
+    }
+
+    #[test]
+    fn a_tiff_that_repeats_its_data_is_refused_before_decoding() {
+        let shared = tiff_with_shared_strips(4, 1000);
+        generate_photo_thumbnail(&shared, Orientation::Normal, 32).expect("decode shared strips");
+
+        let tiff = tiff_with_shared_strips(100, 100_000);
+        for result in [
+            generate_photo_thumbnail(&tiff, Orientation::Normal, 32),
+            preview_of("IMG_0001.TIF", &tiff),
+        ] {
+            let error = result.expect_err("accept strips that repeat the file");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "strips of a TIFF add up to 10000000 bytes in a file of {} bytes",
+                    tiff.len()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_jpeg_of_many_profile_segments_is_refused_before_decoding() {
+        let jpeg = real_jpeg(64, 48);
+        let with_segments = |count| {
+            let segments = [0xFF, 0xE2, 0, 2].repeat(count);
+            [&jpeg[..2], &segments, &jpeg[2..]].concat()
+        };
+        generate_photo_thumbnail(&with_segments(255), Orientation::Normal, 32)
+            .expect("decode 255 segments");
+
+        let many = with_segments(256);
+        // One more after the image data of the first scan, where libjpeg-turbo
+        // still reads.
+        let mut late = with_segments(255);
+        late.splice(late.len() - 2..late.len() - 2, [0xFF, 0xE2, 0, 2]);
+        for result in [
+            generate_photo_thumbnail(&many, Orientation::Normal, 32),
+            generate_photo_thumbnail(&late, Orientation::Normal, 32),
+            preview_of("IMG_0001.JPG", &rotated(&many)),
+        ] {
+            let error = result.expect_err("accept too many segments");
+            assert_eq!(
+                error.to_string(),
+                "JPEG with more than 255 color profile segments"
+            );
+        }
     }
 
     #[test]
@@ -2152,7 +2144,7 @@ mod tests {
     }
 
     /// A PNG chunk, with its length and checksum.
-    fn png_chunk(name: [u8; 4], data: &[u8]) -> Vec<u8> {
+    pub(super) fn png_chunk(name: [u8; 4], data: &[u8]) -> Vec<u8> {
         let length = u32::try_from(data.len()).expect("chunk over 4 GiB");
         let named = [name.as_slice(), data].concat();
         [
@@ -2183,26 +2175,6 @@ mod tests {
                 (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
             })
         })
-    }
-
-    #[test]
-    fn a_large_color_profile_is_dropped_without_failing_the_png() {
-        let limit = usize::try_from(PNG_METADATA_MEMORY).expect("limit fits usize");
-        for (size, kept) in [(1000, true), (limit + (4 << 20), false)] {
-            let mut png = Vec::new();
-            let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
-            encoder
-                .set_icc_profile(vec![0; size])
-                .expect("set color profile");
-            encoder
-                .write_image(&[0; 3], 1, 1, image::ExtendedColorType::Rgb8)
-                .expect("encode test png");
-
-            let mut source = io::Cursor::new(&png);
-            let (mut decoder, _) = open_image(&mut source, PNG_METADATA_MEMORY).expect("open png");
-            let profile = decoder.icc_profile().expect("read color profile");
-            assert_eq!(profile.is_some(), kept, "{size} bytes");
-        }
     }
 
     #[test]
@@ -2366,6 +2338,16 @@ mod tests {
             scanner.scan(&jpeg, 0);
             assert_eq!(scanner.spans.len(), spans);
         }
+    }
+
+    #[test]
+    fn scan_ignores_a_span_over_the_size_of_the_largest_jpeg() {
+        let mut scanner = JpegScanner::new();
+        // As if it started with the file, whose start is no longer held.
+        scanner.open_sois.push(0);
+        scanner.offset = MAX_JPEG_SIZE;
+        scanner.scan(&[0xFF, 0xD9, 0], MAX_JPEG_SIZE);
+        assert_eq!(scanner.spans, []);
     }
 
     #[test]

@@ -23,6 +23,8 @@ sha2 = "0.11"
 ferrocull-media = { workspace = true }
 tempfile = { workspace = true }
 thiserror.workspace = true
+# The decoder of the image crate, to check the tables of a TIFF beforehand.
+tiff = { version = "0.11", default-features = false }
 tracing.workspace = true
 # Link against the system libjpeg-turbo via pkg-config (default-features off
 # disables the vendored cmake build); enables downscale-during-decode.

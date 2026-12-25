@@ -142,19 +142,28 @@ pub(crate) mod tests {
         RESERVED.with_borrow_mut(|reserved| reserved.push((address(budget), bytes)));
     }
 
-    /// Run `work` on this thread, and return its result with the most bytes
-    /// that it reserved from `budget` at once. Unlike the free bytes of a
-    /// shared budget, that does not depend on the tests running next to it.
-    pub(crate) fn reserved_by<T>(budget: &MemoryBudget, work: impl FnOnce() -> T) -> (T, usize) {
+    /// Run `work` on this thread, and return its result with the bytes of each
+    /// reservation that it made from `budget`. Unlike the free bytes of a
+    /// shared budget, they do not depend on the tests running next to it.
+    pub(crate) fn reservations_of<T>(
+        budget: &MemoryBudget,
+        work: impl FnOnce() -> T,
+    ) -> (T, Vec<usize>) {
         RESERVED.take();
         let result = work();
-        let most = RESERVED
+        let reserved = RESERVED
             .take()
             .into_iter()
             .filter(|(of, _)| *of == address(budget))
             .map(|(_, bytes)| bytes)
-            .max();
-        (result, most.unwrap_or(0))
+            .collect();
+        (result, reserved)
+    }
+
+    /// As [`reservations_of`], with only the largest one, or 0 if there is none.
+    pub(crate) fn reserved_by<T>(budget: &MemoryBudget, work: impl FnOnce() -> T) -> (T, usize) {
+        let (result, reserved) = reservations_of(budget, work);
+        (result, reserved.into_iter().max().unwrap_or(0))
     }
 
     #[test]
