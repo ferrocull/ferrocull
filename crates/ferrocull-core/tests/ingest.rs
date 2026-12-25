@@ -242,6 +242,32 @@ fn xmp_failure_rolls_back_fresh_copies_but_spares_the_matched_primary() {
     );
 }
 
+#[test]
+fn xmp_failure_spares_a_backup_from_an_earlier_run() {
+    let fx = Fixture::new();
+    for copy in [fx.primary(), fx.backup_copy()] {
+        fs::create_dir(copy.parent().expect("copy path has no parent"))
+            .expect("failed to create dir");
+        fs::write(copy, CONTENT).expect("failed to pre-fill copy");
+    }
+    fs::create_dir(fx.dest.join("2024/IMG_0001.CR2.xmp"))
+        .expect("failed to create sidecar blocker");
+    let mut job = fx.job(true);
+    job.files[0].rating = 3;
+
+    let failure = run(&job)
+        .pop()
+        .expect("results is empty")
+        .expect_err("a failed XMP write must fail the file");
+
+    assert!(matches!(*failure.error, ingest::Error::Xmp { .. }));
+    assert_eq!(
+        fs::read(fx.backup_copy()).expect("backup missing"),
+        CONTENT,
+        "a rollback must spare the pre-existing matched backup"
+    );
+}
+
 const FOREIGN_XMP: &[u8] = b"<x:xmpmeta><rdf:RDF><rdf:Description xmp:Rating=\"3\" \
     darktable:history_end=\"7\"/></rdf:RDF></x:xmpmeta>";
 
@@ -681,12 +707,17 @@ fn a_copy_on_the_path_of_a_missing_source_is_not_that_source() {
 
 #[test]
 fn a_copy_on_the_path_of_a_missing_paired_file_is_not_that_file() {
-    for delete in [false, true] {
+    for (delete, is_sidecar) in [(false, false), (false, true), (true, false), (true, true)] {
         let fx = Fixture::new();
         let mut file = fx.media_file();
         file.path = fx.card.join("last.CR2");
         file.rendered_dest = Some("moved/last.CR2".to_owned());
-        file.paired_files = vec![fx.card.join("2.CR2")];
+        let missing = vec![fx.card.join("2.CR2")];
+        if is_sidecar {
+            file.sidecars = missing;
+        } else {
+            file.paired_files = missing;
+        }
         fs::write(&file.path, b"last").expect("failed to write source");
         let mut job = job_ending_with(&fx, file, delete);
         job.backup_destinations = vec![fx.backup.clone()];
