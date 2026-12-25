@@ -412,17 +412,21 @@ mod tests {
             fs::write(&src, vec![0; 2 * BUFFER_SIZE]).expect("failed to write source");
             fs::write(&prior, b"earlier copy").expect("failed to write backup");
             let start = SystemTime::now() - Duration::from_secs(60);
-            let source = File::options()
-                .write(true)
-                .open(&src)
-                .expect("failed to open");
-            source.set_modified(start).expect("failed to set time");
+            // Opened again for each step: Windows leaves the time alone in writes
+            // through a handle that set it, and may update it only once the
+            // writer is closed.
+            let open = || File::options().write(true).open(&src);
+            open()
+                .and_then(|file| file.set_modified(start))
+                .expect("failed to set time");
 
             let mut done = false;
             let backups = [fresh.clone(), prior.clone()];
             let error = copy_with_checksum(&src, &dest, &backups, |_| {
                 if !mem::replace(&mut done, true) {
-                    change(&source).expect("failed to change source");
+                    open()
+                        .and_then(|file| change(&file))
+                        .expect("failed to change source");
                 }
             })
             .expect_err("a torn copy was accepted");
