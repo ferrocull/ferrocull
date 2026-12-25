@@ -9,6 +9,11 @@ use crate::thumbnail::Error;
 /// Where the chunks start, after `RIFF`, the size of the file and `WEBP`.
 const FIRST_CHUNK: u64 = 12;
 
+/// Most chunks in one WebP. The decoder reads the header of every one before the
+/// first frame. A photo has a few; an animation has one for each frame, which
+/// makes this 18 minutes at 60 frames per second.
+const MAX_CHUNKS: usize = 1 << 16;
+
 /// In the flags of a `VP8X` chunk: the pixels are in `ANMF` chunks.
 const ANIMATION: u8 = 0b10;
 
@@ -44,8 +49,10 @@ struct LossyFrame {
 impl LossyFrame {
     /// Find the frame, by the rules of `image-webp`. `None` if the pixels are
     /// lossless, for which the decoder checks the size first, or if the size is
-    /// given only once.
+    /// given only once. Fails if there are more than [`MAX_CHUNKS`].
     fn find(source: &mut (impl BufRead + Seek)) -> io::Result<Option<Self>> {
+        source.rewind()?;
+        let riff = Chunk::read(source)?;
         source.seek(io::SeekFrom::Start(FIRST_CHUNK))?;
         let extended = Chunk::read(source)?;
         if &extended.name != b"VP8X" {
@@ -53,24 +60,39 @@ impl LossyFrame {
         }
         let [flags, _, _, _] = read_bytes(source)?;
         let canvas = read_size(source)?;
-        source.seek(io::SeekFrom::Start(FIRST_CHUNK + 8))?;
-        extended.skip(source)?;
-
         let is_animated = flags & ANIMATION != 0;
-        loop {
-            let chunk = Chunk::read(source)?;
-            match &chunk.name {
-                b"ANMF" if is_animated => return Self::find_in_animation(source),
-                b"VP8 " if !is_animated => {
-                    return Ok(Some(Self {
+
+        let mut position = FIRST_CHUNK + extended.total_size();
+        // Where the decoder stops looking, a little after the declared end.
+        let end = position + u64::from(riff.size).saturating_sub(FIRST_CHUNK);
+        let mut first_frame = None;
+        for _ in 0..MAX_CHUNKS {
+            if position >= end {
+                return Ok(first_frame.flatten());
+            }
+            source.seek(io::SeekFrom::Start(position))?;
+            let chunk = match Chunk::read(source) {
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Ok(first_frame.flatten());
+                }
+                chunk => chunk?,
+            };
+            if first_frame.is_none() {
+                first_frame = match &chunk.name {
+                    b"ANMF" if is_animated => Some(Self::find_in_animation(source)?),
+                    b"VP8 " if !is_animated => Some(Some(Self {
                         frame: read_frame_size(source)?,
                         expected: canvas,
-                    }));
-                }
-                b"VP8L" if !is_animated => return Ok(None),
-                _ => chunk.skip(source)?,
+                    })),
+                    _ => None,
+                };
             }
+            position += chunk.total_size();
         }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("WebP of more than {MAX_CHUNKS} chunks"),
+        ))
     }
 
     /// Find the frame in the `ANMF` chunk that `source` is in.
@@ -82,7 +104,7 @@ impl LossyFrame {
         match &chunk.name {
             b"VP8 " => {}
             b"ALPH" => {
-                chunk.skip(source)?;
+                source.seek_relative(chunk.padded_size().into())?;
                 // The decoder takes this one for a lossy frame, whatever its name.
                 Chunk::read(source)?;
             }
@@ -109,10 +131,15 @@ impl Chunk {
         })
     }
 
-    /// Move from the start of the contents to the next chunk. Contents of an odd
+    /// Bytes from the start of the contents to the next chunk. Contents of an odd
     /// size are followed by a byte of padding.
-    fn skip(&self, source: &mut impl Seek) -> io::Result<()> {
-        source.seek_relative(i64::from(self.size.saturating_add(self.size & 1)))
+    const fn padded_size(&self) -> u32 {
+        self.size.saturating_add(self.size & 1)
+    }
+
+    /// Bytes from this header to the next one.
+    fn total_size(&self) -> u64 {
+        8 + u64::from(self.padded_size())
     }
 }
 

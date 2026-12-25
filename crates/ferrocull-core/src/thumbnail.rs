@@ -2503,6 +2503,25 @@ mod tests {
     }
 
     #[test]
+    fn a_webp_is_searched_only_up_to_a_limit() {
+        let still = webp_chunk(*b"VP8 ", &lossy_frame(8, 8));
+        let empty = webp_chunk(*b"JUNK", &[]).repeat(1 << 16);
+        let many = extended_webp(0, &[still.clone(), empty.clone()]);
+        for result in [
+            generate_photo_thumbnail(&many, Orientation::Normal, 32),
+            preview_of("IMG_0001.JPG", &many),
+        ] {
+            let error = result.expect_err("accept too many chunks").to_string();
+            assert!(error.contains("more than 65536 chunks"), "{error}");
+        }
+
+        // Past the end that the file declares, nothing is read.
+        let trailing = [extended_webp(0, &[still]), empty].concat();
+        generate_photo_thumbnail(&trailing, Orientation::Normal, 32)
+            .expect("decode a WebP with trailing data");
+    }
+
+    #[test]
     fn a_large_tiff_gets_a_thumbnail() {
         // Over 64 MiB, in one strip.
         let tiff = encoded(&DynamicImage::new_rgb8(4800, 4800), ImageFormat::Tiff);
