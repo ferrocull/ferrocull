@@ -2,6 +2,7 @@ mod compare;
 mod destination;
 mod filters;
 mod grid;
+mod keys;
 mod preview;
 mod profile;
 mod settings;
@@ -446,9 +447,14 @@ impl Default for Ferrocull {
         let data_dir = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("Ferrocull");
-        let db_path = data_dir.join("ferrocull.db");
+        Self::open(&data_dir.join("ferrocull.db"))
+    }
+}
 
-        let db = match MediaDatabase::open(&db_path) {
+impl Ferrocull {
+    /// The startup state restored from the database at `db_path`.
+    fn open(db_path: &std::path::Path) -> Self {
+        let db = match MediaDatabase::open(db_path) {
             Ok(db) => db,
             Err(e) => {
                 tracing::error!(
