@@ -13,6 +13,29 @@ license text in
 [`LICENSE-IBM-Plex.txt`](./crates/ferrocull-ui/assets/fonts/LICENSE-IBM-Plex.txt)
 beside them.
 
+## Fira Sans
+
+Digitized data copyright 2012-2016, The Mozilla Foundation and Telefonica S.A.,
+licensed under the SIL Open Font License, Version 1.1.
+
+The font is vendored by the
+[`iced_graphics`](https://crates.io/crates/iced_graphics) crate and compiled into
+the binary. The full license text is the one in
+[`LICENSE-IBM-Plex.txt`](./crates/ferrocull-ui/assets/fonts/LICENSE-IBM-Plex.txt),
+below IBM's copyright line.
+
+## Cantarell
+
+Copyright (c) 2009-2011, Understanding Limited (dave@understandinglimited.com),
+Copyright (c) 2010-2011, Jakub Steiner (jimmac@gmail.com), licensed under the
+SIL Open Font License, Version 1.1.
+
+The font is vendored by the
+[`sctk-adwaita`](https://crates.io/crates/sctk-adwaita) crate and compiled into
+the Linux binary. The full license text is the one in
+[`LICENSE-IBM-Plex.txt`](./crates/ferrocull-ui/assets/fonts/LICENSE-IBM-Plex.txt),
+below IBM's copyright line.
+
 ## Bootstrap Icons
 
 The icon font is vendored by the [`iced_fonts`](https://crates.io/crates/iced_fonts)

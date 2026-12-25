@@ -298,8 +298,8 @@ fn decode_photo_scaled(data: &[u8], target: u32) -> Result<DynamicImage, Error> 
 /// `ImageRgb8`, so downstream `into_rgb8` is a no-op move.
 ///
 /// libjpeg-turbo rather than the `image` crate: `image` decodes JPEG through
-/// zune-jpeg, which has no scaled decode as of 0.5 (its 1x1 and 4x4 IDCTs are a
-/// sparsity shortcut that still emits full 8x8 blocks).
+/// zune-jpeg, and although zune-jpeg 0.5.17 has a scaled decode, `image` 0.25.10
+/// never uses it and always decodes at full size.
 fn decode_jpeg_scaled(jpeg: &[u8], target: u32) -> Result<DynamicImage, Error> {
     let mut decompressor =
         turbojpeg::Decompressor::new().map_err(|e| Error::JpegDecode(e.to_string()))?;

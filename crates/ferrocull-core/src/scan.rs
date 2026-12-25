@@ -343,7 +343,7 @@ mod tests {
 
     /// A recorded event, flattened so it can be collected without the generic payload.
     enum Rec {
-        Exif(CaptureTime, CaptureSettings),
+        Exif(CaptureTime, Box<CaptureSettings>),
         Thumbnail(Result<(), String>),
     }
 
@@ -484,7 +484,7 @@ mod tests {
                     capture_time,
                     capture_settings,
                     ..
-                } => Rec::Exif(capture_time, capture_settings),
+                } => Rec::Exif(capture_time, Box::new(capture_settings)),
                 Event::ThumbnailReady { result, .. } => {
                     Rec::Thumbnail(result.map_err(|e| e.to_string()))
                 }
@@ -606,7 +606,7 @@ mod tests {
         let Rec::Exif(capture_time, settings) = &recs[0] else {
             panic!("first event is exif");
         };
-        assert_eq!(settings, &fixture_settings(), "every setting is parsed");
+        assert_eq!(**settings, fixture_settings(), "every setting is parsed");
         assert_eq!(
             capture_time.subsec_nanos, 450_000_000,
             "subseconds come from SubSecTimeOriginal"
@@ -625,8 +625,8 @@ mod tests {
             panic!("first event is exif");
         };
         assert_eq!(
-            settings,
-            &CaptureSettings::default(),
+            **settings,
+            CaptureSettings::default(),
             "a file with no EXIF carries no settings"
         );
     }
@@ -661,8 +661,8 @@ mod tests {
             panic!("second run emits exif first");
         };
         assert_eq!(
-            settings,
-            &fixture_settings(),
+            **settings,
+            fixture_settings(),
             "warm scan resurfaces the settings without reading the body"
         );
     }

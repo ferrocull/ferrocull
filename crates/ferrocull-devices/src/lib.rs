@@ -1,7 +1,9 @@
 //! Device and volume discovery, with a per-platform backend behind one API.
 //!
-//! Enumerates removable volumes and cameras, watches for them appearing and
-//! disappearing, and scans them for media files.
+//! Enumerates removable volumes, watches for them appearing and disappearing,
+//! and scans them for media files. [`scan_cameras`] lists tethered cameras, on
+//! Linux only. The watch does not cover them, and the application does not list
+//! them yet.
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod diff;
