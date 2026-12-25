@@ -201,7 +201,7 @@ fn mismatched_existing_primary_is_a_collision() {
         .expect("results is empty")
         .expect_err("a mismatched primary must fail the file");
 
-    assert!(matches!(failure.error, ingest::Error::Copy(_)));
+    assert!(matches!(*failure.error, ingest::Error::Copy(_)));
     assert!(fx.source().exists());
     assert_eq!(
         fs::read(fx.primary()).expect("primary missing"),
@@ -229,7 +229,7 @@ fn xmp_failure_rolls_back_fresh_copies_but_spares_the_matched_primary() {
         .expect("results is empty")
         .expect_err("a failed XMP write must fail the file");
 
-    assert!(matches!(failure.error, ingest::Error::Xmp { .. }));
+    assert!(matches!(*failure.error, ingest::Error::Xmp { .. }));
     assert!(fx.source().exists());
     assert_eq!(
         fs::read(fx.primary()).expect("primary missing"),
@@ -486,7 +486,7 @@ fn identical_sources_sharing_a_destination_do_not_disturb_each_other() {
             // Compared with a copy its twin was still writing.
             Err(failure) => {
                 assert!(
-                    matches!(failure.error, ingest::Error::Copy(_)),
+                    matches!(*failure.error, ingest::Error::Copy(_)),
                     "{failure:?}"
                 );
                 assert!(failure.source.exists());

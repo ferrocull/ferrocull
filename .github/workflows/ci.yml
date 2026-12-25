@@ -12,6 +12,7 @@ env:
   CARGO_TERM_COLOR: always
   LIBJPEG_TURBO_VERSION: 3.2.0
   LIBJPEG_TURBO_SHA256: 21297da4a4eb34ebefc54afca5d8dd86c0fdd6a9dfe49b1b962c5d1eeeafd8ec
+  LIBJPEG_TURBO_WINDOWS_SHA256: 662761d8ba8dae04aec74023ebaeceb856c2b56b9b59cfd180759d26300dda42
 
 jobs:
   check:
@@ -57,13 +58,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # The same upstream release as in the check job. The installer is unpacked,
+      # not run: running it would also write into the system directory.
+      # turbojpeg-sys is given the library directly, so no pkg-config is needed.
+      - name: Install libjpeg-turbo
+        shell: bash
+        run: |
+          exe="libjpeg-turbo-${LIBJPEG_TURBO_VERSION}-vc-x64.exe"
+          curl -fsSLO "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LIBJPEG_TURBO_VERSION}/${exe}"
+          echo "${LIBJPEG_TURBO_WINDOWS_SHA256}  ${exe}" | sha256sum --check --strict
+          7z x "$exe" "-o${RUNNER_TEMP}/libjpeg-turbo" bin lib
+          echo "TURBOJPEG_SOURCE=explicit" >> "$GITHUB_ENV"
+          echo "TURBOJPEG_DYNAMIC=1" >> "$GITHUB_ENV"
+          echo "TURBOJPEG_LIB_DIR=${RUNNER_TEMP}/libjpeg-turbo/lib" >> "$GITHUB_ENV"
+          echo "${RUNNER_TEMP}/libjpeg-turbo/bin" >> "$GITHUB_PATH"
       - name: Install Rust
         run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
-        run: cargo clippy -p ferrocull-devices --all-targets -- -D warnings
+        run: cargo clippy -p ferrocull-devices -p ferrocull-core --all-targets -- -D warnings
       - name: Test
-        run: cargo test -p ferrocull-devices
+        run: cargo test -p ferrocull-devices -p ferrocull-core
 
   shear:
     runs-on: ubuntu-latest

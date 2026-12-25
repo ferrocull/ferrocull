@@ -73,7 +73,9 @@ pub struct Success {
 pub struct Failure {
     pub source: PathBuf,
     pub destination: PathBuf,
-    pub error: Error,
+    /// Boxed to keep the `Err` of [`FileResult`] small: a `PathBuf` is larger
+    /// on Windows, where this struct would otherwise be over clippy's limit.
+    pub error: Box<Error>,
 }
 
 /// Write an XMP sidecar next to the destination if the file has metadata worth preserving.
@@ -487,7 +489,7 @@ impl Copied<'_> {
                 return Err(Failure {
                     source: success.source,
                     destination: success.destination,
-                    error,
+                    error: Box::new(error),
                 });
             }
             success.backup_failures.push((path.clone(), error));
@@ -545,7 +547,7 @@ fn ingest_file<'a>(
             return Err(Failure {
                 source,
                 destination: PathBuf::new(),
-                error,
+                error: Box::new(error),
             });
         }
     };
@@ -592,7 +594,7 @@ fn ingest_file<'a>(
                         return Err(Failure {
                             source,
                             destination: dest,
-                            error: error.into(),
+                            error: Box::new(error.into()),
                         });
                     }
                 }
@@ -601,7 +603,7 @@ fn ingest_file<'a>(
                 return Err(Failure {
                     source,
                     destination: dest,
-                    error: error.into(),
+                    error: Box::new(error.into()),
                 });
             }
         };
@@ -629,10 +631,10 @@ fn ingest_file<'a>(
             return Err(Failure {
                 source,
                 destination: dest.clone(),
-                error: Error::Xmp {
+                error: Box::new(Error::Xmp {
                     dest,
                     source: xmp_error,
-                },
+                }),
             });
         }
     };
