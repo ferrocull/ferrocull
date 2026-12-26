@@ -284,6 +284,28 @@ mod tests {
     }
 
     #[test]
+    fn a_label_write_leaves_the_sidecar_speaking_for_rating() {
+        let mut store = store();
+        let fallback = Metadata {
+            rating: 3,
+            color_label: Some(ColorLabel::Blue),
+            ..Metadata::default()
+        };
+
+        store.set_color_label("id", Some(ColorLabel::Green));
+
+        assert_eq!(
+            store.load("id", Some(&fallback)),
+            CullingState {
+                rating: 3,
+                color_label: Some(ColorLabel::Green),
+                tagged: false,
+            },
+            "a label write speaks for the label alone, not for the rating"
+        );
+    }
+
+    #[test]
     fn an_explicit_unrate_or_unlabel_beats_the_sidecar() {
         let mut store = store();
         let fallback = Metadata {
@@ -390,6 +412,78 @@ mod tests {
             "untagging leaves the rating alone"
         );
         assert!(store.load("b", None).tagged, "untagging is per fingerprint");
+    }
+
+    #[test]
+    fn culling_state_and_ingest_history_survive_a_relaunch() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let db_path = dir.path().join("ferrocull.db");
+        let open = || Store::new(MediaDatabase::open(&db_path).expect("open database"));
+
+        let mut store = open();
+        store.set_rating("tagged", 4);
+        store.set_color_label("tagged", Some(ColorLabel::Red));
+        store.set_tagged(&[String::from("tagged")], true);
+        store.set_rating("untagged", -1);
+        store.record_ingest("first", "checksum", Path::new("/dest/first"));
+        store.record_ingest("second", "checksum", Path::new("/dest/second"));
+        drop(store);
+
+        let relaunched = open();
+        assert_eq!(
+            relaunched.load("tagged", None),
+            CullingState {
+                rating: 4,
+                color_label: Some(ColorLabel::Red),
+                tagged: true,
+            }
+        );
+        assert_eq!(
+            relaunched.load("untagged", None),
+            CullingState {
+                rating: -1,
+                ..CullingState::default()
+            },
+            "a frame outside the selection keeps its rating too"
+        );
+        assert!(relaunched.is_ingested("first"));
+        assert!(relaunched.is_ingested("second"));
+    }
+
+    /// A lost write would leave the app showing a decision as saved, and a
+    /// failed read taken for "nothing stored" would show a culled frame as new.
+    #[test]
+    fn a_failed_database_access_panics() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let db_path = dir.path().join("ferrocull.db");
+        let mut store = Store::new(MediaDatabase::open(&db_path).expect("open database"));
+        let mut panics =
+            |access: fn(&mut Store)| catch_unwind(AssertUnwindSafe(|| access(&mut store))).is_err();
+
+        let other = rusqlite::Connection::open(&db_path).expect("open second connection");
+        other
+            .execute_batch(
+                "CREATE TRIGGER fail_culling BEFORE INSERT ON culling_state
+                 BEGIN SELECT RAISE(ABORT, 'write refused'); END;
+                 CREATE TRIGGER fail_ingest BEFORE INSERT ON ingests
+                 BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+            )
+            .expect("make writes fail");
+        assert!(panics(|db| db.set_rating("id", 5)), "rating");
+        assert!(panics(|db| db.set_color_label("id", None)), "label");
+        assert!(panics(|db| db.set_tagged(&["id".into()], true)), "tag");
+        assert!(
+            panics(|db| db.record_ingest("id", "checksum", Path::new("/dest/id"))),
+            "ingest"
+        );
+
+        other
+            .execute_batch("DROP TABLE culling_state; DROP TABLE ingests;")
+            .expect("make reads fail");
+        assert!(panics(|db| _ = db.load("id", None)), "load");
+        assert!(panics(|db| _ = db.is_ingested("id")), "ingest lookup");
     }
 
     /// A scanned frame as the app models it, at `path` and `size`. Everything

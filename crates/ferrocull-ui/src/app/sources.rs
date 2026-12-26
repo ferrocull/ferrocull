@@ -303,3 +303,84 @@ impl Ferrocull {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use ferrocull_core::{
+        ColorLabel,
+        media::{CullingState, Item},
+        xmp::Metadata,
+    };
+
+    use super::super::{
+        Ferrocull,
+        tests::{app, arrive},
+    };
+
+    /// A frame the app does not hold yet.
+    fn new_frame(state: &Ferrocull) -> Item {
+        Item {
+            path: PathBuf::from("/src/d"),
+            ..state.media.item(0).clone()
+        }
+    }
+
+    #[test]
+    fn an_arriving_frame_merges_its_stored_state_with_its_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let frame = new_frame(&state);
+        let fingerprint = frame.fingerprint();
+        let label = Some(ColorLabel::Green);
+        state.metadata.set_color_label(&fingerprint, label);
+        state
+            .metadata
+            .set_tagged(std::slice::from_ref(&fingerprint), true);
+
+        let sidecar = Metadata {
+            rating: 4,
+            color_label: Some(ColorLabel::Red),
+            ..Metadata::default()
+        };
+        arrive(&mut state, frame, Some(sidecar));
+
+        let shown = state.media.item(3);
+        assert_eq!(shown.rating, 4, "the sidecar's rating");
+        assert_eq!(shown.color_label, label, "the stored label");
+        assert!(!shown.is_ingested);
+        assert!(state.selected.contains(&3), "the stored tag");
+        assert_eq!(
+            state.metadata.load(&fingerprint, None),
+            CullingState {
+                rating: 0,
+                color_label: label,
+                tagged: true,
+            },
+            "loading stores nothing the sidecar said"
+        );
+    }
+
+    /// A crash between recording an ingest and clearing its tag leaves the
+    /// frame stored as both.
+    #[test]
+    fn an_ingested_frame_arrives_marked_and_loses_its_stale_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let frame = new_frame(&state);
+        let fingerprint = frame.fingerprint();
+        state
+            .metadata
+            .record_ingest(&fingerprint, "checksum", Path::new("/dest/d"));
+        state
+            .metadata
+            .set_tagged(std::slice::from_ref(&fingerprint), true);
+
+        arrive(&mut state, frame, None);
+
+        assert!(state.media.item(3).is_ingested);
+        assert!(!state.selected.contains(&3), "app state");
+        assert!(!state.metadata.load(&fingerprint, None).tagged, "database");
+    }
+}
