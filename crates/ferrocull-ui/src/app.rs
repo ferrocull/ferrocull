@@ -2073,7 +2073,52 @@ fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
-    use super::ArrivalsWindow;
+    use std::path::PathBuf;
+
+    use ferrocull_core::{
+        AppSettings, FileCategory, Preferences,
+        media::{CaptureSettings, CaptureTime, Item},
+        metadata_store,
+        persistence::MediaDatabase,
+    };
+
+    use super::{ArrivalsWindow, Ferrocull};
+
+    /// An app holding the frames `a`, `b` and `c`, in that order, with its
+    /// database and caches in `dir`.
+    pub(super) fn app(dir: &tempfile::TempDir) -> Ferrocull {
+        let db_path = dir.path().join("ferrocull.db");
+        metadata_store::Store::new(MediaDatabase::open(&db_path).unwrap()).set_settings(
+            &AppSettings {
+                preferences: Preferences {
+                    cache_dir: Some(dir.path().join("cache")),
+                    ..Preferences::default()
+                },
+                ..AppSettings::default()
+            },
+        );
+
+        let mut state = Ferrocull::open(&db_path);
+        state.config.selected_sources.insert(PathBuf::from("/src"));
+        for (name, second) in [("a", 0), ("b", 60), ("c", 120)] {
+            let item = Item {
+                path: PathBuf::from(format!("/src/{name}")),
+                size: 0,
+                media_type: FileCategory::Raw,
+                capture_time: CaptureTime::new(jiff::Timestamp::from_second(second).unwrap(), 0),
+                capture_settings: CaptureSettings::default(),
+                is_ingested: false,
+                jpeg_pair: None,
+                paired: Vec::new(),
+                sidecars: Vec::new(),
+                xmp_sidecar: None,
+                rating: 0,
+                color_label: None,
+            };
+            state.media.insert(item, &state.config.params());
+        }
+        state
+    }
 
     #[test]
     fn an_all_command_with_no_scan_in_flight_opens_no_window() {

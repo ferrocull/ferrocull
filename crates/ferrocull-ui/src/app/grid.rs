@@ -1274,7 +1274,171 @@ impl Ferrocull {
 
 #[cfg(test)]
 mod tests {
-    use super::rating_desc;
+    use ferrocull_core::{ColorLabel, media::CullingState};
+
+    use super::{
+        super::{Ferrocull, tests::app},
+        rating_desc, update,
+    };
+    use crate::messages::grid;
+
+    /// Index of the burst's first frame, the one its collapsed card stands for.
+    const BURST: usize = 2;
+
+    const PLAIN: CullingState = CullingState {
+        rating: 0,
+        color_label: None,
+        tagged: false,
+    };
+
+    /// What the burst's first frame holds, unlike the two that joined it.
+    const CULLED: CullingState = CullingState {
+        rating: 2,
+        color_label: Some(ColorLabel::Red),
+        tagged: true,
+    };
+
+    /// The burst's frames before each test acts on them.
+    const MIXED: [CullingState; 3] = [CULLED, PLAIN, PLAIN];
+
+    /// An app whose frame `c` was culled before `d` and `e` joined it in a
+    /// collapsed burst, so the burst's frames hold different values.
+    fn app_with_burst(dir: &tempfile::TempDir) -> Ferrocull {
+        let mut state = app(dir);
+        let first = state.media.item(BURST).clone();
+        for message in [
+            grid::Message::FileRated(first.path.clone(), CULLED.rating),
+            grid::Message::FileColorLabelSet(first.path.clone(), CULLED.color_label),
+            grid::Message::FileTagged(first.path.clone()),
+        ] {
+            send(&mut state, message);
+        }
+        for name in ["d", "e"] {
+            let mut item = first.clone();
+            item.path.set_file_name(name);
+            state.media.insert(item, &state.config.params());
+        }
+        assert_culling(&state, MIXED, "before the change");
+        state
+    }
+
+    fn send(state: &mut Ferrocull, message: grid::Message) {
+        // Culling messages return at most a scroll, which changes no state.
+        drop(update(state, message));
+    }
+
+    /// Assert the burst's frames hold `burst` and the frames outside it hold
+    /// nothing, in the app and in the database alike.
+    #[track_caller]
+    fn assert_culling(state: &Ferrocull, burst: [CullingState; 3], when: &str) {
+        let [c, d, e] = burst;
+        let expected = [PLAIN, PLAIN, c, d, e];
+        let items = state.media.items();
+        let shown: Vec<CullingState> = items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| CullingState {
+                rating: item.rating,
+                color_label: item.color_label,
+                tagged: state.selected.contains(&idx),
+            })
+            .collect();
+        let stored: Vec<CullingState> = items
+            .iter()
+            .map(|item| state.metadata.load(&item.fingerprint(), None))
+            .collect();
+        assert_eq!(shown, expected, "app state {when}");
+        assert_eq!(stored, expected, "database {when}");
+    }
+
+    /// Send `message` to a burst holding `before`, then undo, redo and undo it
+    /// again, leaving the burst as it was.
+    #[track_caller]
+    fn assert_round_trip(
+        state: &mut Ferrocull,
+        message: grid::Message,
+        before: [CullingState; 3],
+        after: [CullingState; 3],
+    ) {
+        send(state, message);
+        assert_culling(state, after, "after the change");
+        send(state, grid::Message::Undo);
+        assert_culling(state, before, "after undo");
+        send(state, grid::Message::Redo);
+        assert_culling(state, after, "after redo");
+        send(state, grid::Message::Undo);
+        assert_culling(state, before, "after the second undo");
+    }
+
+    #[test]
+    fn rating_a_burst_round_trips_each_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(BURST).path.clone();
+        assert_round_trip(
+            &mut state,
+            grid::Message::FileRated(path, 5),
+            MIXED,
+            MIXED.map(|frame| CullingState { rating: 5, ..frame }),
+        );
+    }
+
+    #[test]
+    fn labelling_a_burst_round_trips_each_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(BURST).path.clone();
+        let color_label = Some(ColorLabel::Green);
+        assert_round_trip(
+            &mut state,
+            grid::Message::FileColorLabelSet(path, color_label),
+            MIXED,
+            MIXED.map(|frame| CullingState {
+                color_label,
+                ..frame
+            }),
+        );
+    }
+
+    /// The burst starts partly tagged, so each direction must put back only
+    /// the frames it changed.
+    #[test]
+    fn tagging_a_burst_round_trips_only_the_frames_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(BURST).path.clone();
+        for (message, tagged) in [
+            (grid::Message::FileTagged(path.clone()), true),
+            (grid::Message::FileUntagged(path), false),
+        ] {
+            assert_round_trip(
+                &mut state,
+                message,
+                MIXED,
+                MIXED.map(|frame| CullingState { tagged, ..frame }),
+            );
+        }
+    }
+
+    #[test]
+    fn rejecting_a_burst_untags_it_until_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(BURST).path.clone();
+        let rated = |rating| {
+            MIXED.map(|frame| CullingState {
+                rating,
+                tagged: false,
+                ..frame
+            })
+        };
+        let reject = grid::Message::RejectFile(path);
+        assert_round_trip(&mut state, reject.clone(), MIXED, rated(-1));
+
+        // Un-rejecting clears the rating but does not tag the frames again.
+        send(&mut state, reject.clone());
+        assert_round_trip(&mut state, reject, rated(-1), rated(0));
+    }
 
     #[test]
     fn rating_desc_words_every_rating_state() {
