@@ -69,7 +69,7 @@ sudo apt install libgphoto2-dev      # or your distribution's equivalent
 make install prefix=$HOME/.local
 ```
 
-That builds the release binary and installs it with a desktop entry and hicolor icons, so Ferrocull appears in the application launcher. `prefix` follows the GNU install layout, so `sudo make install` puts it in `/usr/local` instead. Build as your own user: `make install` refuses to compile under `sudo`, which would leave root-owned artifacts in `target/`.
+That builds the release binary and installs it with a desktop entry and hicolor icons, so Ferrocull appears in the application launcher. `prefix` follows the GNU install layout, so `sudo make install` puts it in `/usr/local` instead. Run `make build` as your own user first: under `sudo`, `make install` installs the binary that is already there and never compiles, because that would leave root-owned artifacts in `target/`.
 
 The per-user install needs `~/.local/bin` on your `PATH`. `PREFIX` works as an alias for `prefix`, and the usual `bindir` and `datadir` overrides are honoured. `make uninstall` takes the same variables and removes what was installed.
 

@@ -18,7 +18,6 @@ appsdir := $(DESTDIR)$(datadir)/applications
 icondir := $(DESTDIR)$(datadir)/icons/hicolor
 
 binary := target/release/ferrocull
-sources := $(shell find crates -name '*.rs') Cargo.toml Cargo.lock
 
 app_name := Ferrocull.app
 app_dir := target/release/osx
@@ -26,18 +25,24 @@ app_contents := $(app_dir)/$(app_name)/Contents
 
 uname_s := $(shell uname -s)
 
-.PHONY: build app install uninstall update-caches
+.PHONY: build app install uninstall update-caches FORCE
 
 build: $(binary)
 
-# Refuse to compile under sudo: cargo would litter target/ with root-owned
-# artifacts and rebuild against root's registry cache.
-$(binary): $(sources)
-	@if [ -n "$$SUDO_USER" ] || [ -n "$$DOAS_USER" ]; then \
-		echo "$(binary) is missing or stale. Run 'make build' as your own user first." >&2; \
+# Cargo runs every time, because only it knows everything the binary is built
+# from, such as the embedded fonts. Never under sudo, though: it would litter
+# target/ with root-owned artifacts and rebuild against root's registry cache.
+$(binary): FORCE
+	@if [ -z "$$SUDO_USER" ] && [ -z "$$DOAS_USER" ]; then \
+		cargo build --release; \
+	elif [ -f $@ ]; then \
+		echo "Using $@ as it is. If the source changed, run 'make build' as your own user first." >&2; \
+	else \
+		echo "$@ is missing. Run 'make build' as your own user first." >&2; \
 		exit 1; \
 	fi
-	cargo build --release
+
+FORCE:
 
 # The platform is checked here rather than inside the recipes, so the wrong
 # target fails before the release build starts.
