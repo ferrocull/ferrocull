@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.ferrocull.Ferrocull</string>
+  <key>CFBundleName</key>
+  <string>Ferrocull</string>
+  <key>CFBundleDisplayName</key>
+  <string>Ferrocull</string>
+  <key>CFBundleExecutable</key>
+  <string>ferrocull</string>
+  <key>CFBundleIconFile</key>
+  <string>Ferrocull.icns</string>
+  <!-- Both versions follow the workspace version in Cargo.toml; a test in crates/ferrocull checks them. -->
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Ferrocull reads the photos and videos on your memory card so you can cull and ingest them.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Ferrocull reads and writes photos in folders on your Desktop when you choose one as a source or an ingest destination.</string>
+</dict>
+</plist>

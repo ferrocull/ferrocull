@@ -58,7 +58,7 @@ Everything in flight is on the [issue tracker](https://github.com/ferrocull/ferr
 
 ## Install
 
-Ferrocull builds against stable Rust, at the version `rust-toolchain.toml` pins for you, plus two native libraries: libgphoto2 and libjpeg-turbo 3 or newer.
+Ferrocull builds against stable Rust, at the version `rust-toolchain.toml` pins for you, plus libjpeg-turbo 3 or newer and, on Linux, libgphoto2.
 
 Watch the libjpeg-turbo version: several distributions still ship 2.1, which is too old. Arch and Fedora carry 3.x; on Debian and Ubuntu you may need the upstream release, which is what [CI](.github/workflows/ci.yml) installs.
 
@@ -78,12 +78,21 @@ Packagers can stage the tree with `make install prefix=/usr DESTDIR=$pkgdir`. `D
 ### macOS
 
 ```sh
-brew install libgphoto2 jpeg-turbo
-cargo build --release
-./target/release/ferrocull
+brew install jpeg-turbo pkgconf
+make app
 ```
 
-There is no application bundle yet, so copy the binary somewhere on your `PATH` and launch it from a terminal.
+That builds the release binary and wraps it in `target/release/osx/Ferrocull.app`. Drag it to `/Applications` and launch it from there.
+
+The bundle is for the Mac that built it. It loads libjpeg-turbo from that machine's Homebrew and is not signed for distribution, so do not expect a copy to run on another Mac. macOS ties the access you grant, such as to a memory card, to that exact build, so it may ask again after you rebuild.
+
+An app launched from Finder does not get your shell's `PATH`. In an ingest hook, give the full path of a Homebrew tool, such as `/opt/homebrew/bin/exiftool`.
+
+To also have a `ferrocull` command in the terminal, link to the binary inside the installed app:
+
+```sh
+ln -s /Applications/Ferrocull.app/Contents/MacOS/ferrocull "$(brew --prefix)/bin/ferrocull"
+```
 
 ### Packages
 
