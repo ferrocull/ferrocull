@@ -9,6 +9,7 @@ use jiff::Timestamp;
 
 use super::{ArrivalsWindow, Ferrocull, PreviewState, ViewMode};
 use crate::{
+    media_view::TagState,
     messages::{Message, grid},
     undo,
     views::{self, GRID_SCROLLABLE_ID},
@@ -74,7 +75,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message>
                 .expect("a rendered grid path must resolve to a media item");
             state.focused_index = Some(idx);
         }
-        grid::Message::FileTagToggled(path) => state.handle_file_tag_toggled(&path),
+        grid::Message::FileTagToggled(path) => state.toggle_tag(&path),
         grid::Message::FileTagged(path) => state.handle_file_tagged(&path),
         grid::Message::FileUntagged(path) => state.handle_file_untagged(&path),
         grid::Message::RangeTagTo(path) => {
@@ -1027,13 +1028,15 @@ impl Ferrocull {
         Task::batch([preview_repair, reveal])
     }
 
-    fn handle_file_tag_toggled(&mut self, path: &Path) {
+    /// Tag an item and its burst/pair members, or untag them when they are all
+    /// tagged already.
+    fn toggle_tag(&mut self, path: &Path) {
         let idx = self
             .media
             .index_of(path)
             .expect("a rendered grid path must resolve to a media item");
-        let is_tagged = self.selected.contains(&idx);
-        self.set_tag_for_file(idx, !is_tagged);
+        let held = self.tag_state(idx) == TagState::Tagged;
+        self.set_tag_for_file(idx, !held);
     }
 
     fn handle_file_tagged(&mut self, path: &Path) {
@@ -1537,6 +1540,45 @@ mod tests {
         }
     }
 
+    /// Tagging only the hidden frame `d` leaves the shown frame `c` untagged.
+    #[test]
+    fn a_tag_toggle_covers_a_mixed_burst_whichever_frame_is_tagged() {
+        for tagged_frame in ["c", "d"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            for name in ["d", "e"] {
+                add_frame(&mut state, name, 120);
+            }
+            // Tagged through an expanded burst, so only this frame holds the tag.
+            send(&mut state, grid::Message::FileFocused(path("c")));
+            send(&mut state, grid::Message::ToggleFocusedBurst);
+            send(&mut state, grid::Message::FileTagged(path(tagged_frame)));
+            send(&mut state, grid::Message::ToggleFocusedBurst);
+
+            assert_tag_toggle(&mut state, "c", &[tagged_frame], &["c", "d", "e"]);
+        }
+    }
+
+    #[test]
+    fn a_tag_toggle_covers_a_mixed_raw_and_jpeg_pair() {
+        for tagged_frame in ["d.raw", "d.jpg"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            for name in ["d.raw", "d.jpg"] {
+                add_frame(&mut state, name, 180);
+            }
+            // Tagged before the two are paired, so only this frame holds the tag.
+            send(&mut state, grid::Message::FileTagged(path(tagged_frame)));
+            let params = state.config.params();
+            let paired = Some(path("d.jpg"));
+            state
+                .media
+                .mutate_item(3, &params, |raw| raw.jpeg_pair = paired);
+
+            assert_tag_toggle(&mut state, "d.raw", &[tagged_frame], &["d.raw", "d.jpg"]);
+        }
+    }
+
     #[test]
     fn rejecting_a_burst_with_a_rejected_representative_rejects_every_frame() {
         let dir = tempfile::tempdir().unwrap();
@@ -1635,6 +1677,23 @@ mod tests {
             "app state {when}"
         );
         assert_eq!(names(&stored), expected, "database {when}");
+    }
+
+    /// Toggles the tag of a partly tagged group twice, then undoes both.
+    #[track_caller]
+    fn assert_tag_toggle(state: &mut Ferrocull, shown: &str, mixed: &[&str], group: &[&str]) {
+        assert_tagged(state, mixed, "before the change");
+        let toggle = grid::Message::FileTagToggled(path(shown));
+        for (message, expected) in [
+            (toggle.clone(), group),
+            (toggle, &[]),
+            (grid::Message::Undo, group),
+            (grid::Message::Undo, mixed),
+        ] {
+            let when = format!("after {message:?}, starting from {mixed:?}");
+            send(state, message);
+            assert_tagged(state, expected, &when);
+        }
     }
 
     #[track_caller]

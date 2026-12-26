@@ -68,7 +68,8 @@ pub(crate) mod grid {
     pub(crate) enum Message {
         /// Click on thumbnail: sets focus to this item.
         FileFocused(PathBuf),
-        /// Cmd/Ctrl+Click on thumbnail: toggles the tag.
+        /// `T` key or Cmd/Ctrl+Click on thumbnail: tags the whole group, or
+        /// untags it when every frame of the group is already tagged.
         FileTagToggled(PathBuf),
         /// Shift+Click on thumbnail: tags the contiguous range from the focused
         /// item to this one, inclusive, and moves focus here.
