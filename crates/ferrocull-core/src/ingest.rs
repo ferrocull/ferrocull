@@ -1441,6 +1441,22 @@ mod tests {
     }
 
     #[test]
+    fn a_rendered_path_stays_inside_the_destination() {
+        let source = Path::new("card/IMG_0001.JPG");
+        for rendered in ["../IMG.JPG", "X/../../IMG.JPG", "/X/IMG.JPG", "", "."] {
+            for windows_names in [false, true] {
+                assert!(
+                    matches!(
+                        resolve_relative_path(Some(rendered), source, windows_names),
+                        Err(Error::InvalidDestinationPath { .. })
+                    ),
+                    "{rendered:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_windows_restricts_special_names() {
         let source = Path::new("card/IMG_0001.JPG");
         let rendered = "10:14/NUL.JPG";
@@ -1756,6 +1772,9 @@ mod tests {
             let extra = &copied.extras.copied_or_matched[&sources[1]];
             for (copies, name) in [(&copied.copies, names[0]), (&extra.copies, names[1])] {
                 assert_eq!(*copies, [dest.join(name), backup.join(name)]);
+                for copy in copies {
+                    assert_eq!(fs::read(copy).expect("copy missing"), b"first.");
+                }
             }
         }
     }
