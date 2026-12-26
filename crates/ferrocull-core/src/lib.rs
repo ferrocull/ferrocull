@@ -3,13 +3,16 @@
 //! Holds the media model and every operation that touches the filesystem or
 //! the on-disk databases, independent of any user interface.
 
+pub(crate) mod bounded_read;
 pub mod cache;
 pub(crate) mod copy;
+pub(crate) mod file_window;
 pub mod fingerprint;
 pub(crate) mod history;
 pub mod hooks;
 pub mod ingest;
 pub mod media;
+pub(crate) mod memory_budget;
 pub mod metadata_store;
 pub mod pattern;
 pub mod persistence;

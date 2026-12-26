@@ -1274,7 +1274,444 @@ impl Ferrocull {
 
 #[cfg(test)]
 mod tests {
-    use super::rating_desc;
+    use std::path::{Path, PathBuf};
+
+    use ferrocull_core::{
+        ColorLabel,
+        media::{CaptureTime, CullingState, Item},
+    };
+    use ferrocull_devices::ScannedFile;
+
+    use super::{
+        super::{Ferrocull, dispatch, tests::app},
+        rating_desc, update,
+    };
+    use crate::messages::{Message, ScanEvent, filters, grid};
+
+    const REPRESENTATIVE: usize = 2;
+
+    const PLAIN: CullingState = CullingState {
+        rating: 0,
+        color_label: None,
+        tagged: false,
+    };
+
+    const CULLED: CullingState = CullingState {
+        rating: 2,
+        color_label: Some(ColorLabel::Red),
+        tagged: true,
+    };
+
+    const MIXED: [CullingState; 3] = [CULLED, PLAIN, PLAIN];
+
+    /// An app whose frame `c` was culled before `d` and `e` joined it in a
+    /// collapsed burst, so the burst's frames hold different values.
+    fn app_with_burst(dir: &tempfile::TempDir) -> Ferrocull {
+        let mut state = app(dir);
+        let first = state.media.item(REPRESENTATIVE).clone();
+        cull(&mut state, &first.path);
+        for name in ["d", "e"] {
+            let mut item = first.clone();
+            item.path.set_file_name(name);
+            state.media.insert(item, &state.config.params());
+        }
+        assert_culling(&state, MIXED, "before the change");
+        state
+    }
+
+    fn send(state: &mut Ferrocull, message: grid::Message) {
+        // The returned task is at most a scroll of the grid widget, and there is
+        // no widget here to run it.
+        drop(update(state, message));
+    }
+
+    /// Gives the frame at `path` the values of [`CULLED`].
+    fn cull(state: &mut Ferrocull, path: &Path) {
+        for message in [
+            grid::Message::FileRated(path.to_owned(), CULLED.rating),
+            grid::Message::FileColorLabelSet(path.to_owned(), CULLED.color_label),
+            grid::Message::FileTagged(path.to_owned()),
+        ] {
+            send(state, message);
+        }
+    }
+
+    #[track_caller]
+    fn assert_culling(state: &Ferrocull, burst: [CullingState; 3], when: &str) {
+        let [c, d, e] = burst;
+        let expected = [PLAIN, PLAIN, c, d, e];
+        let items = state.media.items();
+        let shown: Vec<CullingState> = items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| CullingState {
+                rating: item.rating,
+                color_label: item.color_label,
+                tagged: state.selected.contains(&idx),
+            })
+            .collect();
+        let stored: Vec<CullingState> = items
+            .iter()
+            .map(|item| state.metadata.load(&item.fingerprint(), None))
+            .collect();
+        assert_eq!(shown, expected, "app state {when}");
+        assert_eq!(stored, expected, "database {when}");
+    }
+
+    #[track_caller]
+    fn assert_round_trip(
+        state: &mut Ferrocull,
+        message: grid::Message,
+        before: [CullingState; 3],
+        after: [CullingState; 3],
+    ) {
+        send(state, message);
+        assert_culling(state, after, "after the change");
+        send(state, grid::Message::Undo);
+        assert_culling(state, before, "after undo");
+        send(state, grid::Message::Redo);
+        assert_culling(state, after, "after redo");
+        send(state, grid::Message::Undo);
+        assert_culling(state, before, "after the second undo");
+    }
+
+    #[test]
+    fn rating_a_burst_round_trips_each_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(REPRESENTATIVE).path.clone();
+        assert_round_trip(
+            &mut state,
+            grid::Message::FileRated(path, 5),
+            MIXED,
+            MIXED.map(|frame| CullingState { rating: 5, ..frame }),
+        );
+    }
+
+    #[test]
+    fn labelling_a_burst_round_trips_each_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(REPRESENTATIVE).path.clone();
+        let color_label = Some(ColorLabel::Green);
+        assert_round_trip(
+            &mut state,
+            grid::Message::FileColorLabelSet(path, color_label),
+            MIXED,
+            MIXED.map(|frame| CullingState {
+                color_label,
+                ..frame
+            }),
+        );
+    }
+
+    /// The burst starts partly tagged, so each direction must put back only
+    /// the frames it changed.
+    #[test]
+    fn tagging_a_burst_round_trips_only_the_frames_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(REPRESENTATIVE).path.clone();
+        for (message, tagged) in [
+            (grid::Message::FileTagged(path.clone()), true),
+            (grid::Message::FileUntagged(path), false),
+        ] {
+            assert_round_trip(
+                &mut state,
+                message,
+                MIXED,
+                MIXED.map(|frame| CullingState { tagged, ..frame }),
+            );
+        }
+    }
+
+    #[test]
+    fn rejecting_a_burst_untags_it_until_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(REPRESENTATIVE).path.clone();
+        let rated = |rating| {
+            MIXED.map(|frame| CullingState {
+                rating,
+                tagged: false,
+                ..frame
+            })
+        };
+        let reject = grid::Message::RejectFile(path);
+        assert_round_trip(&mut state, reject.clone(), MIXED, rated(-1));
+
+        // Un-rejecting clears the rating but does not tag the frames again.
+        send(&mut state, reject.clone());
+        assert_round_trip(&mut state, reject, rated(-1), rated(0));
+    }
+
+    fn path(name: &str) -> PathBuf {
+        PathBuf::from("/src").join(name)
+    }
+
+    fn add_frame(state: &mut Ferrocull, name: &str, second: i64) {
+        let item = Item {
+            path: path(name),
+            capture_time: CaptureTime::new(jiff::Timestamp::from_second(second).unwrap(), 0),
+            ..state.media.item(0).clone()
+        };
+        state.media.insert(item, &state.config.params());
+    }
+
+    fn hide_rejected(state: &mut Ferrocull) {
+        drop(dispatch(
+            state,
+            Message::Filters(filters::Message::HideRejectedToggled),
+        ));
+    }
+
+    #[track_caller]
+    fn assert_tagged(state: &Ferrocull, expected: &[&str], when: &str) {
+        let names = |is_tagged: &dyn Fn(usize) -> bool| -> Vec<String> {
+            (0..state.media.len())
+                .filter(|&idx| is_tagged(idx))
+                .map(|idx| state.display_name(idx))
+                .collect()
+        };
+        let stored = |idx| {
+            let fingerprint = state.media.item(idx).fingerprint();
+            state.metadata.load(&fingerprint, None).tagged
+        };
+        assert_eq!(
+            names(&|idx| state.selected.contains(&idx)),
+            expected,
+            "app state {when}"
+        );
+        assert_eq!(names(&stored), expected, "database {when}");
+    }
+
+    #[track_caller]
+    fn assert_focus(state: &Ferrocull, expected: Option<&str>, when: &str) {
+        let focused = state.focused_index.map(|idx| state.display_name(idx));
+        assert_eq!(focused.as_deref(), expected, "focus {when}");
+    }
+
+    /// The range holds a collapsed burst whose first frame is already tagged,
+    /// and has a frame outside it on either side.
+    #[test]
+    fn a_range_tag_covers_both_ends_and_whole_bursts_in_either_direction() {
+        for (anchor, target) in [("b", "f"), ("f", "b")] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app_with_burst(&dir);
+            add_frame(&mut state, "f", 180);
+            add_frame(&mut state, "g", 240);
+            let when = |step| format!("{step}, from {anchor} to {target}");
+
+            send(&mut state, grid::Message::FileFocused(path(anchor)));
+            send(&mut state, grid::Message::RangeTagTo(path(target)));
+            let tagged = ["b", "c", "d", "e", "f"];
+            assert_tagged(&state, &tagged, &when("after the range tag"));
+            assert_focus(&state, Some(target), &when("after the range tag"));
+
+            send(&mut state, grid::Message::FileFocused(path("a")));
+            send(&mut state, grid::Message::Undo);
+            assert_tagged(&state, &["c"], &when("after undo"));
+            assert_focus(&state, Some(target), &when("after undo"));
+
+            send(&mut state, grid::Message::FileFocused(path("a")));
+            send(&mut state, grid::Message::Redo);
+            assert_tagged(&state, &tagged, &when("after redo"));
+            assert_focus(&state, Some(target), &when("after redo"));
+        }
+    }
+
+    #[test]
+    fn a_range_tag_without_focus_only_moves_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        send(&mut state, grid::Message::RangeTagTo(path("b")));
+        assert_tagged(&state, &[], "after the click");
+        assert_focus(&state, Some("b"), "after the click");
+    }
+
+    /// The grid is two columns wide: `a b`, `c d`, `e`.
+    #[test]
+    fn extending_tags_from_the_old_focus_to_the_new_one() {
+        use grid::Direction::{Down, Left, Right, Up};
+
+        let cases: [(Option<&str>, grid::Direction, &[&str], &str); 9] = [
+            (Some("b"), Right, &["b", "c"], "c"),
+            (Some("c"), Left, &["b", "c"], "b"),
+            (Some("b"), Down, &["b", "c", "d"], "d"),
+            (Some("d"), Up, &["b", "c", "d"], "b"),
+            (Some("e"), Right, &["e"], "e"),
+            (None, Right, &["a"], "a"),
+            (None, Down, &["a"], "a"),
+            (None, Left, &["e"], "e"),
+            (None, Up, &["e"], "e"),
+        ];
+        for (from, direction, tagged, lands_on) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            add_frame(&mut state, "d", 180);
+            add_frame(&mut state, "e", 240);
+            send(&mut state, grid::Message::Resized(400.0));
+            if let Some(name) = from {
+                send(&mut state, grid::Message::FileFocused(path(name)));
+            }
+            let when = format!("after {direction:?} from {from:?}");
+            send(&mut state, grid::Message::ExtendFocus(direction));
+            assert_tagged(&state, tagged, &when);
+            assert_focus(&state, Some(lands_on), &when);
+        }
+    }
+
+    #[test]
+    fn tag_all_tags_whole_bursts_until_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        send(&mut state, grid::Message::FileFocused(path("c")));
+
+        send(&mut state, grid::Message::TagAll);
+        assert_tagged(&state, &["a", "b", "c", "d", "e"], "after Tag all");
+
+        send(&mut state, grid::Message::FileFocused(path("a")));
+        send(&mut state, grid::Message::Undo);
+        assert_tagged(&state, &["c"], "after undo");
+        assert_focus(&state, Some("c"), "after undo");
+    }
+
+    #[test]
+    fn untag_all_clears_frames_a_filter_hides() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        send(&mut state, grid::Message::RejectFile(path("b")));
+        send(&mut state, grid::Message::FileTagged(path("b")));
+        hide_rejected(&mut state);
+        send(&mut state, grid::Message::FileFocused(path("c")));
+
+        send(&mut state, grid::Message::UntagAll);
+        assert_tagged(&state, &[], "after Untag all");
+
+        send(&mut state, grid::Message::FileFocused(path("a")));
+        send(&mut state, grid::Message::Undo);
+        assert_tagged(&state, &["b", "c"], "after undo");
+        assert_focus(&state, Some("c"), "after undo");
+    }
+
+    /// The arriving frame is stored with the opposite tag, so only the command
+    /// can account for the one it ends up with.
+    #[test]
+    fn an_all_command_covers_frames_the_scan_still_adds() {
+        let commands: [(grid::Message, bool, &[&str]); 2] = [
+            (grid::Message::TagAll, false, &["a", "b", "c", "d"]),
+            (grid::Message::UntagAll, true, &[]),
+        ];
+        for (command, stored, tagged) in commands {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            state.thumbnail_jobs_in_flight = 1;
+            let first = state.media.item(0).clone();
+            let arriving = Item {
+                path: path("d"),
+                ..first
+            };
+            state.metadata.set_tagged(&[arriving.fingerprint()], stored);
+
+            let when = format!("after {command:?}");
+            send(&mut state, command);
+            let event = ScanEvent::ExifLoaded {
+                file: Box::new(ScannedFile {
+                    path: arriving.path,
+                    size: arriving.size,
+                    media_type: arriving.media_type,
+                    paired: Vec::new(),
+                    sidecars: Vec::new(),
+                    xmp_sidecar: None,
+                }),
+                capture_time: arriving.capture_time,
+                capture_settings: Box::new(arriving.capture_settings),
+                xmp: None,
+            };
+            drop(dispatch(&mut state, Message::ScanBatch(vec![event])));
+            assert_tagged(&state, tagged, &when);
+        }
+    }
+
+    #[test]
+    fn culling_a_raw_covers_the_jpeg_it_hides() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        add_frame(&mut state, "d.jpg", 180);
+        let raw = Item {
+            path: path("d.raw"),
+            jpeg_pair: Some(path("d.jpg")),
+            ..state.media.item(3).clone()
+        };
+        state.media.insert(raw, &state.config.params());
+
+        cull(&mut state, &path("d.raw"));
+
+        assert_tagged(&state, &["d.jpg", "d.raw"], "after culling the RAW");
+        for item in &state.media.items()[3..] {
+            let stored = state.metadata.load(&item.fingerprint(), None);
+            let name = item.path.display();
+            assert_eq!(item.rating, CULLED.rating, "app state of {name}");
+            assert_eq!(item.color_label, CULLED.color_label, "app state of {name}");
+            assert_eq!(stored, CULLED, "database for {name}");
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_never_leave_focus_on_a_hidden_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        hide_rejected(&mut state);
+        send(&mut state, grid::Message::RejectFile(path("b")));
+        send(&mut state, grid::Message::FileFocused(path("a")));
+
+        send(&mut state, grid::Message::Undo);
+        assert_focus(&state, Some("b"), "after undo shows the frame again");
+        send(&mut state, grid::Message::Redo);
+        assert_focus(&state, None, "after redo hides the frame");
+    }
+
+    #[test]
+    fn undoing_a_burst_fold_puts_focus_back_on_the_hidden_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        send(&mut state, grid::Message::FileFocused(path("c")));
+        send(&mut state, grid::Message::ToggleFocusedBurst);
+        send(&mut state, grid::Message::FileFocused(path("d")));
+
+        send(&mut state, grid::Message::ToggleFocusedBurst);
+        assert_focus(&state, Some("c"), "after the fold");
+        send(&mut state, grid::Message::Undo);
+        assert_focus(&state, Some("d"), "after undo");
+        send(&mut state, grid::Message::Redo);
+        assert_focus(&state, Some("c"), "after redo");
+    }
+
+    #[test]
+    fn a_range_tag_and_its_undo_scroll_to_the_target() {
+        const WIDTH: f32 = 200.0;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        send(&mut state, grid::Message::Resized(WIDTH));
+        send(
+            &mut state,
+            grid::Message::Scrolled {
+                offset: 0.0,
+                viewport_height: WIDTH,
+                content_height: 3.0 * WIDTH,
+            },
+        );
+
+        for message in [grid::Message::RangeTagTo(path("c")), grid::Message::Undo] {
+            send(&mut state, grid::Message::FocusHome);
+            let when = format!("after {message:?}");
+            let scroll = update(&mut state, message);
+            assert_eq!(scroll.units(), 1, "scrolls asked of the widget {when}");
+            assert_focus(&state, Some("c"), &when);
+            assert_eq!(state.focused_ordinal_in_view(WIDTH), Some(2), "{when}");
+        }
+    }
 
     #[test]
     fn rating_desc_words_every_rating_state() {

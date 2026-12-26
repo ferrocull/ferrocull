@@ -1,7 +1,9 @@
 mod compare;
 mod destination;
+mod devices;
 mod filters;
 mod grid;
+mod keys;
 mod preview;
 mod profile;
 mod settings;
@@ -27,8 +29,7 @@ use ferrocull_core::{
 use ferrocull_devices::{ScannedFile, Source};
 use iced::{
     Color, Element, Fill, Function, Length, Subscription, Task, Theme,
-    futures::SinkExt,
-    keyboard::{self, Event as KeyboardEvent, Key, Modifiers},
+    keyboard::{self, Event as KeyboardEvent, Modifiers},
     task::sipper,
     widget::{
         Row, Space, button, center, column, container, mouse_area, opaque, progress_bar,
@@ -40,8 +41,7 @@ use crate::{
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
     messages::{
         Message, Panel, ScanEvent, Section, compare as compare_msg, destination as destination_msg,
-        filters as filters_msg, grid as grid_msg, preview as preview_msg, settings as settings_msg,
-        sources as sources_msg,
+        filters as filters_msg, grid as grid_msg, settings as settings_msg,
     },
     styles,
     theme::spacing,
@@ -446,9 +446,14 @@ impl Default for Ferrocull {
         let data_dir = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("Ferrocull");
-        let db_path = data_dir.join("ferrocull.db");
+        Self::open(&data_dir.join("ferrocull.db"))
+    }
+}
 
-        let db = match MediaDatabase::open(&db_path) {
+impl Ferrocull {
+    /// The startup state restored from the database at `db_path`.
+    fn open(db_path: &std::path::Path) -> Self {
+        let db = match MediaDatabase::open(db_path) {
             Ok(db) => db,
             Err(e) => {
                 tracing::error!(
@@ -707,303 +712,6 @@ impl Ferrocull {
     }
 }
 
-impl Ferrocull {
-    fn handle_key_press(
-        &mut self,
-        key: &Key,
-        modified_key: &Key,
-        modifiers: Modifiers,
-    ) -> Task<Message> {
-        use keyboard::key::Named;
-
-        // A modal swallows every global shortcut so grid/rating keys can't fire
-        // behind the scrim. Esc dismisses any modal; the shortcut overlay also
-        // closes on `?`/F1, since those keys toggle it.
-        if let Some(ref modal) = self.modal {
-            let closes = match modal {
-                Modal::Shortcuts => {
-                    matches!(key, Key::Named(Named::Escape | Named::F1))
-                        || matches!(modified_key, Key::Character(c) if c == "?")
-                }
-                Modal::Settings(_) | Modal::IngestFailures => {
-                    matches!(key, Key::Named(Named::Escape))
-                }
-            };
-            if closes {
-                self.modal = None;
-            }
-            return Task::none();
-        }
-
-        // `?` is matched on the modified key: it lives on a different physical
-        // key per layout (Shift+/ on QWERTY, Shift+, on AZERTY, ...), and only
-        // the modified key resolves what the press actually typed.
-        if matches!(modified_key, Key::Character(c) if c == "?") {
-            return Task::done(Message::ToggleShortcuts);
-        }
-
-        match key {
-            Key::Character(c) => {
-                return self.handle_character_key(c, modified_key, modifiers);
-            }
-            Key::Named(
-                Named::ArrowRight | Named::ArrowLeft | Named::ArrowDown | Named::ArrowUp,
-            ) => {
-                if matches!(self.view_mode, ViewMode::Compare(_)) {
-                    // Arrows always move candidate pane (select stays as reference)
-                    let forward = matches!(key, Key::Named(Named::ArrowRight | Named::ArrowDown));
-                    return Task::done(if forward {
-                        Message::Compare(compare_msg::Message::CandidateNext)
-                    } else {
-                        Message::Compare(compare_msg::Message::CandidatePrev)
-                    });
-                }
-                let in_preview = matches!(self.view_mode, ViewMode::Preview(_));
-                if !in_preview && modifiers.shift() {
-                    let direction = match key {
-                        Key::Named(Named::ArrowRight) => grid_msg::Direction::Right,
-                        Key::Named(Named::ArrowLeft) => grid_msg::Direction::Left,
-                        Key::Named(Named::ArrowDown) => grid_msg::Direction::Down,
-                        _ => grid_msg::Direction::Up,
-                    };
-                    return Task::done(Message::Grid(grid_msg::Message::ExtendFocus(direction)));
-                }
-                return handle_arrow_key(key, in_preview);
-            }
-            Key::Named(Named::PageDown | Named::PageUp | Named::Home | Named::End) => {
-                if matches!(self.view_mode, ViewMode::Grid) {
-                    let msg = match key {
-                        Key::Named(Named::PageDown) => grid_msg::Message::FocusPageDown,
-                        Key::Named(Named::PageUp) => grid_msg::Message::FocusPageUp,
-                        Key::Named(Named::Home) => grid_msg::Message::FocusHome,
-                        _ => grid_msg::Message::FocusEnd,
-                    };
-                    return Task::done(Message::Grid(msg));
-                }
-            }
-            Key::Named(Named::Space | Named::Enter) => {
-                if matches!(self.view_mode, ViewMode::Grid)
-                    && let Some(idx) = self.focused_index
-                {
-                    return Task::done(Message::Grid(grid_msg::Message::OpenPreview(idx)));
-                }
-            }
-            // F1 mirrors `?` (Shift+/) for the shortcut overlay.
-            Key::Named(Named::F1) => return Task::done(Message::ToggleShortcuts),
-            Key::Named(Named::Tab) => {
-                if let ViewMode::Compare(ref c) = self.view_mode {
-                    let new_pane = match c.active_pane {
-                        compare_msg::Pane::Select => compare_msg::Pane::Candidate,
-                        compare_msg::Pane::Candidate => compare_msg::Pane::Select,
-                    };
-                    return Task::done(Message::Compare(compare_msg::Message::ActivePaneChanged(
-                        new_pane,
-                    )));
-                }
-            }
-            Key::Named(Named::Escape) => match self.view_mode {
-                ViewMode::Compare(_) => {
-                    return Task::done(Message::Compare(compare_msg::Message::Exit));
-                }
-                ViewMode::Preview(_) => {
-                    return Task::done(Message::Preview(preview_msg::Message::Close));
-                }
-                ViewMode::Grid => {
-                    self.focused_index = None;
-                }
-            },
-            _ => {}
-        }
-
-        Task::none()
-    }
-
-    fn handle_character_key(
-        &self,
-        c: &str,
-        modified_key: &Key,
-        modifiers: Modifiers,
-    ) -> Task<Message> {
-        let Some(ch) = c.chars().next() else {
-            return Task::none();
-        };
-
-        // Digits are matched on the modified key: layouts like classic AZERTY
-        // put digits behind Shift, so only the typed character identifies
-        // them. On direct-digit layouts the modified key equals the base key,
-        // and on QWERTY Shift+1 types '!' — not a digit — so shifted symbol
-        // presses keep falling through unchanged.
-        let typed_digit = match modified_key {
-            Key::Character(m) => m.chars().next().filter(char::is_ascii_digit),
-            _ => None,
-        };
-
-        let target_idx = match self.view_mode {
-            ViewMode::Compare(ref cmp) => Some(match cmp.active_pane {
-                compare_msg::Pane::Select => cmp.select_index,
-                compare_msg::Pane::Candidate => cmp.candidate_index,
-            }),
-            ViewMode::Preview(ref p) => Some(p.index),
-            ViewMode::Grid => self.focused_index,
-        };
-
-        // +/- tag and untag, keyed on the modified key, not the base:
-        // what the press actually typed decides. On classic AZERTY the '-'/'_'
-        // base keys carry digits 6/8 under Shift, and the color-label branch
-        // below reads them as the digits they typed.
-        if let Key::Character(m) = modified_key {
-            match m.chars().next() {
-                Some('+' | '=') => {
-                    return self.action_on_target(
-                        target_idx,
-                        |path| Message::Grid(grid_msg::Message::FileTagged(path)),
-                        false,
-                    );
-                }
-                Some('-' | '_') => {
-                    return self.action_on_target(
-                        target_idx,
-                        |path| Message::Grid(grid_msg::Message::FileUntagged(path)),
-                        false,
-                    );
-                }
-                _ => {}
-            }
-        }
-
-        // Cmd+0-7 (Mac) / Ctrl+0-7 (Win/Linux): color label
-        if modifiers.command() {
-            if let Some(digit @ '0'..='7') = typed_digit {
-                let label = ColorLabel::try_from(digit as u8 - b'0').ok();
-                return self.action_on_target(
-                    target_idx,
-                    |path| Message::Grid(grid_msg::Message::FileColorLabelSet(path, label)),
-                    false,
-                );
-            }
-            match ch {
-                'a' | 'A' => return Task::done(Message::Grid(grid_msg::Message::TagAll)),
-                'd' | 'D' => return Task::done(Message::Grid(grid_msg::Message::UntagAll)),
-                // Ctrl+Shift+Z redoes; plain Ctrl+Z undoes.
-                'z' | 'Z' if modifiers.shift() => {
-                    return Task::done(Message::Grid(grid_msg::Message::Redo));
-                }
-                'z' | 'Z' => return Task::done(Message::Grid(grid_msg::Message::Undo)),
-                'y' | 'Y' => return Task::done(Message::Grid(grid_msg::Message::Redo)),
-                ',' => return Task::done(Message::Settings(settings_msg::Message::Open)),
-                _ => {}
-            }
-        } else if !modifiers.alt() {
-            // 0-5: star rating — deliberate divergence from Photo Mechanic,
-            // where unmodified digits set the color class (Ferrocull matches
-            // PM shortcuts; this is one of the exceptions recorded in
-            // docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md).
-            // Shift is allowed only when the press
-            // actually typed the digit (AZERTY-family layouts); a shifted
-            // press that typed something else falls through to the
-            // shift-gated handling below.
-            if let Some(digit @ '0'..='5') = typed_digit {
-                #[expect(
-                    clippy::cast_possible_wrap,
-                    reason = "'0'..='5' yields 0..=5, well within i8 range"
-                )]
-                let rating = (digit as u8 - b'0') as i8;
-                return self.action_on_target(
-                    target_idx,
-                    |path| Message::Grid(grid_msg::Message::FileRated(path, rating)),
-                    rating > 0,
-                );
-            }
-            if !modifiers.shift() {
-                return self.handle_unmodified_char(ch, target_idx);
-            }
-        }
-
-        Task::none()
-    }
-
-    fn handle_unmodified_char(&self, ch: char, target_idx: Option<usize>) -> Task<Message> {
-        let in_preview = matches!(self.view_mode, ViewMode::Preview(_));
-        let in_compare = matches!(self.view_mode, ViewMode::Compare(_));
-        match ch {
-            // Compare mode keys (Photo Mechanic conventions)
-            'h' | 'H' if in_preview || in_compare || self.focused_index.is_some() => {
-                Task::done(Message::Compare(compare_msg::Message::EnterHorizontal))
-            }
-            'v' | 'V' if in_preview || in_compare || self.focused_index.is_some() => {
-                Task::done(Message::Compare(compare_msg::Message::EnterVertical))
-            }
-            'o' | 'O' if in_compare => Task::done(Message::Compare(compare_msg::Message::Exit)),
-            'g' | 'G' if in_compare => Task::done(Message::Compare(compare_msg::Message::Promote)),
-            'l' | 'L' if in_compare => {
-                Task::done(Message::Compare(compare_msg::Message::ToggleLockScroll))
-            }
-            'z' | 'Z' if in_compare => {
-                Task::done(Message::Compare(compare_msg::Message::ResetZoom))
-            }
-            // I: Photo Mechanic's Info binding, here the info strip.
-            'i' | 'I' if in_compare || in_preview => Task::done(Message::ToggleInfoStrip),
-            'z' | 'Z' if in_preview => {
-                Task::done(Message::Preview(preview_msg::Message::ResetZoom))
-            }
-            // B: toggle collapse/expand of the burst the cursor sits on: the
-            // focused card in the grid, the shown frame in the preview.
-            'b' | 'B' if in_preview => {
-                Task::done(Message::Preview(preview_msg::Message::ToggleBurst))
-            }
-            'b' | 'B' if !in_compare => {
-                Task::done(Message::Grid(grid_msg::Message::ToggleFocusedBurst))
-            }
-            // T: tag toggle (selection toggle, Photo Mechanic convention)
-            't' | 'T' => self.action_on_target(
-                target_idx,
-                |path| Message::Grid(grid_msg::Message::FileTagToggled(path)),
-                false,
-            ),
-            'x' | 'X' => self.action_on_target(
-                target_idx,
-                |path| Message::Grid(grid_msg::Message::RejectFile(path)),
-                true,
-            ),
-            _ => Task::none(),
-        }
-    }
-
-    /// Apply an action to the target item, optionally advancing to next.
-    fn action_on_target<F>(
-        &self,
-        target_idx: Option<usize>,
-        make_msg: F,
-        advance: bool,
-    ) -> Task<Message>
-    where
-        F: FnOnce(PathBuf) -> Message,
-    {
-        let Some(idx) = target_idx else {
-            return Task::none();
-        };
-        let action = Task::done(make_msg(self.media.item(idx).path.clone()));
-
-        if advance {
-            let Some(next_idx) = self.adjacent_index(idx, true) else {
-                return action;
-            };
-            let advance_msg = match self.view_mode {
-                ViewMode::Compare(_) => {
-                    Message::Compare(compare_msg::Message::CandidateNavigateTo(next_idx))
-                }
-                ViewMode::Preview(_) => {
-                    Message::Preview(preview_msg::Message::NavigateTo(next_idx))
-                }
-                ViewMode::Grid => Message::Grid(grid_msg::Message::FocusOn(next_idx)),
-            };
-            Task::batch([action, Task::done(advance_msg)])
-        } else {
-            action
-        }
-    }
-}
-
 /// Open folder picker and map result to message.
 fn pick_folder<F>(mapper: F) -> Task<Message>
 where
@@ -1013,26 +721,6 @@ where
         async { rfd::AsyncFileDialog::new().pick_folder().await },
         move |result| mapper(result.map(|h| h.path().to_path_buf())),
     )
-}
-
-fn handle_arrow_key(key: &Key, in_preview: bool) -> Task<Message> {
-    use keyboard::key::Named;
-
-    // Preview steps one image either way; the grid navigates in two dimensions.
-    let msg = match (in_preview, key) {
-        (true, Key::Named(Named::ArrowRight | Named::ArrowDown)) => {
-            Message::Preview(preview_msg::Message::Next)
-        }
-        (true, Key::Named(Named::ArrowLeft | Named::ArrowUp)) => {
-            Message::Preview(preview_msg::Message::Prev)
-        }
-        (false, Key::Named(Named::ArrowRight)) => Message::Grid(grid_msg::Message::FocusNext),
-        (false, Key::Named(Named::ArrowLeft)) => Message::Grid(grid_msg::Message::FocusPrev),
-        (false, Key::Named(Named::ArrowDown)) => Message::Grid(grid_msg::Message::FocusDown),
-        (false, Key::Named(Named::ArrowUp)) => Message::Grid(grid_msg::Message::FocusUp),
-        _ => return Task::none(),
-    };
-    Task::done(msg)
 }
 
 /// Adapts a [`ScannedFile`] to the core scan pipeline's input contract and
@@ -1176,83 +864,13 @@ fn subscription(_state: &Ferrocull) -> Subscription<Message> {
         KeyboardEvent::KeyReleased { .. } => None,
     });
     let tick = iced::time::every(Duration::from_mins(1)).map(|_| Message::Tick);
-    let devices = Subscription::run(device_events);
+    let devices = Subscription::run(devices::device_events);
     let window = iced::window::events().filter_map(|(id, event)| match event {
         iced::window::Event::Opened { .. } => Some(Message::WindowOpened(id)),
         iced::window::Event::Rescaled(scale) => Some(Message::WindowScaleChanged(scale)),
         _ => None,
     });
     Subscription::batch([keys, tick, devices, window])
-}
-
-/// How long the device stream waits for another event before taking a burst as
-/// over.
-const DEVICE_EVENT_QUIET_WINDOW: Duration = Duration::from_millis(200);
-
-/// How long the device stream absorbs a burst before taking it as over even
-/// though events keep arriving.
-const DEVICE_EVENT_BURST_LIMIT: Duration = Duration::from_secs(2);
-
-/// Subscription that turns storage hotplug events into source rescans,
-/// replacing the periodic poll. The device watcher emits an event on every
-/// plug, unplug, mount, or unmount, and a burst of them collapses into a single
-/// `RefreshSources`. The rescan reads the authoritative, per-drive-deduped
-/// device list, so the event payload itself is unused — only the
-/// "something changed" signal matters.
-fn device_events() -> impl iced::futures::Stream<Item = Message> {
-    iced::stream::channel(
-        16,
-        |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
-            let (tx, mut rx) =
-                tokio::sync::mpsc::unbounded_channel::<ferrocull_devices::DeviceEvent>();
-
-            let _watcher = tokio::spawn(async move {
-                if let Err(e) = ferrocull_devices::watch(tx).await {
-                    tracing::error!("device watch ended: {e}");
-                }
-            });
-
-            while rx.recv().await.is_some() {
-                absorb_burst(&mut rx).await;
-
-                if output
-                    .send(Message::Sources(sources_msg::Message::RefreshSources))
-                    .await
-                    .is_err()
-                {
-                    break; // application closed
-                }
-            }
-        },
-    )
-}
-
-/// Drops the device events that keep arriving right behind the one already
-/// received, returning once the channel has been quiet for
-/// `DEVICE_EVENT_QUIET_WINDOW`, has closed, or has been absorbed for
-/// `DEVICE_EVENT_BURST_LIMIT`.
-///
-/// One card insertion reaches the watcher as several events, the appearance
-/// followed by the mount that settles about a hundred milliseconds later, and
-/// the watch replays every attached card when it starts. Absorbing the burst
-/// leaves one rescan instead of one per event. The quiet window restarts on
-/// every event, so the total bound is what keeps a stream of description
-/// changes that never falls quiet from postponing the rescan indefinitely.
-async fn absorb_burst(
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<ferrocull_devices::DeviceEvent>,
-) {
-    let deadline = tokio::time::Instant::now() + DEVICE_EVENT_BURST_LIMIT;
-
-    while tokio::time::Instant::now() < deadline {
-        let quiet = tokio::time::Instant::now() + DEVICE_EVENT_QUIET_WINDOW;
-
-        if !matches!(
-            tokio::time::timeout_at(quiet.min(deadline), rx.recv()).await,
-            Ok(Some(_))
-        ) {
-            return;
-        }
-    }
 }
 
 fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
@@ -1635,9 +1253,8 @@ fn shortcut_group(
 }
 
 /// Keyboard-shortcut reference overlay (`?` / F1). Documents the real current
-/// bindings — every key here is verified against the handlers in
-/// `handle_key_press`/`handle_character_key`, and the wheel rows against
-/// `handle_grid_wheel`/`handle_thumbnail_size_wheel`.
+/// bindings — every key here is verified against the handlers in `keys`, and
+/// the wheel rows against `handle_grid_wheel`/`handle_thumbnail_size_wheel`.
 fn shortcuts_overlay() -> Element<'static, Message> {
     let palette = crate::theme::palette();
 
@@ -2456,7 +2073,52 @@ fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
-    use super::ArrivalsWindow;
+    use std::path::PathBuf;
+
+    use ferrocull_core::{
+        AppSettings, FileCategory, Preferences,
+        media::{CaptureSettings, CaptureTime, Item},
+        metadata_store,
+        persistence::MediaDatabase,
+    };
+
+    use super::{ArrivalsWindow, Ferrocull};
+
+    /// An app holding the frames `a`, `b` and `c`, in that order, with its
+    /// database and caches in `dir`.
+    pub(super) fn app(dir: &tempfile::TempDir) -> Ferrocull {
+        let db_path = dir.path().join("ferrocull.db");
+        metadata_store::Store::new(MediaDatabase::open(&db_path).unwrap()).set_settings(
+            &AppSettings {
+                preferences: Preferences {
+                    cache_dir: Some(dir.path().join("cache")),
+                    ..Preferences::default()
+                },
+                ..AppSettings::default()
+            },
+        );
+
+        let mut state = Ferrocull::open(&db_path);
+        state.config.selected_sources.insert(PathBuf::from("/src"));
+        for (name, second) in [("a", 0), ("b", 60), ("c", 120)] {
+            let item = Item {
+                path: PathBuf::from(format!("/src/{name}")),
+                size: 0,
+                media_type: FileCategory::Raw,
+                capture_time: CaptureTime::new(jiff::Timestamp::from_second(second).unwrap(), 0),
+                capture_settings: CaptureSettings::default(),
+                is_ingested: false,
+                jpeg_pair: None,
+                paired: Vec::new(),
+                sidecars: Vec::new(),
+                xmp_sidecar: None,
+                rating: 0,
+                color_label: None,
+            };
+            state.media.insert(item, &state.config.params());
+        }
+        state
+    }
 
     #[test]
     fn an_all_command_with_no_scan_in_flight_opens_no_window() {

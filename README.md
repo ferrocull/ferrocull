@@ -51,14 +51,14 @@ What is not there yet:
 - RAW previews come from the JPEG the camera embedded in the file. That makes a card load fast, and the cost is that zoom stops where the camera's preview stops.
 - Videos are copied and renamed on ingest, but they are not thumbnailed and they do not play.
 - Tethered cameras are not detected. A camera plugged in over USB is listed on its own only when it shows up as a removable drive, the way a card does.
-- Windows is untested. There is a device backend for it, nothing more.
+- The app is untested on Windows. CI builds and tests the device backend and the culling engine there, but not the UI.
 - It is not a digital asset manager and not an editor, by design.
 
 Everything in flight is on the [issue tracker](https://github.com/ferrocull/ferrocull/issues).
 
 ## Install
 
-Ferrocull builds against Rust nightly, which `rust-toolchain.toml` pins for you, plus two native libraries: libgphoto2 and libjpeg-turbo 3 or newer.
+Ferrocull builds against stable Rust, at the version `rust-toolchain.toml` pins for you, plus two native libraries: libgphoto2 and libjpeg-turbo 3 or newer.
 
 Watch the libjpeg-turbo version: several distributions still ship 2.1, which is too old. Arch and Fedora carry 3.x; on Debian and Ubuntu you may need the upstream release, which is what [CI](.github/workflows/ci.yml) installs.
 

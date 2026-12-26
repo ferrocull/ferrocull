@@ -6,7 +6,9 @@ license.workspace = true
 
 [dependencies]
 dirs = { workspace = true }
-fast_image_resize = { version = "6", features = ["rayon"] }
+# Without the "rayon" feature: a resize runs while its thread holds memory
+# from a shared budget, and must not pick up another file meanwhile.
+fast_image_resize = "6"
 hex = "0.4"
 image = { workspace = true }
 jiff = { workspace = true }
@@ -21,11 +23,19 @@ sha2 = "0.11"
 ferrocull-media = { workspace = true }
 tempfile = { workspace = true }
 thiserror.workspace = true
+# The decoder of the image crate, to check the tables of a TIFF beforehand.
+tiff = { version = "0.11", default-features = false }
 tracing.workspace = true
 # Link against the system libjpeg-turbo via pkg-config (default-features off
 # disables the vendored cmake build); enables downscale-during-decode.
 turbojpeg = { version = "1", default-features = false, features = ["pkg-config"] }
 twox-hash = "2.1"
+# The decoder of the tiff crate, to check the JPEGs in a TIFF beforehand.
+zune-jpeg = { version = "0.5", default-features = false }
+
+[dev-dependencies]
+# The other formats of photos, whose decoders iced turns on in the app.
+image = { workspace = true, features = ["tiff", "webp"] }
 
 [lints]
 workspace = true
