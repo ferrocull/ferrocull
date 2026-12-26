@@ -419,6 +419,91 @@ mod tests {
         assert_eq!(fs::read(&sidecar).expect("read sidecar"), content);
     }
 
+    /// A link to a directory opens as a file does, and then cannot be read, not
+    /// even by root. Moving a file onto the link would replace it.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_sidecar_is_an_error_and_is_kept() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let image = dir.path().join("IMG_0001.CR2");
+        let sidecar = sidecar_path_for(&image);
+        std::os::unix::fs::symlink(dir.path(), &sidecar).expect("link sidecar");
+
+        for error in [
+            is_generated_sidecar(&sidecar).expect_err("check sidecar"),
+            write_sidecar(&image, &Metadata::default()).expect_err("write sidecar"),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
+        }
+        assert!(sidecar.is_symlink(), "sidecar replaced");
+    }
+
+    fn file_names(dir: &Path) -> Vec<std::ffi::OsString> {
+        fs::read_dir(dir)
+            .expect("read dir")
+            .map(|entry| entry.expect("read dir entry").file_name())
+            .collect()
+    }
+
+    #[test]
+    fn a_sidecar_that_cannot_be_moved_into_place_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let sidecar = dir.path().join("IMG_0001.CR2.xmp");
+        // No system moves a file over a directory that holds something.
+        fs::create_dir_all(sidecar.join("folder")).expect("create blocker");
+
+        write_atomically(&sidecar, b"content").expect_err("write over a directory");
+        assert_eq!(file_names(dir.path()), ["IMG_0001.CR2.xmp"]);
+    }
+
+    /// A limit on the size of a file stands in for a full disk. It holds for a
+    /// whole process, so the test runs itself again in one of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sidecar_that_does_not_fit_leaves_the_earlier_one_alone() {
+        const LIMITED: &str = "FERROCULL_TEST_FILE_SIZE_LIMITED";
+        if std::env::var_os(LIMITED).is_none() {
+            // Without the trap, going over the limit kills the process.
+            let output = std::process::Command::new("sh")
+                .args(["-c", "trap '' XFSZ; ulimit -f 1 && exec \"$0\" \"$@\""])
+                .arg(std::env::current_exe().expect("find test binary"))
+                .args([
+                    "--exact",
+                    "xmp::tests::a_sidecar_that_does_not_fit_leaves_the_earlier_one_alone",
+                ])
+                .env(LIMITED, "1")
+                .output()
+                .expect("run sh");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let image = dir.path().join("IMG_0001.CR2");
+        let sidecar = sidecar_path_for(&image);
+        let earlier = generate_xmp(&Metadata {
+            rating: 2,
+            ..Metadata::default()
+        });
+        fs::write(&sidecar, &earlier).expect("write earlier sidecar");
+
+        // Each `&` is escaped to five bytes, which goes over the limit.
+        let larger = Metadata {
+            rating: 5,
+            original_filename: Some("&".repeat(250)),
+            ..Metadata::default()
+        };
+        let error = write_sidecar(&image, &larger).expect_err("write over the limit");
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        assert_eq!(fs::read(&sidecar).expect("read sidecar"), earlier);
+        assert_eq!(file_names(dir.path()), ["IMG_0001.CR2.xmp"]);
+    }
+
     #[test]
     fn reading_an_oversized_sidecar_names_the_file_and_its_size() {
         let dir = tempfile::tempdir().expect("create tempdir");
