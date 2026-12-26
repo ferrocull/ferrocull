@@ -1163,10 +1163,7 @@ impl Ferrocull {
             .media
             .index_of(path)
             .expect("a rendered grid path must resolve to a media item");
-        let held = self
-            .group_of(idx)
-            .iter()
-            .all(|&member| self.media.item(member).color_label == Some(label));
+        let held = self.group_has_color_label(idx, Some(label));
         self.update_color_label(path, (!held).then_some(label));
     }
 
@@ -1177,11 +1174,11 @@ impl Ferrocull {
             .index_of(path)
             .expect("a rendered grid path must resolve to a media item");
 
-        let group = self.group_of(idx);
-        if group.iter().all(|&m| self.media.item(m).rating == rating) {
+        if self.group_has_rating(idx, rating) {
             return;
         }
 
+        let group = self.group_of(idx);
         let changes: Vec<(usize, i8, i8)> = group
             .iter()
             .map(|&member| (member, self.media.item(member).rating, rating))
@@ -1219,14 +1216,11 @@ impl Ferrocull {
             .index_of(path)
             .expect("a rendered grid path must resolve to a media item");
 
-        let group = self.group_of(idx);
-        if group
-            .iter()
-            .all(|&m| self.media.item(m).color_label == color_label)
-        {
+        if self.group_has_color_label(idx, color_label) {
             return;
         }
 
+        let group = self.group_of(idx);
         let changes: Vec<(usize, Option<ColorLabel>, Option<ColorLabel>)> = group
             .iter()
             .map(|&member| (member, self.media.item(member).color_label, color_label))

@@ -103,12 +103,11 @@ pub(crate) enum ItemEvent {
 
 /// Reusable item editing controls: star rating, color label swatches, reject button.
 /// Returns a row element. The parent adds the item's path via `.map()`.
-/// `unrejects` says whether a press on the reject button clears the rejection.
 pub(crate) fn item_controls(
     rating: i8,
     color_label: Option<ColorLabel>,
     hovered_star: Option<i8>,
-    unrejects: bool,
+    group_rejected: bool,
 ) -> Element<'static, ItemEvent> {
     let palette = crate::theme::palette();
 
@@ -120,17 +119,25 @@ pub(crate) fn item_controls(
 
     let color_widget = color_label_row(color_label, 14.0).map(ItemEvent::ColorLabelToggled);
 
-    let reject_style: fn(&iced::Theme, button::Status) -> button::Style = if unrejects {
+    let reject_style: fn(&iced::Theme, button::Status) -> button::Style = if group_rejected {
         styles::danger_button
     } else {
         styles::secondary_button
     };
     // No explicit ink: each style supplies its own readable text_color (white on
-    // the danger fill when rejected, base text on the secondary fill otherwise).
-    let reject_btn = button(text(if unrejects { "Unmark" } else { "Reject (X)" }).size(11))
-        .padding([6, 12])
-        .style(reject_style)
-        .on_press(ItemEvent::RejectToggled);
+    // the danger fill when the whole group is rejected, base text on the
+    // secondary fill otherwise).
+    let reject_btn = button(
+        text(if group_rejected {
+            "Unmark"
+        } else {
+            "Reject (X)"
+        })
+        .size(11),
+    )
+    .padding([6, 12])
+    .style(reject_style)
+    .on_press(ItemEvent::RejectToggled);
 
     row![
         rating_widget,

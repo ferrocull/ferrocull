@@ -614,12 +614,18 @@ impl Ferrocull {
         )
     }
 
-    /// Whether the item and every burst/pair member have `rating`, which makes a
-    /// toggle to that rating clear it.
+    /// Whether the item and every burst/pair member have `rating`.
     fn group_has_rating(&self, idx: usize, rating: i8) -> bool {
         self.group_of(idx)
             .iter()
             .all(|&member| self.media.item(member).rating == rating)
+    }
+
+    /// Whether the item and every burst/pair member have `label`.
+    fn group_has_color_label(&self, idx: usize, label: Option<ColorLabel>) -> bool {
+        self.group_of(idx)
+            .iter()
+            .all(|&member| self.media.item(member).color_label == label)
     }
 
     /// Tag state of what a grid cell stands for, over the same group the tag
