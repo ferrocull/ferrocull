@@ -2,7 +2,7 @@
 //!
 //! [`extract_raw_largest_preview`] takes the preview with the most pixels, for
 //! full-screen display. [`generate_raw_with_preread`] makes a thumbnail of the
-//! first one that is large enough and decodes.
+//! first one that is large enough and decodes, or else of the largest that does.
 
 use std::{
     cmp::Reverse,
