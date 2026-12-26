@@ -1,5 +1,6 @@
 mod compare;
 mod destination;
+mod devices;
 mod filters;
 mod grid;
 mod keys;
@@ -28,7 +29,6 @@ use ferrocull_core::{
 use ferrocull_devices::{ScannedFile, Source};
 use iced::{
     Color, Element, Fill, Function, Length, Subscription, Task, Theme,
-    futures::SinkExt,
     keyboard::{self, Event as KeyboardEvent, Modifiers},
     task::sipper,
     widget::{
@@ -41,7 +41,7 @@ use crate::{
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
     messages::{
         Message, Panel, ScanEvent, Section, compare as compare_msg, destination as destination_msg,
-        filters as filters_msg, grid as grid_msg, settings as settings_msg, sources as sources_msg,
+        filters as filters_msg, grid as grid_msg, settings as settings_msg,
     },
     styles,
     theme::spacing,
@@ -864,83 +864,13 @@ fn subscription(_state: &Ferrocull) -> Subscription<Message> {
         KeyboardEvent::KeyReleased { .. } => None,
     });
     let tick = iced::time::every(Duration::from_mins(1)).map(|_| Message::Tick);
-    let devices = Subscription::run(device_events);
+    let devices = Subscription::run(devices::device_events);
     let window = iced::window::events().filter_map(|(id, event)| match event {
         iced::window::Event::Opened { .. } => Some(Message::WindowOpened(id)),
         iced::window::Event::Rescaled(scale) => Some(Message::WindowScaleChanged(scale)),
         _ => None,
     });
     Subscription::batch([keys, tick, devices, window])
-}
-
-/// How long the device stream waits for another event before taking a burst as
-/// over.
-const DEVICE_EVENT_QUIET_WINDOW: Duration = Duration::from_millis(200);
-
-/// How long the device stream absorbs a burst before taking it as over even
-/// though events keep arriving.
-const DEVICE_EVENT_BURST_LIMIT: Duration = Duration::from_secs(2);
-
-/// Subscription that turns storage hotplug events into source rescans,
-/// replacing the periodic poll. The device watcher emits an event on every
-/// plug, unplug, mount, or unmount, and a burst of them collapses into a single
-/// `RefreshSources`. The rescan reads the authoritative, per-drive-deduped
-/// device list, so the event payload itself is unused — only the
-/// "something changed" signal matters.
-fn device_events() -> impl iced::futures::Stream<Item = Message> {
-    iced::stream::channel(
-        16,
-        |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
-            let (tx, mut rx) =
-                tokio::sync::mpsc::unbounded_channel::<ferrocull_devices::DeviceEvent>();
-
-            let _watcher = tokio::spawn(async move {
-                if let Err(e) = ferrocull_devices::watch(tx).await {
-                    tracing::error!("device watch ended: {e}");
-                }
-            });
-
-            while rx.recv().await.is_some() {
-                absorb_burst(&mut rx).await;
-
-                if output
-                    .send(Message::Sources(sources_msg::Message::RefreshSources))
-                    .await
-                    .is_err()
-                {
-                    break; // application closed
-                }
-            }
-        },
-    )
-}
-
-/// Drops the device events that keep arriving right behind the one already
-/// received, returning once the channel has been quiet for
-/// `DEVICE_EVENT_QUIET_WINDOW`, has closed, or has been absorbed for
-/// `DEVICE_EVENT_BURST_LIMIT`.
-///
-/// One card insertion reaches the watcher as several events, the appearance
-/// followed by the mount that settles about a hundred milliseconds later, and
-/// the watch replays every attached card when it starts. Absorbing the burst
-/// leaves one rescan instead of one per event. The quiet window restarts on
-/// every event, so the total bound is what keeps a stream of description
-/// changes that never falls quiet from postponing the rescan indefinitely.
-async fn absorb_burst(
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<ferrocull_devices::DeviceEvent>,
-) {
-    let deadline = tokio::time::Instant::now() + DEVICE_EVENT_BURST_LIMIT;
-
-    while tokio::time::Instant::now() < deadline {
-        let quiet = tokio::time::Instant::now() + DEVICE_EVENT_QUIET_WINDOW;
-
-        if !matches!(
-            tokio::time::timeout_at(quiet.min(deadline), rx.recv()).await,
-            Ok(Some(_))
-        ) {
-            return;
-        }
-    }
 }
 
 fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
