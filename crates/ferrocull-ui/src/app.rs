@@ -614,6 +614,14 @@ impl Ferrocull {
         )
     }
 
+    /// Whether the item and every burst/pair member have `rating`, which makes a
+    /// toggle to that rating clear it.
+    fn group_has_rating(&self, idx: usize, rating: i8) -> bool {
+        self.group_of(idx)
+            .iter()
+            .all(|&member| self.media.item(member).rating == rating)
+    }
+
     /// Tag state of what a grid cell stands for, over the same group the tag
     /// keystroke fans out to.
     fn tag_state(&self, idx: usize) -> TagState {
@@ -1361,11 +1369,15 @@ fn shortcuts_overlay() -> Element<'static, Message> {
 /// Map a rating/color/reject item event to the corresponding grid message.
 fn map_item_event(path: PathBuf, event: views::rating::ItemEvent) -> Message {
     match event {
-        views::rating::ItemEvent::Rated(r) => Message::Grid(grid_msg::Message::FileRated(path, r)),
-        views::rating::ItemEvent::ColorLabelSet(label) => {
-            Message::Grid(grid_msg::Message::FileColorLabelSet(path, label))
+        views::rating::ItemEvent::RatingToggled(rating) => {
+            Message::Grid(grid_msg::Message::RatingToggled(path, rating))
         }
-        views::rating::ItemEvent::Rejected => Message::Grid(grid_msg::Message::RejectFile(path)),
+        views::rating::ItemEvent::ColorLabelToggled(label) => {
+            Message::Grid(grid_msg::Message::ColorLabelToggled(path, label))
+        }
+        views::rating::ItemEvent::RejectToggled => {
+            Message::Grid(grid_msg::Message::RejectFile(path))
+        }
         views::rating::ItemEvent::StarHover(star) => {
             Message::Grid(grid_msg::Message::StarHover(star))
         }
@@ -1376,9 +1388,9 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
     let select_item = state.media.item(cmp.select_index);
     let candidate_item = state.media.item(cmp.candidate_index);
     let active_pane = cmp.active_pane;
-    let active_item = match active_pane {
-        compare_msg::Pane::Select => select_item,
-        compare_msg::Pane::Candidate => candidate_item,
+    let (active_index, active_item) = match active_pane {
+        compare_msg::Pane::Select => (cmp.select_index, select_item),
+        compare_msg::Pane::Candidate => (cmp.candidate_index, candidate_item),
     };
     let active_path = active_item.path.clone();
 
@@ -1386,6 +1398,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         active_item.rating,
         active_item.color_label,
         state.hovered_star,
+        state.group_has_rating(active_index, -1),
     )
     .map(map_item_event.with(active_path));
 
@@ -1447,8 +1460,13 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
     let item = state.media.item(p.index);
     let item_path = item.path.clone();
 
-    let item_ctrl = views::rating::item_controls(item.rating, item.color_label, state.hovered_star)
-        .map(map_item_event.with(item_path));
+    let item_ctrl = views::rating::item_controls(
+        item.rating,
+        item.color_label,
+        state.hovered_star,
+        state.group_has_rating(p.index, -1),
+    )
+    .map(map_item_event.with(item_path));
 
     let top = views::preview::top_bar(
         item,
@@ -1756,8 +1774,8 @@ fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
         views::thumbnails::Event::Hover(idx) => {
             Message::Grid(grid_msg::Message::ThumbnailHover(idx))
         }
-        views::thumbnails::Event::Rated(path, rating) => {
-            Message::Grid(grid_msg::Message::FileRated(path, rating))
+        views::thumbnails::Event::RatingToggled(path, rating) => {
+            Message::Grid(grid_msg::Message::RatingToggled(path, rating))
         }
         views::thumbnails::Event::StarHover(star) => {
             Message::Grid(grid_msg::Message::StarHover(star))

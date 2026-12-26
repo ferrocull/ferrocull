@@ -60,7 +60,7 @@ The single **Media file** under the keyboard cursor, the one rating, labelling, 
 A run of consecutive **Media files**, each captured within a short threshold of the previous one, long enough that a pair alone never counts as a burst.
 *Avoid:* Sequence, series
 
-A collapsed burst behaves as one photo everywhere the grid's order is navigated, the **Preview** included: it is shown as its representative, the earliest-captured member, and rating, labelling or tagging any member applies to all of them.
+A collapsed burst behaves as one photo everywhere the grid's order is navigated, the **Preview** included: it is shown as its representative, the earliest-captured member, and rating, labelling or tagging any member applies to all of them. Clicking a star or a color label, or rejecting, gives every member that value, and clears it only when every member already has it.
 
 ### Preview
 The full-size single-photo view opened from the grid, navigating the same filtered, sorted order the grid shows.

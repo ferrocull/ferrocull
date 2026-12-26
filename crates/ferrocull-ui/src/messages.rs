@@ -77,10 +77,18 @@ pub(crate) mod grid {
         FileTagged(PathBuf),
         /// Keyboard -: explicitly untag file.
         FileUntagged(PathBuf),
+        /// Number key: sets the rating, never clears it by repetition.
         FileRated(PathBuf, i8),
+        /// Cmd/Ctrl+number key: sets the color label, `None` for no label.
         FileColorLabelSet(PathBuf, Option<ColorLabel>),
+        /// Click on a star: gives the whole group the rating, or clears it
+        /// when every frame of the group already has it.
+        RatingToggled(PathBuf, i8),
+        /// Click on a color swatch: toggles like [`Self::RatingToggled`].
+        ColorLabelToggled(PathBuf, ColorLabel),
         TagAll,
         UntagAll,
+        /// `X` key or reject button: toggles like [`Self::RatingToggled`].
         RejectFile(PathBuf),
         BurstToggled(Timestamp),
         /// Item the cursor sits over in the grid, `None` over no card.

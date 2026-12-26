@@ -89,6 +89,8 @@ pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message>
             }
         }
         grid::Message::FileRated(path, rating) => state.update_rating(&path, rating),
+        grid::Message::RatingToggled(path, rating) => state.toggle_rating(&path, rating),
+        grid::Message::ColorLabelToggled(path, label) => state.toggle_color_label(&path, label),
         grid::Message::FileColorLabelSet(path, color_label) => {
             state.update_color_label(&path, color_label);
         }
@@ -113,7 +115,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message>
             // being cleared; their stored tags must not outlive it.
             state.arrivals_window = ArrivalsWindow::Untag.only_during_scan(state.scan_in_flight());
         }
-        grid::Message::RejectFile(path) => state.handle_reject_file(&path),
+        grid::Message::RejectFile(path) => state.toggle_rating(&path, -1),
         grid::Message::BurstToggled(key) => {
             let target = state.media.burst_map()[&key][0];
             return state.toggle_burst(key, target);
@@ -1143,17 +1145,29 @@ impl Ferrocull {
             .collect()
     }
 
-    fn handle_reject_file(&mut self, path: &Path) {
+    /// Give an item and its burst/pair members `rating`, or clear them when
+    /// they all have it already.
+    fn toggle_rating(&mut self, path: &Path, rating: i8) {
         let idx = self
             .media
             .index_of(path)
             .expect("a rendered grid path must resolve to a media item");
-        let new_rating: i8 = if self.media.item(idx).rating == -1 {
-            0
-        } else {
-            -1
-        };
-        self.update_rating(path, new_rating);
+        let held = self.group_has_rating(idx, rating);
+        self.update_rating(path, if held { 0 } else { rating });
+    }
+
+    /// Give an item and its burst/pair members `label`, or clear them when
+    /// they all have it already.
+    fn toggle_color_label(&mut self, path: &Path, label: ColorLabel) {
+        let idx = self
+            .media
+            .index_of(path)
+            .expect("a rendered grid path must resolve to a media item");
+        let held = self
+            .group_of(idx)
+            .iter()
+            .all(|&member| self.media.item(member).color_label == Some(label));
+        self.update_color_label(path, (!held).then_some(label));
     }
 
     /// Update rating for an item and its burst/pair members.
@@ -1494,6 +1508,99 @@ mod tests {
         // Un-rejecting clears the rating but does not tag the frames again.
         send(&mut state, reject.clone());
         assert_round_trip(&mut state, reject, rated(-1), rated(0));
+    }
+
+    #[test]
+    fn a_toggle_covers_a_mixed_burst_then_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(REPRESENTATIVE).path.clone();
+        let label = CULLED.color_label.unwrap();
+        let rated = |rating| MIXED.map(|frame| CullingState { rating, ..frame });
+        let labelled = |color_label| {
+            MIXED.map(|frame| CullingState {
+                color_label,
+                ..frame
+            })
+        };
+        for (toggle, covered, cleared) in [
+            (
+                grid::Message::RatingToggled(path.clone(), CULLED.rating),
+                rated(CULLED.rating),
+                rated(0),
+            ),
+            (
+                grid::Message::ColorLabelToggled(path, label),
+                labelled(Some(label)),
+                labelled(None),
+            ),
+        ] {
+            assert_round_trip(&mut state, toggle.clone(), MIXED, covered);
+            send(&mut state, toggle.clone());
+            assert_round_trip(&mut state, toggle, covered, cleared);
+            send(&mut state, grid::Message::Undo);
+            assert_culling(&state, MIXED, "after undoing both toggles");
+        }
+    }
+
+    #[test]
+    fn rejecting_a_burst_with_a_rejected_representative_rejects_every_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let first = state.media.item(REPRESENTATIVE).clone();
+        send(&mut state, grid::Message::RejectFile(first.path.clone()));
+        for name in ["d", "e"] {
+            let mut item = first.clone();
+            item.path.set_file_name(name);
+            state.media.insert(item, &state.config.params());
+        }
+        let rejected = CullingState {
+            rating: -1,
+            ..PLAIN
+        };
+        // Tagged through an expanded burst, so only this frame holds the tag.
+        send(&mut state, grid::Message::FileFocused(path("d")));
+        send(&mut state, grid::Message::ToggleFocusedBurst);
+        send(&mut state, grid::Message::FileTagged(path("d")));
+        send(&mut state, grid::Message::ToggleFocusedBurst);
+        let tagged = CullingState {
+            tagged: true,
+            ..PLAIN
+        };
+        let mixed = [rejected, tagged, PLAIN];
+        assert_culling(&state, mixed, "before the change");
+
+        let reject = grid::Message::RejectFile(first.path);
+        assert_round_trip(&mut state, reject.clone(), mixed, [rejected; 3]);
+        send(&mut state, reject.clone());
+        assert_round_trip(&mut state, reject, [rejected; 3], [PLAIN; 3]);
+    }
+
+    #[test]
+    fn rejecting_a_mixed_raw_and_jpeg_pair_covers_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        add_frame(&mut state, "d.raw", 180);
+        send(&mut state, grid::Message::RejectFile(path("d.raw")));
+        add_frame(&mut state, "d.jpg", 180);
+        let params = state.config.params();
+        let paired = Some(path("d.jpg"));
+        state
+            .media
+            .mutate_item(3, &params, |raw| raw.jpeg_pair = paired);
+        let ratings = |app: &Ferrocull| [3, 4].map(|idx: usize| app.media.item(idx).rating);
+        assert_eq!(ratings(&state), [-1, 0], "before the change");
+
+        for (message, expected) in [
+            (grid::Message::RejectFile(path("d.raw")), [-1, -1]),
+            (grid::Message::RejectFile(path("d.raw")), [0, 0]),
+            (grid::Message::Undo, [-1, -1]),
+            (grid::Message::Undo, [-1, 0]),
+        ] {
+            let when = format!("after {message:?}");
+            send(&mut state, message);
+            assert_eq!(ratings(&state), expected, "{when}");
+        }
     }
 
     fn path(name: &str) -> PathBuf {

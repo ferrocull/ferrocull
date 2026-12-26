@@ -12,20 +12,19 @@ use crate::{
 /// Events emitted by star rating interactions.
 #[derive(Debug, Clone)]
 pub(crate) enum StarEvent {
-    Rated(i8),
+    Toggled(i8),
     Hover(Option<i8>),
 }
 
 pub(crate) fn color_label_row(
     current_label: Option<ColorLabel>,
     swatch_size: f32,
-) -> Element<'static, Option<ColorLabel>> {
+) -> Element<'static, ColorLabel> {
     let swatch_spacing = if swatch_size > 14.0 { 4.0 } else { 2.0 };
 
     let swatches = row(ColorLabel::ALL.iter().map(|&label| {
         let color = COLOR_LABELS[u8::from(label) as usize];
         let is_selected = current_label == Some(label);
-        let new_label = if is_selected { None } else { Some(label) };
 
         let radius = (swatch_size / 4.0).into();
         let border = if is_selected {
@@ -50,7 +49,7 @@ pub(crate) fn color_label_row(
                 ..Default::default()
             });
 
-        mouse_area(swatch).on_press(new_label).into()
+        mouse_area(swatch).on_press(label).into()
     }))
     .spacing(swatch_spacing);
 
@@ -81,10 +80,9 @@ pub(crate) fn star_rating_row(
             (crate::icons::star_outline(), empty_color)
         };
 
-        let new_rating = if i == current_rating { 0 } else { i };
         let star_text = symbol.size(font_size).color(color);
         mouse_area(star_text)
-            .on_press(StarEvent::Rated(new_rating))
+            .on_press(StarEvent::Toggled(i))
             .on_enter(StarEvent::Hover(Some(i)))
             .into()
     }))
@@ -97,41 +95,42 @@ pub(crate) fn star_rating_row(
 /// Events emitted by item editing controls (rating, color label, reject).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ItemEvent {
-    Rated(i8),
-    ColorLabelSet(Option<ColorLabel>),
-    Rejected,
+    RatingToggled(i8),
+    ColorLabelToggled(ColorLabel),
+    RejectToggled,
     StarHover(Option<i8>),
 }
 
 /// Reusable item editing controls: star rating, color label swatches, reject button.
 /// Returns a row element. The parent adds the item's path via `.map()`.
+/// `unrejects` says whether a press on the reject button clears the rejection.
 pub(crate) fn item_controls(
     rating: i8,
     color_label: Option<ColorLabel>,
     hovered_star: Option<i8>,
+    unrejects: bool,
 ) -> Element<'static, ItemEvent> {
     let palette = crate::theme::palette();
-    let is_rejected = rating == -1;
 
     let rating_widget = star_rating_row(rating, hovered_star, 18.0, palette.background.weak.text)
         .map(|e| match e {
-            StarEvent::Rated(r) => ItemEvent::Rated(r),
+            StarEvent::Toggled(r) => ItemEvent::RatingToggled(r),
             StarEvent::Hover(s) => ItemEvent::StarHover(s),
         });
 
-    let color_widget = color_label_row(color_label, 14.0).map(ItemEvent::ColorLabelSet);
+    let color_widget = color_label_row(color_label, 14.0).map(ItemEvent::ColorLabelToggled);
 
-    let reject_style: fn(&iced::Theme, button::Status) -> button::Style = if is_rejected {
+    let reject_style: fn(&iced::Theme, button::Status) -> button::Style = if unrejects {
         styles::danger_button
     } else {
         styles::secondary_button
     };
     // No explicit ink: each style supplies its own readable text_color (white on
     // the danger fill when rejected, base text on the secondary fill otherwise).
-    let reject_btn = button(text(if is_rejected { "Unmark" } else { "Reject (X)" }).size(11))
+    let reject_btn = button(text(if unrejects { "Unmark" } else { "Reject (X)" }).size(11))
         .padding([6, 12])
         .style(reject_style)
-        .on_press(ItemEvent::Rejected);
+        .on_press(ItemEvent::RejectToggled);
 
     row![
         rating_widget,
