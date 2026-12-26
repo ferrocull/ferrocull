@@ -10,15 +10,15 @@ use std::sync::{Condvar, Mutex};
 
 pub(crate) const GIB: usize = 1024 * 1024 * 1024;
 
-/// Files read whole by the thread that decodes them: RAW files searched past
-/// their head, and all previews. Photos that a scan queues for decoding must
-/// not take from it: they would hold memory that decode threads wait for, and
-/// need those threads to release it. Fits two of the largest photos, or the
-/// first reads of 15 RAW files; a larger RAW file runs alone.
+/// What the thread that decodes a file holds of it: a window of a RAW file
+/// searched past its head, an embedded JPEG that this window does not hold, and
+/// any file that a preview is made from. Photos that a scan queues for decoding
+/// must not take from it: they would hold memory that decode threads wait for,
+/// and need those threads to release it. Fits two of the largest photos.
 pub(crate) static FILE_BODIES: MemoryBudget = MemoryBudget::new(GIB);
 
 /// Pixels of images decoded at full size, with the buffers of the decoder, and
-/// then their converted or rotated copy. Fits 512 MiB of gray pixels, the limit
+/// then their converted or resized copy. Fits 512 MiB of gray pixels, the limit
 /// of the `image` crate, and three times that as RGB, or 1 GiB of a TIFF twice.
 /// The few images that need more run alone.
 pub(crate) static PIXELS: MemoryBudget = MemoryBudget::new(2 * GIB);
@@ -92,6 +92,11 @@ impl MemoryBudget {
             bytes,
         }
     }
+
+    fn release(&self, bytes: usize) {
+        self.state.lock().expect("memory budget lock poisoned").free += bytes;
+        self.changed.notify_all();
+    }
 }
 
 /// Part of a [`MemoryBudget`], given back on drop.
@@ -101,14 +106,20 @@ pub(crate) struct Reservation<'a> {
     bytes: usize,
 }
 
+impl Reservation<'_> {
+    /// Give back all but `bytes`, once no more than that is still held.
+    pub(crate) fn shrink_to(&mut self, bytes: usize) {
+        #[cfg(test)]
+        tests::record(self.budget, bytes);
+        let released = self.bytes.saturating_sub(bytes);
+        self.bytes -= released;
+        self.budget.release(released);
+    }
+}
+
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        self.budget
-            .state
-            .lock()
-            .expect("memory budget lock poisoned")
-            .free += self.bytes;
-        self.budget.changed.notify_all();
+        self.budget.release(self.bytes);
     }
 }
 
@@ -143,7 +154,7 @@ pub(crate) mod tests {
     }
 
     /// Run `work` on this thread, and return its result with the bytes of each
-    /// reservation that it made from `budget`. Unlike the free bytes of a
+    /// reservation that it made from `budget` or shrunk one to. Unlike the free bytes of a
     /// shared budget, they do not depend on the tests running next to it.
     pub(crate) fn reservations_of<T>(
         budget: &MemoryBudget,
@@ -200,6 +211,19 @@ pub(crate) mod tests {
             assert!(!worker.is_finished(), "did not wait for the whole budget");
             drop(held);
         });
+    }
+
+    #[test]
+    fn a_shrunk_reservation_gives_back_the_rest_once() {
+        let budget = MemoryBudget::new(10);
+        // Takes the whole budget, which is less than it asks for.
+        let mut held = budget.reserve(20);
+        for (bytes, free) in [(15, 0), (4, 6), (8, 6)] {
+            held.shrink_to(bytes);
+            assert_eq!(budget.free(), free, "shrunk to {bytes}");
+        }
+        drop(held);
+        assert_eq!(budget.free(), 10);
     }
 
     #[test]

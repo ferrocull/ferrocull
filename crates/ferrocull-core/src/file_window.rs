@@ -20,9 +20,9 @@ pub(crate) struct FileWindow<'a> {
 }
 
 impl<'a> FileWindow<'a> {
-    /// `head` is what was already read from the start of `file`. Holds at most
-    /// `limit` bytes, and always the last half of that; `limit` is at least
-    /// twice [`CHUNK_SIZE`].
+    /// `head` is what was already read from the start of `file`.
+    /// [`Self::read_chunk`] holds at most `limit` bytes, and keeps the last half
+    /// of that when it drops any; `limit` is at least twice [`CHUNK_SIZE`].
     pub(crate) const fn new(head: Vec<u8>, file: &'a mut File, limit: usize) -> Self {
         Self {
             file,
@@ -41,18 +41,25 @@ impl<'a> FileWindow<'a> {
         self.start
     }
 
-    /// Offset of the end of [`Self::data`] in the file.
-    pub(crate) const fn end(&self) -> usize {
+    const fn end(&self) -> usize {
         self.start + self.data.len()
+    }
+
+    /// Take memory for all that the window may hold in one allocation. The
+    /// system backs only the pages that are written, and gets them all back
+    /// when it is freed, while the allocator keeps some of what is freed as a
+    /// buffer grows step by step.
+    pub(crate) fn reserve_all(&mut self) -> io::Result<()> {
+        self.data
+            .try_reserve_exact(self.limit.saturating_sub(self.data.len()))?;
+        Ok(())
     }
 
     /// Add the next bytes of the file, dropping the first half if they would
     /// not fit. Returns false at the end of the file.
     pub(crate) fn read_chunk(&mut self) -> io::Result<bool> {
         if self.data.len() + CHUNK_SIZE > self.limit {
-            let dropped = self.data.len() - self.limit.div_ceil(2);
-            self.data.drain(..dropped);
-            self.start += dropped;
+            self.drop_before(self.end() - self.limit.div_ceil(2));
         }
         if self.data.capacity() - self.data.len() < CHUNK_SIZE {
             let more = self.data.len().max(CHUNK_SIZE);
@@ -65,22 +72,32 @@ impl<'a> FileWindow<'a> {
         Ok(read > 0)
     }
 
-    /// Release what is held and go back to the start of the file.
-    pub(crate) fn restart(&mut self) -> io::Result<()> {
+    /// Drop the bytes before `offset`, which is within the window or at its end.
+    pub(crate) fn drop_before(&mut self, offset: usize) {
+        self.data.drain(..offset - self.start);
+        self.start = offset;
+    }
+
+    /// Release what is held, and read on from `offset`.
+    pub(crate) fn restart_at(&mut self, offset: usize) -> io::Result<()> {
         self.data = Vec::new();
-        self.start = 0;
-        self.file.rewind()
+        self.start = offset;
+        self.file.seek(SeekFrom::Start(offset as u64))?;
+        Ok(())
+    }
+
+    /// Whether all bytes at `range` are held.
+    pub(crate) const fn holds(&self, range: &Range<usize>) -> bool {
+        self.start <= range.start && range.end <= self.end()
     }
 
     /// The bytes at `range`. If they are no longer held, reads them again in
     /// place of what is, after which [`Self::read_chunk`] continues from there.
     pub(crate) fn bytes(&mut self, range: Range<usize>) -> io::Result<&[u8]> {
-        if range.start < self.start || range.end > self.end() {
-            self.data = Vec::new();
+        if !self.holds(&range) {
+            self.restart_at(range.start)?;
             self.data.try_reserve_exact(range.len())?;
             self.data.resize(range.len(), 0);
-            self.start = range.start;
-            self.file.seek(SeekFrom::Start(range.start as u64))?;
             self.file.read_exact(&mut self.data)?;
         }
         Ok(&self.data[range.start - self.start..range.end - self.start])
@@ -129,6 +146,18 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_took_its_memory_keeps_to_it() {
+        let (_, mut file) = numbered(5 * CHUNK_SIZE);
+        let limit = 2 * CHUNK_SIZE;
+        let mut window = FileWindow::new(vec![0; 1000], &mut file, limit);
+        window.reserve_all().expect("reserve");
+        let taken = window.data.as_ptr();
+        while window.read_chunk().expect("read chunk") {}
+        assert_eq!(window.data.capacity(), limit);
+        assert_eq!(window.data.as_ptr(), taken);
+    }
+
+    #[test]
     fn dropped_bytes_are_read_again() {
         let (content, mut file) = numbered(5 * CHUNK_SIZE);
         let mut window = FileWindow::new(Vec::new(), &mut file, 2 * CHUNK_SIZE);
@@ -144,6 +173,26 @@ mod tests {
             window.into_bytes(20..400).expect("take bytes"),
             &content[20..400]
         );
+    }
+
+    #[test]
+    fn a_window_reads_on_after_a_drop_or_a_restart() {
+        let (content, mut file) = numbered(2 * CHUNK_SIZE + 2000);
+        let mut window = FileWindow::new(Vec::new(), &mut file, 2 * CHUNK_SIZE);
+        window.read_chunk().expect("read chunk");
+        window.drop_before(1000);
+        window.read_chunk().expect("read chunk");
+        assert_eq!(window.data(), &content[1000..2 * CHUNK_SIZE]);
+
+        window.restart_at(2000).expect("restart");
+        assert_eq!(window.data.capacity(), 0);
+        window.read_chunk().expect("read chunk");
+        assert_eq!(window.data(), &content[2000..2000 + CHUNK_SIZE]);
+
+        window.drop_before(window.end());
+        assert_eq!(window.data(), b"");
+        window.read_chunk().expect("read chunk");
+        assert_eq!(window.data(), &content[2000 + CHUNK_SIZE..]);
     }
 
     #[test]
