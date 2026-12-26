@@ -12,6 +12,10 @@ symptoms:
   - A smaller read window makes a RAW scan slower
 root_cause: memory_accounting
 resolution_type: code_fix
+applies_when:
+  - Changing how much memory a decode reserves, or how long it holds it
+  - Changing the window through which a RAW file is searched
+  - Changing how a large buffer grows
 tags: [memory-budget, reservation, raw, preview, benchmark, allocator]
 ---
 
