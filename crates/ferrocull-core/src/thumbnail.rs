@@ -168,8 +168,8 @@ pub fn extract_largest_preview(path: &Path) -> Result<Vec<u8>, Error> {
                 .take(FORMAT_HEAD_SIZE)
                 .read_to_end(&mut head)
                 .map_err(io_error)?;
-            // The caller decodes the bytes returned here, by their content too.
-            let checked = check_format(&head, &mut BufReader::new(&file))?;
+            // A file that cannot be decoded is not read whole.
+            check_format(&head, &mut BufReader::new(&file))?;
             file.rewind().map_err(io_error)?;
             if !is_read_whole(size, &head) {
                 let mut file = BufReader::new(file);
@@ -179,7 +179,27 @@ pub fn extract_largest_preview(path: &Path) -> Result<Vec<u8>, Error> {
             let body = bounded_read::size_within(&file, MAX_PHOTO_SIZE).map_err(io_error)?;
             FILE_BODIES.with(body, || {
                 let mut data = Vec::new();
-                bounded_read::read_rest(&mut file, &mut data, MAX_PHOTO_SIZE).map_err(io_error)?;
+                // One byte more tells whether the file goes on.
+                data.try_reserve_exact(body + 1)
+                    .map_err(|e| io_error(e.into()))?;
+                (&mut file)
+                    .take(body as u64 + 1)
+                    .read_to_end(&mut data)
+                    .map_err(io_error)?;
+                if data.len() > body {
+                    // What it has grown by is not in the reservation.
+                    if bounded_read::size_within(&file, MAX_PHOTO_SIZE).map_err(io_error)? > body {
+                        return Err(Error::ChangedWhileRead);
+                    }
+                    // The filesystem reports too small a size.
+                    bounded_read::read_rest(&mut file, &mut data, MAX_PHOTO_SIZE)
+                        .map_err(io_error)?;
+                }
+                // Only what was read counts from here on.
+                drop(file);
+                // The caller decodes the bytes returned here, by their content
+                // too, and they may not be the ones checked on disk.
+                let checked = check_format(&data, &mut io::Cursor::new(&data))?;
                 match Orientation::of(&data) {
                     Orientation::Normal if checked.is_safe_as_is => Ok(data),
                     orientation => reorient_bytes(&data, orientation),
@@ -662,7 +682,7 @@ mod tests {
     use super::{decode::PNG_METADATA_MEMORY, raw_preview::tests::displayable_dimensions, *};
     use crate::memory_budget::{
         COEFFICIENTS, PIXELS,
-        tests::{reservations_of, reserved_by},
+        tests::{on_next_reserve, reservations_of, reserved_by},
     };
 
     #[test]
@@ -1037,9 +1057,12 @@ mod tests {
         ] {
             let data = [start, &[0; 100]].concat();
             let expected = format!("a photo cannot be in the {format} format");
+            let (preview, reserved) =
+                reservations_of(&FILE_BODIES, || preview_of("IMG_0001.JPG", &data));
+            assert!(reserved.is_empty(), "{format} is read whole");
             for result in [
                 generate_photo_thumbnail(&data, Orientation::Normal, 32),
-                preview_of("IMG_0001.JPG", &data),
+                preview,
             ] {
                 let error = result.expect_err("accept another format");
                 assert_eq!(error.to_string(), expected);
@@ -1319,7 +1342,7 @@ mod tests {
     }
 
     /// A gray TIFF of `size` in tiles of `tile`, which all hold the same `jpeg`.
-    fn tiff_with_jpeg_tiles(size: (u32, u32), tile: (u32, u32), jpeg: &[u8]) -> Vec<u8> {
+    pub(super) fn tiff_with_jpeg_tiles(size: (u32, u32), tile: (u32, u32), jpeg: &[u8]) -> Vec<u8> {
         let tiles = size.0.div_ceil(tile.0) * size.1.div_ceil(tile.1);
         assert!(tiles > 1, "one tile has its offset in the table");
         let after = tiff_data_offset(10);
@@ -1926,8 +1949,67 @@ mod tests {
             }
         }
         let (preview, reserved) = reserved_by(&FILE_BODIES, || preview_of("IMG_0001.JPG", &jpeg));
-        preview.expect("read preview");
+        let preview = preview.expect("read preview");
         assert_eq!(reserved, jpeg.len());
+        assert!(preview.capacity() <= reserved + 1, "the buffer grew");
+    }
+
+    /// The preview of a file that holds `before` when it is first checked, and
+    /// `after` when it is read whole.
+    fn preview_of_rewritten(before: &[u8], after: Vec<u8>) -> Result<Vec<u8>, Error> {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("IMG_0001.JPG");
+        fs::write(&path, before).expect("write fixture");
+        on_next_reserve(&FILE_BODIES, {
+            let path = path.clone();
+            move || fs::write(path, after).expect("rewrite fixture")
+        });
+        extract_largest_preview(&path)
+    }
+
+    #[test]
+    fn a_rewritten_photo_is_previewed_by_what_was_read() {
+        let mut before = real_jpeg(64, 48);
+        before.resize(4096, 0);
+
+        let other = real_jpeg(48, 64);
+        let preview = preview_of_rewritten(&before, other.clone()).expect("preview a jpeg");
+        assert_eq!(preview, other);
+
+        let error = preview_of_rewritten(&before, b"GIF89a".to_vec()).expect_err("preview a gif");
+        assert!(
+            matches!(error, Error::NotAPhotoFormat(ImageFormat::Gif)),
+            "{error}"
+        );
+
+        // Its strips are compressed in a way that has it encoded again.
+        let tiff = tiff_with_shared_streams(2, 1);
+        assert!(tiff.len() <= before.len(), "{} bytes", tiff.len());
+        let encoded = preview_of_rewritten(&before, tiff).expect("preview a tiff");
+        assert!(is_jpeg_magic(&encoded), "returned as it is");
+    }
+
+    #[test]
+    fn a_photo_that_outgrows_its_reservation_is_an_error() {
+        let before = real_jpeg(64, 48);
+        let after = [before.clone(), vec![0]].concat();
+        let error = preview_of_rewritten(&before, after).expect_err("read a longer file");
+        assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+    }
+
+    /// Files under `/proc` report a size of zero whatever they hold.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_photo_longer_than_its_reported_size_is_previewed_whole() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("IMG_0001.JPG");
+        // Holds the name of this thread, and a line feed.
+        let comm = "/proc/thread-self/comm";
+        fs::write(comm, b"\xFF\xD8\xFF\xE0rest").expect("name thread");
+        std::os::unix::fs::symlink(comm, &path).expect("link fixture");
+
+        let preview = extract_largest_preview(&path).expect("preview a jpeg");
+        assert_eq!(preview, b"\xFF\xD8\xFF\xE0rest\n");
     }
 
     #[test]
