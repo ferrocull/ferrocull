@@ -2143,7 +2143,17 @@ fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
-    use super::ArrivalsWindow;
+    use std::{path::PathBuf, time::Duration};
+
+    use ferrocull_devices::DeviceEvent;
+    use tokio::{
+        sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        time::{Instant, sleep},
+    };
+
+    use super::{
+        ArrivalsWindow, DEVICE_EVENT_BURST_LIMIT, DEVICE_EVENT_QUIET_WINDOW, absorb_burst,
+    };
 
     #[test]
     fn an_all_command_with_no_scan_in_flight_opens_no_window() {
@@ -2180,5 +2190,72 @@ mod tests {
                 assert!(!ArrivalsWindow::Untag.tag_for_arrival(stored, is_ingested));
             }
         }
+    }
+
+    fn unplugged(device: &str) -> DeviceEvent {
+        DeviceEvent::Removed {
+            device_path: PathBuf::from(device),
+        }
+    }
+
+    /// Runs `absorb_burst` and returns how long it took on the paused clock.
+    async fn time_absorbed(rx: &mut UnboundedReceiver<DeviceEvent>) -> Duration {
+        let start = Instant::now();
+        absorb_burst(rx).await;
+        start.elapsed()
+    }
+
+    /// The events span more than one quiet window, so absorbing them all
+    /// needs the window to restart on each.
+    #[tokio::test(start_paused = true)]
+    async fn a_device_event_burst_ends_once_the_channel_falls_quiet() {
+        let (tx, mut rx) = unbounded_channel();
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                sleep(DEVICE_EVENT_QUIET_WINDOW * 3 / 4).await;
+                tx.send(unplugged("burst")).expect("receiver dropped");
+            }
+            sleep(DEVICE_EVENT_QUIET_WINDOW * 2).await;
+            tx.send(unplugged("later")).expect("receiver dropped");
+        });
+
+        absorb_burst(&mut rx).await;
+
+        let next = rx.recv().await.expect("sender dropped");
+        assert!(
+            matches!(&next, DeviceEvent::Removed { device_path } if device_path == "later"),
+            "left {next:?} in the channel"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_event_burst_that_never_falls_quiet_ends_at_the_limit() {
+        let (tx, mut rx) = unbounded_channel();
+        let sender = tokio::spawn(async move {
+            loop {
+                sleep(DEVICE_EVENT_QUIET_WINDOW / 2).await;
+                tx.send(unplugged("burst")).expect("receiver dropped");
+            }
+        });
+
+        let absorbed = tokio::time::timeout(DEVICE_EVENT_BURST_LIMIT * 2, time_absorbed(&mut rx))
+            .await
+            .expect("burst absorbed past its limit");
+        sender.abort();
+
+        assert!(
+            absorbed >= DEVICE_EVENT_BURST_LIMIT,
+            "ended at {absorbed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_event_burst_ends_when_the_channel_closes() {
+        let (tx, mut rx): (UnboundedSender<DeviceEvent>, _) = unbounded_channel();
+        tx.send(unplugged("burst")).expect("receiver dropped");
+        drop(tx);
+
+        assert_eq!(time_absorbed(&mut rx).await, Duration::ZERO);
+        assert!(rx.recv().await.is_none(), "event left in the channel");
     }
 }
