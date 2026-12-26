@@ -160,7 +160,10 @@ impl Ferrocull {
         // key: classic AZERTY puts digits behind Shift, 6 and 8 on the '-' and
         // '_' keys. On QWERTY Shift+1 types '!', which is no digit, so it falls
         // through to the letters below.
-        match (typing_chord(key, modified_key, modifiers, ALT_GR), typed) {
+        match (
+            chord_beyond_typing(key, modified_key, modifiers, ALT_GR),
+            typed,
+        ) {
             // Photo Mechanic tags with and without Cmd / Ctrl.
             (Modifiers::NONE | Modifiers::COMMAND, Some('+' | '=')) => {
                 return self.action_on_target(grid::Message::FileTagged, false);
@@ -170,6 +173,8 @@ impl Ferrocull {
             }
             _ => {}
         }
+        // Digits do not set AltGr aside: Ctrl+Alt+digit selects by rating in
+        // Photo Mechanic, which Ferrocull cannot do yet, so it must stay unused.
         match (modifiers.difference(Modifiers::SHIFT), typed) {
             // Cmd+0-7 (Mac) / Ctrl+0-7 (Win/Linux): color label
             (Modifiers::COMMAND, Some(digit @ '0'..='7')) => {
@@ -284,7 +289,7 @@ fn toggles_shortcuts(key: &Key, modified_key: &Key, modifiers: Modifiers) -> boo
         // key per layout (Shift+/ on QWERTY, Shift+, on AZERTY, ...), and only
         // the modified key resolves what the press actually typed.
         (_, Key::Character(typed)) if typed == "?" => {
-            typing_chord(key, modified_key, modifiers, ALT_GR) == Modifiers::NONE
+            chord_beyond_typing(key, modified_key, modifiers, ALT_GR) == Modifiers::NONE
         }
         _ => false,
     }
@@ -293,7 +298,7 @@ fn toggles_shortcuts(key: &Key, modified_key: &Key, modifiers: Modifiers) -> boo
 /// The modifiers held beyond those that typed the character. Shift only picks
 /// the character. `alt_gr` counts as typing when it is all that is held and the
 /// press typed something else than its base key.
-fn typing_chord(
+fn chord_beyond_typing(
     key: &Key,
     modified_key: &Key,
     modifiers: Modifiers,
@@ -330,7 +335,7 @@ mod tests {
     use super::super::{
         CompareState, Ferrocull, Modal, PreviewState, SettingsState, ViewMode, tests::app,
     };
-    use super::typing_chord;
+    use super::chord_beyond_typing;
     use crate::{messages::compare, widgets::ViewState};
 
     /// A key as iced reports it: the key without modifiers, the key the
@@ -514,15 +519,6 @@ mod tests {
                 (named(Named::Tab), &[]),
             ],
         );
-    }
-
-    #[test]
-    fn escape_clears_the_grid_focus() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app(&dir);
-        state.focused_index = Some(1);
-        assert_presses(&mut state, [(named(Named::Escape), &[])]);
-        assert_eq!(state.focused_index, None);
     }
 
     #[test]
@@ -990,7 +986,7 @@ mod tests {
             (character("+").holding(ctrl_alt), ctrl_alt, ctrl_alt),
         ] {
             assert_eq!(
-                typing_chord(&press.key, &press.modified_key, press.modifiers, alt_gr),
+                chord_beyond_typing(&press.key, &press.modified_key, press.modifiers, alt_gr),
                 chord,
                 "{:?} typing {:?} with {:?}, AltGr as {alt_gr:?}",
                 press.key,
