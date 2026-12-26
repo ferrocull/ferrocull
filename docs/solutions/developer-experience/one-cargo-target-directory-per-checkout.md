@@ -27,6 +27,8 @@ Sharing one `CARGO_TARGET_DIR` between checkouts looks like it can only cost reb
 
 Use one target directory per checkout. Cargo's default, `target/` inside the checkout, already does this. When `CARGO_TARGET_DIR` is set, give it a different value in each checkout.
 
+A directory that two checkouts have already shared can still hold the other one's binaries. Run `cargo clean` on it before one of them keeps using it.
+
 ## Why This Matters
 
 Cargo gives a workspace crate the same artifact name in every checkout, and tells whether its sources changed by comparing their modification times with the last build. If checkout B's files are older than a build made from checkout A, cargo treats A's artifacts as B's. It prints `Finished` with no `Compiling` or `Checking` line for the crate, and no warning.
