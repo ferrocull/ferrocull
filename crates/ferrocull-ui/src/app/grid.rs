@@ -1163,11 +1163,11 @@ impl Ferrocull {
             .index_of(path)
             .expect("a rendered grid path must resolve to a media item");
 
-        if self.media.item(idx).rating == rating {
+        let group = self.group_of(idx);
+        if group.iter().all(|&m| self.media.item(m).rating == rating) {
             return;
         }
 
-        let group = self.group_of(idx);
         let changes: Vec<(usize, i8, i8)> = group
             .iter()
             .map(|&member| (member, self.media.item(member).rating, rating))
@@ -1205,11 +1205,14 @@ impl Ferrocull {
             .index_of(path)
             .expect("a rendered grid path must resolve to a media item");
 
-        if self.media.item(idx).color_label == color_label {
+        let group = self.group_of(idx);
+        if group
+            .iter()
+            .all(|&m| self.media.item(m).color_label == color_label)
+        {
             return;
         }
 
-        let group = self.group_of(idx);
         let changes: Vec<(usize, Option<ColorLabel>, Option<ColorLabel>)> = group
             .iter()
             .map(|&member| (member, self.media.item(member).color_label, color_label))
@@ -1403,6 +1406,54 @@ mod tests {
                 ..frame
             }),
         );
+    }
+
+    #[test]
+    fn rating_a_mixed_burst_with_its_representatives_rating_covers_every_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(REPRESENTATIVE).path.clone();
+        let rating = CULLED.rating;
+        assert_round_trip(
+            &mut state,
+            grid::Message::FileRated(path, rating),
+            MIXED,
+            MIXED.map(|frame| CullingState { rating, ..frame }),
+        );
+    }
+
+    #[test]
+    fn labelling_a_mixed_burst_with_its_representatives_label_covers_every_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(REPRESENTATIVE).path.clone();
+        let color_label = CULLED.color_label;
+        assert_round_trip(
+            &mut state,
+            grid::Message::FileColorLabelSet(path, color_label),
+            MIXED,
+            MIXED.map(|frame| CullingState {
+                color_label,
+                ..frame
+            }),
+        );
+    }
+
+    /// A recorded no-op would take the undo that should restore the burst.
+    #[test]
+    fn repeating_a_value_the_whole_burst_holds_records_no_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let path = state.media.item(REPRESENTATIVE).path.clone();
+        for message in [
+            grid::Message::FileRated(path.clone(), 5),
+            grid::Message::FileColorLabelSet(path, Some(ColorLabel::Green)),
+        ] {
+            send(&mut state, message.clone());
+            send(&mut state, message);
+            send(&mut state, grid::Message::Undo);
+            assert_culling(&state, MIXED, "after one undo");
+        }
     }
 
     /// The burst starts partly tagged, so each direction must put back only
