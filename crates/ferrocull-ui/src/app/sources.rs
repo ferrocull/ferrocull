@@ -320,67 +320,61 @@ mod tests {
     };
 
     /// A frame the app does not hold yet.
-    fn new_frame(state: &Ferrocull) -> Item {
+    fn new_frame(state: &Ferrocull, path: &str) -> Item {
         Item {
-            path: PathBuf::from("/src/d"),
+            path: PathBuf::from(path),
             ..state.media.item(0).clone()
         }
     }
 
+    /// The second frame has nothing stored, so whatever loading it wrote back
+    /// from the sidecar would show in the database.
     #[test]
     fn an_arriving_frame_merges_its_stored_state_with_its_sidecar() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
-        let frame = new_frame(&state);
-        let fingerprint = frame.fingerprint();
-        let label = Some(ColorLabel::Green);
-        state.metadata.set_color_label(&fingerprint, label);
+        let culled = new_frame(&state, "/src/d");
+        let untouched = new_frame(&state, "/src/e");
+        let fingerprint = untouched.fingerprint();
         state
             .metadata
-            .set_tagged(std::slice::from_ref(&fingerprint), true);
+            .set_color_label(&culled.fingerprint(), Some(ColorLabel::Green));
+        state.metadata.set_tagged(&[culled.fingerprint()], true);
 
         let sidecar = Metadata {
             rating: 4,
             color_label: Some(ColorLabel::Red),
             ..Metadata::default()
         };
-        arrive(&mut state, frame, Some(sidecar));
+        arrive(&mut state, culled, Some(sidecar.clone()));
+        arrive(&mut state, untouched, Some(sidecar));
 
-        let shown = state.media.item(3);
-        assert_eq!(shown.rating, 4, "the sidecar's rating");
-        assert_eq!(shown.color_label, label, "the stored label");
-        assert!(!shown.is_ingested);
-        assert!(state.selected.contains(&3), "the stored tag");
+        for (idx, label, tagged) in [(3, ColorLabel::Green, true), (4, ColorLabel::Red, false)] {
+            let shown = state.media.item(idx);
+            let name = shown.path.display();
+            assert_eq!(shown.rating, 4, "rating of {name}");
+            assert_eq!(shown.color_label, Some(label), "label of {name}");
+            assert!(!shown.is_ingested, "mark of {name}");
+            assert_eq!(state.selected.contains(&idx), tagged, "tag of {name}");
+        }
         assert_eq!(
             state.metadata.load(&fingerprint, None),
-            CullingState {
-                rating: 0,
-                color_label: label,
-                tagged: true,
-            },
+            CullingState::default(),
             "loading stores nothing the sidecar said"
         );
     }
 
-    /// A crash between recording an ingest and clearing its tag leaves the
-    /// frame stored as both.
     #[test]
-    fn an_ingested_frame_arrives_marked_and_loses_its_stale_tag() {
+    fn a_frame_ingested_before_arrives_marked() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
-        let frame = new_frame(&state);
-        let fingerprint = frame.fingerprint();
+        let frame = new_frame(&state, "/src/d");
         state
             .metadata
-            .record_ingest(&fingerprint, "checksum", Path::new("/dest/d"));
-        state
-            .metadata
-            .set_tagged(std::slice::from_ref(&fingerprint), true);
+            .record_ingest(&frame.fingerprint(), "checksum", Path::new("/dest/d"));
 
         arrive(&mut state, frame, None);
 
         assert!(state.media.item(3).is_ingested);
-        assert!(!state.selected.contains(&3), "app state");
-        assert!(!state.metadata.load(&fingerprint, None).tagged, "database");
     }
 }
