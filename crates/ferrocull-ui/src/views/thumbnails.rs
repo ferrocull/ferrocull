@@ -36,7 +36,7 @@ use crate::{
 enum CellEvent {
     Clicked,
     DoubleClicked,
-    Rated(i8),
+    RatingToggled(i8),
     StarHover(Option<i8>),
     BurstToggle(Timestamp),
 }
@@ -48,7 +48,7 @@ pub(crate) enum Event {
     CellDoubleClicked(usize),
     /// Item the cursor sits over, or `None` when it is over no card.
     Hover(Option<usize>),
-    Rated(PathBuf, i8),
+    RatingToggled(PathBuf, i8),
     StarHover(Option<i8>),
     BurstToggle(Timestamp),
     /// Wheel scrolled over the grid — the parent snaps row-by-row.
@@ -811,7 +811,7 @@ pub(crate) fn thumbnail_grid<'a>(
             card.map(move |e| match e {
                 CellEvent::Clicked => Event::CellClicked(path.clone()),
                 CellEvent::DoubleClicked => Event::CellDoubleClicked(idx),
-                CellEvent::Rated(r) => Event::Rated(path.clone(), r),
+                CellEvent::RatingToggled(r) => Event::RatingToggled(path.clone(), r),
                 CellEvent::StarHover(s) => Event::StarHover(s),
                 CellEvent::BurstToggle(key) => Event::BurstToggle(key),
             })
@@ -1131,7 +1131,7 @@ fn bottom_info_overlay(
     // On the fixed dark info bar every glyph uses the explicit badge ink —
     // theme text would go dark-on-dark in the light theme.
     let stars = star_rating_row(rating, hovered_star, 12.0, colors::BADGE_TEXT).map(|e| match e {
-        StarEvent::Rated(r) => CellEvent::Rated(r),
+        StarEvent::Toggled(r) => CellEvent::RatingToggled(r),
         StarEvent::Hover(s) => CellEvent::StarHover(s),
     });
     let name = text(filename).size(11).color(colors::BADGE_TEXT);
