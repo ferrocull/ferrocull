@@ -377,7 +377,10 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::memory_budget::{PIXELS, tests::reserved_by};
+    use crate::memory_budget::{
+        PIXELS,
+        tests::{on_next_reserve, reserved_by},
+    };
 
     struct TestFile {
         path: PathBuf,
@@ -623,6 +626,37 @@ mod tests {
             decode.join().expect("decode panicked");
         });
         assert_eq!(bodies.free(), bodies.total());
+    }
+
+    #[test]
+    fn a_photo_that_grows_is_read_whole_within_its_reservation() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let path = dir.path().join("IMG_0001.JPG");
+        write_jpeg(&path);
+        let grown = 3 * INITIAL_READ;
+
+        let bodies = MemoryBudget::new(PHOTO_BODY_MEMORY);
+        on_next_reserve(&bodies, {
+            let path = path.clone();
+            move || {
+                File::options()
+                    .write(true)
+                    .open(path)
+                    .and_then(|file| file.set_len(grown as u64))
+                    .expect("extend test jpeg");
+            }
+        });
+        let read = read_stage(TestFile { path }, None, &bodies, &|_| {}).expect("read the photo");
+        let Body::Photo { ref data, .. } = read.body else {
+            panic!("the photo is not in memory");
+        };
+        assert_eq!(data.len(), grown);
+        assert_eq!(bodies.total() - bodies.free(), grown);
+        decode_stage(read, 32, None, &|event: Event<TestFile>| {
+            if let Event::ThumbnailReady { result, .. } = event {
+                result.expect("decode test jpeg");
+            }
+        });
     }
 
     #[test]

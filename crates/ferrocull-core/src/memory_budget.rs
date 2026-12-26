@@ -74,7 +74,10 @@ impl MemoryBudget {
     pub(crate) fn reserve(&self, bytes: usize) -> Reservation<'_> {
         let bytes = bytes.min(self.total);
         #[cfg(test)]
-        tests::record(self, bytes);
+        {
+            tests::record(self, bytes);
+            tests::run_on_reserve(self);
+        }
         let mut state = self.state.lock().expect("memory budget lock poisoned");
         let number = state.next;
         state.next += 1;
@@ -143,6 +146,26 @@ pub(crate) mod tests {
     thread_local! {
         /// What this thread reserved: the address of the budget, and the bytes.
         static RESERVED: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    type OnReserve = (usize, Box<dyn FnOnce()>);
+
+    thread_local! {
+        static ON_RESERVE: RefCell<Option<OnReserve>> = const { RefCell::new(None) };
+    }
+
+    /// Run `action` when this thread next reserves from `budget`, before it gets
+    /// the memory.
+    pub(crate) fn on_next_reserve(budget: &MemoryBudget, action: impl FnOnce() + 'static) {
+        ON_RESERVE.set(Some((address(budget), Box::new(action))));
+    }
+
+    pub(super) fn run_on_reserve(budget: &MemoryBudget) {
+        let action =
+            ON_RESERVE.with_borrow_mut(|next| next.take_if(|(of, _)| *of == address(budget)));
+        if let Some((_, action)) = action {
+            action();
+        }
     }
 
     fn address(budget: &MemoryBudget) -> usize {
