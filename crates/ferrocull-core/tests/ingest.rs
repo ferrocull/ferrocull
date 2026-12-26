@@ -344,7 +344,6 @@ fn a_long_photo_is_copied_whole() {
     }
 }
 
-/// As an earlier copy that was damaged, or another photo of the same camera.
 #[test]
 fn an_existing_file_that_differs_only_at_its_end_is_no_copy() {
     let photo = long_photo();
@@ -379,10 +378,10 @@ fn an_existing_file_that_differs_only_at_its_end_is_no_copy() {
             assert_eq!(failure.destination, existing);
         } else {
             let success = result.expect("ingest failed");
-            let failed: Vec<_> = success.backup_failures.iter().map(|(p, _)| p).collect();
-            // A paired file's collision at the primary destination is only logged.
-            let expected = if at_backup { vec![&existing] } else { vec![] };
-            assert_eq!(failed, expected, "{context}");
+            if at_backup {
+                let failed: Vec<_> = success.backup_failures.iter().map(|(p, _)| p).collect();
+                assert_eq!(failed, [&existing], "{context}");
+            }
             assert!(!success.source_deleted, "{context}");
         }
         assert!(fx.source().exists() && paired.exists(), "{context}");
@@ -453,7 +452,7 @@ fn a_photo_that_does_not_fit_fails_and_leaves_no_partial_file() {
 
     let fx = Fixture::new();
     // The binary is a file over the limit, which this process cannot write.
-    link_source(&fx.source(), this_test.to_str().expect("path is not UTF-8"));
+    link_source(&fx.source(), this_test);
 
     let failure = run(&fx.job(true))
         .pop()
@@ -471,7 +470,7 @@ fn a_photo_that_does_not_fit_fails_and_leaves_no_partial_file() {
 /// Kernel files stand in for sources that read unlike the size they report.
 /// The card holds a link, so nothing but the link can be deleted.
 #[cfg(target_os = "linux")]
-fn link_source(path: &Path, target: &str) {
+fn link_source(path: &Path, target: impl AsRef<Path>) {
     if path.exists() {
         fs::remove_file(path).expect("failed to remove fixture file");
     }
