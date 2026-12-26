@@ -92,7 +92,6 @@ mod tests {
         }
     }
 
-    /// Runs `absorb_burst` and returns how long it took on the paused clock.
     async fn time_absorbed(rx: &mut UnboundedReceiver<DeviceEvent>) -> Duration {
         let start = Instant::now();
         absorb_burst(rx).await;
