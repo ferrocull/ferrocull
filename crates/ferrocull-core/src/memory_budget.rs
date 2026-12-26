@@ -2,9 +2,10 @@
 //!
 //! A thread that needs memory from several budgets takes it in the order in
 //! which they are declared here, and holds at most one reservation of each, so
-//! that no two threads can wait for each other. A thread that holds a reservation must not
-//! start rayon work: while it waits for that work it could pick up another
-//! file, which would wait for the memory the thread itself holds.
+//! that no two threads can wait for each other. A thread that holds a
+//! reservation must not start rayon work: while it waits for that work it could
+//! pick up another file, which would wait for the memory the thread itself
+//! holds.
 
 use std::sync::{Condvar, Mutex};
 
