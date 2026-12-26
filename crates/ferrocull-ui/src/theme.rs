@@ -86,6 +86,155 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
+/// Every colour role of one theme. Views and styles read colours from here, so
+/// a role reads the same everywhere and both themes stay complete.
+#[derive(Debug)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "roles gain their readers as the views move to the kit"
+    )
+)]
+pub(crate) struct Tokens {
+    /// The neutral ground behind sheets and photographs.
+    pub(crate) table: Color,
+    /// Panels and bars lying on the table.
+    pub(crate) sheet: Color,
+    /// Recessed track and inset areas.
+    pub(crate) well: Color,
+    /// Resting fill of a standard button.
+    pub(crate) control: Color,
+    pub(crate) hover: Color,
+    pub(crate) pressed: Color,
+    /// Fill of a selected choice, toggle or drop-down option.
+    pub(crate) selected: Color,
+    /// Fill of a selected list row, which has no well around it to stand out
+    /// from.
+    pub(crate) selected_row: Color,
+    /// Menus, dialog cards and tooltips.
+    pub(crate) floating: Color,
+    /// The control under the pointer in a menu or on a card.
+    pub(crate) floating_hover: Color,
+    /// Field borders, slider rails and check box outlines.
+    pub(crate) line: Color,
+    /// Text fields and drop-downs.
+    pub(crate) field: Color,
+    pub(crate) ink: Color,
+    pub(crate) ink_secondary: Color,
+    pub(crate) ink_on_table: Color,
+    pub(crate) ink_secondary_on_table: Color,
+    /// The keyboard cursor: the focused frame and the focused text field.
+    pub(crate) focus: Color,
+    /// Amber as a mark on a sheet or the table: the partial tag, the tagged
+    /// count.
+    pub(crate) amber_ink: Color,
+    /// Red as a mark on a sheet or the table: the reject glyph.
+    pub(crate) red_ink: Color,
+    pub(crate) error: Color,
+    pub(crate) warning: Color,
+    pub(crate) success: Color,
+}
+
+static DARK: Tokens = Tokens {
+    table: rgb(0x17, 0x17, 0x17),
+    sheet: rgb(0x2B, 0x28, 0x26),
+    well: rgb(0x1D, 0x1B, 0x19),
+    control: rgb(0x3B, 0x37, 0x33),
+    hover: rgb(0x48, 0x43, 0x3E),
+    pressed: rgb(0x19, 0x17, 0x15),
+    selected: rgb(0x54, 0x4E, 0x48),
+    selected_row: rgb(0x54, 0x4E, 0x48),
+    floating: rgb(0x36, 0x32, 0x2E),
+    floating_hover: rgb(0x57, 0x51, 0x4B),
+    line: rgb(0x80, 0x75, 0x6A),
+    field: rgb(0x1D, 0x1B, 0x19),
+    ink: rgb(0xF0, 0xEB, 0xE5),
+    ink_secondary: rgb(0xB3, 0xA2, 0x8F),
+    ink_on_table: rgb(0xD6, 0xD1, 0xCB),
+    ink_secondary_on_table: rgb(0xB3, 0xA2, 0x8F),
+    focus: rgb(0x5A, 0x9B, 0xD9),
+    amber_ink: rgb(0xD9, 0x8E, 0x48),
+    red_ink: rgb(0xE0, 0x60, 0x60),
+    error: rgb(0xF0, 0x80, 0x80),
+    warning: rgb(0xE5, 0xA8, 0x53),
+    success: rgb(0x5C, 0xB8, 0x7A),
+};
+
+static LIGHT: Tokens = Tokens {
+    table: rgb(0xCF, 0xCF, 0xCF),
+    sheet: rgb(0xFA, 0xF8, 0xF5),
+    well: rgb(0xE9, 0xE4, 0xDD),
+    control: rgb(0xEE, 0xEA, 0xE4),
+    hover: rgb(0xE0, 0xDA, 0xD2),
+    pressed: rgb(0xCF, 0xC7, 0xBD),
+    selected: Color::WHITE,
+    // White does not show on the sheet, so a row takes the hover step.
+    selected_row: rgb(0xE0, 0xDA, 0xD2),
+    floating: Color::WHITE,
+    floating_hover: rgb(0xE0, 0xDA, 0xD2),
+    line: rgb(0x95, 0x87, 0x77),
+    field: Color::WHITE,
+    ink: rgb(0x2A, 0x26, 0x22),
+    ink_secondary: rgb(0x6B, 0x5D, 0x4E),
+    ink_on_table: rgb(0x33, 0x2D, 0x28),
+    ink_secondary_on_table: rgb(0x5C, 0x4F, 0x42),
+    focus: rgb(0x2C, 0x5F, 0x98),
+    amber_ink: rgb(0x8A, 0x49, 0x0C),
+    red_ink: rgb(0xA6, 0x2C, 0x2C),
+    error: rgb(0xA6, 0x2C, 0x2C),
+    warning: rgb(0x7A, 0x52, 0x00),
+    success: rgb(0x3F, 0x6B, 0x3A),
+};
+
+/// What a control lies on. A dark dialog card is lighter than a sheet, so the
+/// controls on it step up with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(dead_code, reason = "named by the views as they move to the kit")]
+pub(crate) enum Surface {
+    Sheet,
+    Card,
+}
+
+/// The dark roles for a control on a card.
+static DARK_CARD: Tokens = Tokens {
+    control: DARK.hover,
+    hover: DARK.floating_hover,
+    ..DARK
+};
+
+impl Tokens {
+    /// The selected fill under the pointer: a step from `selected` toward the
+    /// ink.
+    #[must_use]
+    pub(crate) fn selected_hover(&self) -> Color {
+        let step = |from: f32, to: f32| from + (to - from) * 0.15;
+        Color::from_rgb(
+            step(self.selected.r, self.ink.r),
+            step(self.selected.g, self.ink.g),
+            step(self.selected.b, self.ink.b),
+        )
+    }
+}
+
+/// The current theme's colour roles. Read at draw time by the styles; a view
+/// that bakes one into a widget is rebuilt when the theme changes, except
+/// inside `lazy`, where the colour must come from a style function.
+#[must_use]
+pub(crate) fn tokens() -> &'static Tokens {
+    tokens_on(Surface::Sheet)
+}
+
+/// The current theme's roles as they read for a control lying on `surface`.
+#[must_use]
+pub(crate) fn tokens_on(surface: Surface) -> &'static Tokens {
+    match (cached().is_dark, surface) {
+        (true, Surface::Sheet) => &DARK,
+        (true, Surface::Card) => &DARK_CARD,
+        (false, Surface::Sheet | Surface::Card) => &LIGHT,
+    }
+}
+
 pub(crate) mod colors {
     use iced::Color;
 
@@ -111,8 +260,8 @@ pub(crate) mod colors {
     // 4.5:1 (DANGER itself is 3.95:1 with white). Kept separate from DANGER so the
     // danger text ink stays bright enough (4.53:1) on the dark theme.
     pub(crate) const DANGER_REST: Color = rgb(0xCB, 0x47, 0x47);
-    pub(crate) const DANGER_HOVER: Color = rgb(0xC4, 0x3E, 0x3E);
-    pub(crate) const DANGER_PRESSED: Color = rgb(0xB9, 0x47, 0x47);
+    pub(crate) const DANGER_HOVER: Color = rgb(0xB9, 0x3C, 0x3C);
+    pub(crate) const DANGER_PRESSED: Color = rgb(0x9E, 0x30, 0x30);
 
     pub(crate) const REJECTED_BG: Color = rgb(0x3D, 0x1C, 0x1C); // Dark warm red
 
@@ -223,6 +372,24 @@ pub(crate) mod radius {
     pub(crate) const SM: f32 = 4.0;
     pub(crate) const MD: f32 = 6.0;
     pub(crate) const LG: f32 = 10.0;
+
+    /// Panels, bars and dialog cards.
+    pub(crate) const SHEET: f32 = 10.0;
+    /// Buttons, fields, menus and tracks.
+    pub(crate) const CONTROL: f32 = 6.0;
+    /// Items inside a track, captions and photographs.
+    pub(crate) const INNER: f32 = 4.0;
+    /// Check boxes, color label squares and other small marks.
+    pub(crate) const MARK: f32 = 3.0;
+}
+
+/// Control heights, in logical pixels.
+pub(crate) mod height {
+    pub(crate) const CONTROL: f32 = 26.0;
+    pub(crate) const PRIMARY: f32 = 28.0;
+    /// A choice inside its track.
+    pub(crate) const CHOICE: f32 = 22.0;
+    pub(crate) const ROW: f32 = 24.0;
 }
 
 fn dark_theme() -> Theme {
@@ -249,12 +416,22 @@ fn light_theme() -> Theme {
     Theme::custom_with_fn("Ferrocull Light", pal, palette::Extended::generate)
 }
 
+/// Every set of roles by name, for tests that hold in each.
+#[cfg(test)]
+pub(crate) fn themes() -> [(&'static str, &'static Tokens); 3] {
+    [
+        ("dark", &DARK),
+        ("dark card", &DARK_CARD),
+        ("light", &LIGHT),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use ferrocull_core::ColorLabel;
     use iced::Color;
 
-    use super::{COLOR_LABELS, colors, dark_theme, light_theme};
+    use super::{COLOR_LABELS, colors, dark_theme, light_theme, themes};
 
     /// WCAG relative luminance.
     fn luminance(c: Color) -> f32 {
@@ -301,6 +478,100 @@ mod tests {
             hue += 360.0;
         }
         (hue, sat)
+    }
+
+    fn assert_contrast(floor: f32, theme: &str, pairs: &[(&str, Color, Color)]) {
+        for &(name, ink, ground) in pairs {
+            let ratio = contrast(ink, ground);
+            assert!(
+                ratio >= floor,
+                "{theme}: {name} reads {ratio:.2}:1, under {floor}:1"
+            );
+        }
+    }
+
+    /// Every ink on every ground it is drawn on.
+    #[test]
+    fn text_clears_the_contrast_floor() {
+        for (theme, t) in themes() {
+            assert_contrast(
+                4.5,
+                theme,
+                &[
+                    ("ink on sheet", t.ink, t.sheet),
+                    ("ink on control", t.ink, t.control),
+                    ("ink on hover", t.ink, t.hover),
+                    ("ink on pressed", t.ink, t.pressed),
+                    ("ink on selected", t.ink, t.selected),
+                    ("ink on selected hover", t.ink, t.selected_hover()),
+                    ("ink on well", t.ink, t.well),
+                    ("ink on field", t.ink, t.field),
+                    ("ink on a card", t.ink, t.floating),
+                    ("ink on a menu's hover", t.ink, t.floating_hover),
+                    ("secondary ink on sheet", t.ink_secondary, t.sheet),
+                    ("secondary ink on well", t.ink_secondary, t.well),
+                    ("secondary ink on a card", t.ink_secondary, t.floating),
+                    ("ink on table", t.ink_on_table, t.table),
+                    ("secondary ink on table", t.ink_secondary_on_table, t.table),
+                    ("amber ink on sheet", t.amber_ink, t.sheet),
+                    ("error on sheet", t.error, t.sheet),
+                    ("error on a card", t.error, t.floating),
+                    ("warning on sheet", t.warning, t.sheet),
+                    ("warning on well", t.warning, t.well),
+                    ("success on sheet", t.success, t.sheet),
+                ],
+            );
+        }
+        assert_contrast(
+            4.5,
+            "both",
+            &[
+                ("ink on amber", colors::ON_ACCENT, colors::ACCENT),
+                (
+                    "ink on hovered amber",
+                    colors::ON_ACCENT,
+                    colors::ACCENT_HOVER,
+                ),
+                (
+                    "ink on pressed amber",
+                    colors::ON_ACCENT,
+                    colors::ACCENT_PRESSED,
+                ),
+                ("white on danger", Color::WHITE, colors::DANGER_REST),
+                (
+                    "white on hovered danger",
+                    Color::WHITE,
+                    colors::DANGER_HOVER,
+                ),
+                (
+                    "white on pressed danger",
+                    Color::WHITE,
+                    colors::DANGER_PRESSED,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn marks_clear_the_contrast_floor() {
+        for (theme, t) in themes() {
+            assert_contrast(
+                3.0,
+                theme,
+                &[
+                    ("focus on table", t.focus, t.table),
+                    ("focus on sheet", t.focus, t.sheet),
+                    ("focus on field", t.focus, t.field),
+                    ("line on field", t.line, t.field),
+                    ("line on sheet", t.line, t.sheet),
+                    ("amber ink on table", t.amber_ink, t.table),
+                    ("red ink on table", t.red_ink, t.table),
+                    ("red ink on sheet", t.red_ink, t.sheet),
+                    ("error on hover", t.error, t.hover),
+                    ("error on pressed", t.error, t.pressed),
+                ],
+            );
+        }
     }
 
     /// Secondary text carries the chrome's warm taupe, which sits close enough

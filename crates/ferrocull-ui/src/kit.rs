@@ -1,0 +1,376 @@
+//! The control kit: every button, field, row and surface the views are built
+//! from, already sized and styled.
+//!
+//! A constructor returns the iced widget itself, so a call site still chains
+//! `on_press` or `width`. A button without a message is disabled, which is how
+//! iced spells it.
+//!
+//! Only text fields can show keyboard focus: iced 0.14 gives buttons and
+//! drop-downs no focus at all, so none of them pretends to have it.
+#![expect(
+    dead_code,
+    reason = "constructors gain their callers as the views move to the kit"
+)]
+
+use ferrocull_core::ColorLabel;
+use iced::{
+    Center, Element, Fill, Length, Padding,
+    border::Radius,
+    widget::{
+        Button, Container, PickList, Row, Scrollable, Slider, Space, Text, TextInput, Tooltip,
+        button as iced_button, container, pick_list, progress_bar, row, scrollable, slider, text,
+        text::IntoFragment, text_input, tooltip,
+    },
+};
+
+use crate::{
+    fonts, icons, styles,
+    theme::{Surface, height, radius, spacing, tokens, tokens_on},
+};
+
+/// Text size of a control's label.
+const LABEL: f32 = 12.0;
+/// Glyph size in an icon button.
+const GLYPH: f32 = 14.0;
+/// Side of an on/off control's check box.
+const CHECK_BOX: f32 = 14.0;
+/// Side of a color label square in a control.
+const SWATCH: f32 = 14.0;
+/// Room above and below one line of label text that brings a field to
+/// [`height::CONTROL`]. iced lays a line out at 1.3 times its size.
+const FIELD_PADDING: f32 = (height::CONTROL - LABEL * 1.3) / 2.0;
+
+/// A panel, bar or other area lying on the table.
+pub(crate) fn sheet<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Container<'a, Message> {
+    container(content).style(|_| styles::sheet(tokens()))
+}
+
+/// A dialog card floating over the scrim.
+pub(crate) fn card<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Container<'a, Message> {
+    container(content)
+        .padding(spacing::LG)
+        .style(|_| styles::card(tokens()))
+}
+
+/// An inset area on a sheet or a card.
+pub(crate) fn well<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Container<'a, Message> {
+    container(content)
+        .padding(spacing::SM)
+        .style(|_| styles::well(tokens()))
+}
+
+/// The heading over a group of controls.
+pub(crate) fn heading<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
+    text(label)
+        .size(13)
+        .font(fonts::SANS_SEMIBOLD)
+        .style(|_| styles::ink(tokens().ink))
+}
+
+/// Supporting text: hints, paths, counts.
+pub(crate) fn note<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
+    text(label)
+        .size(11)
+        .style(|_| styles::ink(tokens().ink_secondary))
+}
+
+/// Text that reports a failure.
+pub(crate) fn error<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
+    text(label).size(11).style(|_| styles::ink(tokens().error))
+}
+
+/// Text that warns about what a setting does.
+pub(crate) fn warning<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
+    text(label)
+        .size(11)
+        .style(|_| styles::ink(tokens().warning))
+}
+
+/// `content` centred in the height of the button around it.
+fn centered<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Container<'a, Message> {
+    container(content).center_y(Fill)
+}
+
+/// The standard button, for an action on a sheet or a card.
+pub(crate) fn button<'a, Message: 'a>(
+    label: impl IntoFragment<'a>,
+    surface: Surface,
+) -> Button<'a, Message> {
+    iced_button(centered(text(label).size(LABEL)))
+        .height(height::CONTROL)
+        .padding([0.0, 10.0])
+        .style(move |_, status| styles::standard(tokens_on(surface), status))
+}
+
+/// The one amber button of a view: it ingests.
+pub(crate) fn primary<'a, Message: 'a>(label: impl IntoFragment<'a>) -> Button<'a, Message> {
+    iced_button(centered(text(label).size(LABEL).font(fonts::SANS_SEMIBOLD)))
+        .height(height::PRIMARY)
+        .padding([0.0, 14.0])
+        .style(|_, status| styles::primary(tokens(), status))
+}
+
+/// A button whose state or effect is a rejection.
+pub(crate) fn danger<'a, Message: 'a>(label: impl IntoFragment<'a>) -> Button<'a, Message> {
+    iced_button(centered(text(label).size(LABEL)))
+        .height(height::CONTROL)
+        .padding([0.0, 12.0])
+        .style(|_, status| styles::danger(tokens(), status))
+}
+
+/// A button with no fill at rest, for an action that supports another.
+pub(crate) fn quiet<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Button<'a, Message> {
+    iced_button(centered(content))
+        .height(height::CONTROL)
+        .padding([0.0, 8.0])
+        .style(|_, status| styles::quiet(tokens(), false, status))
+}
+
+/// A square button carrying one glyph. `selected` marks the state it switches
+/// as on.
+pub(crate) fn icon<'a, Message: 'a>(glyph: Text<'a>, selected: bool) -> Button<'a, Message> {
+    iced_button(container(glyph.size(GLYPH)).center(Fill))
+        .width(height::CONTROL)
+        .height(height::CONTROL)
+        .padding(0)
+        .style(move |_, status| styles::quiet(tokens(), selected, status))
+}
+
+/// Takes one entry off a list. Turns red under the pointer.
+pub(crate) fn remove<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
+    let glyph = container(icons::remove().size(10)).center(Fill);
+    let button = iced_button(glyph)
+        .width(height::CONTROL)
+        .height(height::CONTROL)
+        .padding(0)
+        .style(|_, status| styles::remove(tokens(), status))
+        .on_press(on_press);
+    tip(button, "Remove", tooltip::Position::Top).into()
+}
+
+/// The recessed track holding a group of [`choice`]s.
+pub(crate) fn choices<'a, Message: 'a>(
+    items: impl IntoIterator<Item = Element<'a, Message>>,
+) -> Element<'a, Message> {
+    container(Row::with_children(items).spacing(1))
+        .padding(2)
+        .style(|_| styles::well(tokens()))
+        .into()
+}
+
+/// One choice inside [`choices`].
+pub(crate) fn choice<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    selected: bool,
+) -> Button<'a, Message> {
+    iced_button(container(content).center(Length::Shrink).center_y(Fill))
+        .height(height::CHOICE)
+        .padding([0.0, 8.0])
+        .style(move |_, status| styles::choice(tokens(), selected, status))
+}
+
+/// An on/off control: a check box and its label in one button, because iced's
+/// own checkbox cannot show that it is pressed. `on_toggle` of `None` disables
+/// it, for a setting that means nothing while another one is off.
+pub(crate) fn on_off<'a, Message: Clone + 'a>(
+    label: impl Into<Element<'a, Message>>,
+    is_on: bool,
+    on_toggle: Option<Message>,
+) -> Button<'a, Message> {
+    let mark: Element<'a, Message> = if is_on {
+        icons::toggle_on()
+            .size(10)
+            .style(|_| styles::ink(tokens().sheet))
+            .into()
+    } else {
+        Space::new().into()
+    };
+    let enabled = on_toggle.is_some();
+    let check_box = container(mark)
+        .center(CHECK_BOX)
+        .style(move |_| styles::check_box(tokens(), is_on, enabled));
+
+    iced_button(centered(
+        row![check_box, label.into()].spacing(5).align_y(Center),
+    ))
+    .height(height::CONTROL)
+    .padding([0.0, 7.0])
+    .style(move |_, status| styles::on_off(tokens(), is_on, status))
+    .on_press_maybe(on_toggle)
+}
+
+/// A drop-down over `options`.
+pub(crate) fn drop_down<'a, T, const N: usize, Message>(
+    options: [T; N],
+    selected: T,
+    on_select: impl Fn(T) -> Message + 'a,
+) -> PickList<'a, T, [T; N], T, Message>
+where
+    T: ToString + PartialEq + Clone + 'a,
+    Message: Clone + 'a,
+{
+    pick_list(options, Some(selected), on_select)
+        .text_size(LABEL)
+        .padding(Padding::from([FIELD_PADDING, 8.0]))
+        .handle(pick_list::Handle::Static(pick_list::Icon {
+            font: iced_fonts::BOOTSTRAP_FONT,
+            code_point: icons::DROPDOWN_CODE_POINT,
+            size: Some(10.0.into()),
+            line_height: text::LineHeight::default(),
+            shaping: text::Shaping::Basic,
+        }))
+        .style(|_, status| styles::drop_down(tokens(), status))
+        .menu_style(|_| styles::menu(tokens()))
+}
+
+/// A one-line text field.
+pub(crate) fn field<'a, Message: Clone + 'a>(
+    placeholder: &str,
+    value: &str,
+) -> TextInput<'a, Message> {
+    text_input(placeholder, value)
+        .size(LABEL)
+        .padding(Padding::from([FIELD_PADDING, 8.0]))
+        .style(|_, status| styles::field(tokens(), radius::CONTROL.into(), status))
+}
+
+/// A text field preceded by a button that opens a menu of ready values, drawn
+/// as one control.
+pub(crate) fn field_with_menu<'a, Message: Clone + 'a>(
+    placeholder: &str,
+    value: &str,
+    options: Vec<String>,
+    on_input: fn(String) -> Message,
+) -> Element<'a, Message> {
+    const STRIP: f32 = 26.0;
+    let right = Radius::default().right(radius::CONTROL);
+
+    // iced opens a menu at its drop-down's own width, so the drop-down spans
+    // the whole control and the field covers all of it but the strip.
+    let picker = pick_list(options, None::<String>, on_input)
+        .placeholder("")
+        .handle(pick_list::Handle::None)
+        .font(fonts::MONO)
+        .text_size(LABEL)
+        .padding(Padding::from([FIELD_PADDING, 8.0]))
+        .style(|_, status| styles::drop_down(tokens(), status))
+        .menu_style(|_| styles::menu(tokens()))
+        .width(Fill);
+    let chevron = container(
+        icons::dropdown_handle()
+            .size(10)
+            .style(|_| styles::ink(tokens().ink_secondary)),
+    )
+    .center_x(STRIP)
+    .center_y(height::CONTROL);
+    let input = text_input(placeholder, value)
+        .on_input(on_input)
+        .font(fonts::MONO)
+        .size(LABEL)
+        .padding(Padding::from([FIELD_PADDING, 8.0]))
+        .style(move |_, status| styles::field(tokens(), right, status));
+
+    iced::widget::stack![picker, chevron, row![Space::new().width(STRIP), input]].into()
+}
+
+/// One row of a list the user picks from.
+pub(crate) fn list_row<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    selected: bool,
+    surface: Surface,
+) -> Button<'a, Message> {
+    iced_button(centered(content))
+        .width(Fill)
+        .height(height::ROW)
+        .padding([0.0, spacing::SM])
+        .style(move |_, status| styles::list_row(tokens_on(surface), selected, status))
+}
+
+/// The header that folds and unfolds a section of a panel.
+pub(crate) fn section_header<'a, Message: 'a>(
+    title: &'a str,
+    expanded: bool,
+) -> Button<'a, Message> {
+    let chevron = if expanded {
+        icons::chevron_expanded()
+    } else {
+        icons::chevron_collapsed()
+    };
+    let content = row![
+        chevron
+            .size(10)
+            .style(|_| styles::ink(tokens().ink_secondary)),
+        heading(title),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Center);
+
+    iced_button(centered(content))
+        .width(Fill)
+        .height(height::CONTROL)
+        .padding([0.0, spacing::SM])
+        .style(|_, status| styles::quiet(tokens(), false, status))
+}
+
+/// A color label to pick: `None` stands for "no label".
+pub(crate) fn swatch<'a, Message: 'a>(
+    label: Option<ColorLabel>,
+    selected: bool,
+) -> Button<'a, Message> {
+    let square = container(Space::new().width(SWATCH).height(SWATCH))
+        .style(move |_| styles::swatch(tokens(), label, selected));
+    iced_button(container(square).center(Fill))
+        .width(20)
+        .height(height::CONTROL)
+        .padding(0)
+        .style(|_, status| styles::quiet(tokens(), false, status))
+}
+
+/// A thin bar filled to `fraction`.
+pub(crate) fn progress<'a>(fraction: f32, kind: styles::Progress) -> iced::widget::ProgressBar<'a> {
+    progress_bar(0.0..=1.0, fraction)
+        .girth(3)
+        .style(move |_| styles::progress(tokens(), kind))
+}
+
+/// A slider over `range`.
+pub(crate) fn slide<'a, Message: Clone + 'a>(
+    range: std::ops::RangeInclusive<u32>,
+    value: u32,
+    on_change: impl Fn(u32) -> Message + 'a,
+) -> Slider<'a, u32, Message> {
+    slider(range, value, on_change).style(|_, status| styles::slide(tokens(), status))
+}
+
+/// `content` in a scrollable with the kit's thin scrollbar.
+pub(crate) fn scroll<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Scrollable<'a, Message> {
+    scrollable(content)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(6).scroller_width(6),
+        ))
+        .style(|_, status| styles::scrollbar(tokens(), status))
+}
+
+/// `content` with a tooltip that says what it does.
+pub(crate) fn tip<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    label: impl IntoFragment<'a>,
+    position: tooltip::Position,
+) -> Tooltip<'a, Message> {
+    let bubble = container(text(label).size(11))
+        .padding([4.0, spacing::SM])
+        .style(|_| styles::tooltip(tokens()));
+    tooltip(content, bubble, position)
+        .gap(4)
+        .snap_within_viewport(true)
+}

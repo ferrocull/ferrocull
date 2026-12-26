@@ -19,6 +19,10 @@ pub(crate) fn dropdown_handle<'a>() -> Text<'a> {
     bootstrap::chevron_down()
 }
 
+/// The glyph of [`dropdown_handle`], for iced's drop-down, which takes a code
+/// point where everything else takes a widget.
+pub(crate) const DROPDOWN_CODE_POINT: char = '\u{f282}';
+
 /// Disclosure indicator on a collapsed node.
 pub(crate) fn chevron_collapsed<'a>() -> Text<'a> {
     bootstrap::chevron_right()
@@ -63,6 +67,16 @@ pub(crate) fn scroll_locked<'a>() -> Text<'a> {
 /// Compare's scroll-lock toggle, panning each pane on its own.
 pub(crate) fn scroll_unlocked<'a>() -> Text<'a> {
     bootstrap::unlock()
+}
+
+/// The mark inside a ticked check box.
+pub(crate) fn toggle_on<'a>() -> Text<'a> {
+    bootstrap::check_lg()
+}
+
+/// Takes an entry off a list.
+pub(crate) fn remove<'a>() -> Text<'a> {
+    bootstrap::x_lg()
 }
 
 /// Close affordance on full-screen views.

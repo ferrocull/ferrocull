@@ -6,6 +6,7 @@
 mod app;
 pub(crate) mod fonts;
 pub(crate) mod icons;
+pub(crate) mod kit;
 pub(crate) mod media_view;
 pub(crate) mod messages;
 pub(crate) mod styles;
