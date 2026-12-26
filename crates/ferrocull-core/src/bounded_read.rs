@@ -19,7 +19,7 @@ pub(crate) fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 
 /// Append what is left of `file` to `data`, which already holds everything
 /// before the read position. `limit` is on the whole file, as for [`read`].
-pub(crate) fn read_rest(file: &mut File, data: &mut Vec<u8>, limit: u64) -> io::Result<()> {
+fn read_rest(file: &mut File, data: &mut Vec<u8>, limit: u64) -> io::Result<()> {
     let size = size_within(file, limit)?;
     data.try_reserve_exact(size.saturating_sub(data.len()))?;
     let held = data.len() as u64;
@@ -33,8 +33,9 @@ pub(crate) fn read_rest(file: &mut File, data: &mut Vec<u8>, limit: u64) -> io::
 }
 
 /// As [`read_rest`], with memory for the whole file taken from `budget`. The
-/// caller drops the reservation after `data`. A file that holds more than the
-/// size it reported is read again from its start, with `limit` bytes reserved.
+/// caller drops the reservation after `data`, which an error leaves empty once
+/// memory was reserved. A file that holds more than the size it reported is read
+/// again from its start, with `limit` bytes reserved.
 pub(crate) fn read_rest_within<'a>(
     file: &mut File,
     data: &mut Vec<u8>,
@@ -44,15 +45,19 @@ pub(crate) fn read_rest_within<'a>(
     let size = size_within(file, limit)?;
     let reservation = budget.reserve(size);
     let rest = size.saturating_sub(data.len());
-    data.try_reserve_exact(rest)?;
-    file.take(rest as u64).read_to_end(data)?;
-    if io::copy(&mut file.take(1), &mut io::sink())? == 0 {
+    let bytes_after = data
+        .try_reserve_exact(rest)
+        .map_err(io::Error::from)
+        .and_then(|()| file.take(rest as u64).read_to_end(data))
+        .and_then(|_| io::copy(&mut file.take(1), &mut io::sink()));
+    if matches!(bytes_after, Ok(0)) {
         return Ok(reservation);
     }
 
-    // Nothing is held while waiting for the larger reservation.
+    // Nothing is held after an error, or while waiting for more memory.
     *data = Vec::new();
     drop(reservation);
+    bytes_after?;
     let limit_size = usize::try_from(limit).map_err(io::Error::other)?;
     let mut larger = budget.reserve(limit_size);
     // On an error, freed before the reservation is given back.
@@ -181,7 +186,11 @@ mod tests {
 
         let budget = Rc::new(MemoryBudget::new(1024));
         append_on_reserve(&budget, path, added);
-        let reservation = read_rest_within(&mut file, &mut data, limit, &budget)?;
+        let result = read_rest_within(&mut file, &mut data, limit, &budget);
+        if result.is_err() {
+            assert_eq!(data.capacity(), 0, "still held without a reservation");
+        }
+        let reservation = result?;
         let reserved = budget.total() - budget.free();
         drop(reservation);
         assert_eq!(budget.free(), budget.total());
@@ -216,6 +225,20 @@ mod tests {
             error.to_string(),
             "file of 9 bytes is over the limit of 8 bytes"
         );
+    }
+
+    /// A directory opens as a file does, and then cannot be read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_cannot_be_read_leaves_nothing_held() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let budget = MemoryBudget::new(1024 * 1024);
+        let mut file = File::open(dir.path()).expect("open directory");
+        let mut data = vec![0; 3];
+        let result = read_rest_within(&mut file, &mut data, 512 * 1024, &budget).map(drop);
+        let error = result.expect_err("read a directory");
+        assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
+        assert_eq!(data.capacity(), 0, "still held without a reservation");
     }
 
     #[cfg(target_os = "linux")]

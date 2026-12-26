@@ -176,40 +176,32 @@ pub fn extract_largest_preview(path: &Path) -> Result<Vec<u8>, Error> {
                 let orientation = Orientation::read(&mut file);
                 return reorient(&mut file, orientation);
             }
-            let body = bounded_read::size_within(&file, MAX_PHOTO_SIZE).map_err(io_error)?;
-            FILE_BODIES.with(body, || {
-                let mut data = Vec::new();
-                // One byte more tells whether the file goes on.
-                data.try_reserve_exact(body + 1)
-                    .map_err(|e| io_error(e.into()))?;
-                (&mut file)
-                    .take(body as u64 + 1)
-                    .read_to_end(&mut data)
+            let mut data = Vec::new();
+            let reservation =
+                bounded_read::read_rest_within(&mut file, &mut data, MAX_PHOTO_SIZE, &FILE_BODIES)
                     .map_err(io_error)?;
-                if data.len() > body {
-                    // What it has grown by is not in the reservation.
-                    if bounded_read::size_within(&file, MAX_PHOTO_SIZE).map_err(io_error)? > body {
-                        return Err(Error::ChangedWhileRead);
-                    }
-                    // The filesystem reports too small a size.
-                    bounded_read::read_rest(&mut file, &mut data, MAX_PHOTO_SIZE)
-                        .map_err(io_error)?;
-                }
-                // Only what was read counts from here on.
-                drop(file);
-                // The caller decodes the bytes returned here, by their content
-                // too, and they may not be the ones checked on disk.
-                let checked = check_format(&data, &mut io::Cursor::new(&data))?;
-                match Orientation::of(&data) {
-                    Orientation::Normal if checked.is_safe_as_is => Ok(data),
-                    orientation => reorient_bytes(&data, orientation),
-                }
-            })
+            // Only what was read counts from here on.
+            drop(file);
+            let preview = preview_of_bytes(data);
+            drop(reservation);
+            preview
         }
         FileCategory::Raw => extract_raw_largest_preview(path),
         FileCategory::Video | FileCategory::Sidecar => Err(Error::UnsupportedFormat {
             path: path.to_path_buf(),
         }),
+    }
+}
+
+/// The preview of a photo read whole: `data` itself, or encoded again. Takes
+/// `data` so that it is freed before the caller gives its reservation back.
+fn preview_of_bytes(data: Vec<u8>) -> Result<Vec<u8>, Error> {
+    // The caller of the preview decodes the bytes returned here, by their
+    // content too, and they may not be the ones checked on disk.
+    let checked = check_format(&data, &mut io::Cursor::new(&data))?;
+    match Orientation::of(&data) {
+        Orientation::Normal if checked.is_safe_as_is => Ok(data),
+        orientation => reorient_bytes(&data, orientation),
     }
 }
 
@@ -1951,19 +1943,39 @@ mod tests {
         let (preview, reserved) = reserved_by(&FILE_BODIES, || preview_of("IMG_0001.JPG", &jpeg));
         let preview = preview.expect("read preview");
         assert_eq!(reserved, jpeg.len());
-        assert!(preview.capacity() <= reserved + 1, "the buffer grew");
+        assert!(preview.capacity() <= reserved, "the buffer grew");
     }
 
-    /// The preview of a file that holds `before` when it is first checked, and
-    /// `after` when it is read whole.
-    fn preview_of_rewritten(before: &[u8], after: Vec<u8>) -> Result<Vec<u8>, Error> {
+    #[test]
+    fn a_photo_stays_reserved_while_it_is_encoded_again() {
+        let mut jpeg = rotated(&real_jpeg(64, 48));
+        // More than most tests running next to this one hold.
+        jpeg.resize(16 * 1024 * 1024, 0);
+        let size = jpeg.len();
+        on_next_reserve(&PIXELS, move || {
+            let held = FILE_BODIES.total() - FILE_BODIES.free();
+            assert!(held >= size, "{held} bytes reserved for {size}");
+        });
+        preview_of("IMG_0001.JPG", &jpeg).expect("rotate preview");
+    }
+
+    /// The preview of a file that holds `before` when it is first checked. At
+    /// each reservation for it, it is emptied and the next of `rewrites` written.
+    fn preview_of_rewritten(before: &[u8], rewrites: Vec<Vec<u8>>) -> Result<Vec<u8>, Error> {
+        fn rewrite_on_reserve(path: PathBuf, mut rewrites: std::vec::IntoIter<Vec<u8>>) {
+            let Some(content) = rewrites.next() else {
+                return;
+            };
+            on_next_reserve(&FILE_BODIES, move || {
+                fs::write(&path, content).expect("rewrite fixture");
+                rewrite_on_reserve(path, rewrites);
+            });
+        }
+
         let dir = tempfile::tempdir().expect("create tempdir");
         let path = dir.path().join("IMG_0001.JPG");
         fs::write(&path, before).expect("write fixture");
-        on_next_reserve(&FILE_BODIES, {
-            let path = path.clone();
-            move || fs::write(path, after).expect("rewrite fixture")
-        });
+        rewrite_on_reserve(path.clone(), rewrites.into_iter());
         extract_largest_preview(&path)
     }
 
@@ -1973,10 +1985,11 @@ mod tests {
         before.resize(4096, 0);
 
         let other = real_jpeg(48, 64);
-        let preview = preview_of_rewritten(&before, other.clone()).expect("preview a jpeg");
+        let preview = preview_of_rewritten(&before, vec![other.clone()]).expect("preview a jpeg");
         assert_eq!(preview, other);
 
-        let error = preview_of_rewritten(&before, b"GIF89a".to_vec()).expect_err("preview a gif");
+        let error =
+            preview_of_rewritten(&before, vec![b"GIF89a".to_vec()]).expect_err("preview a gif");
         assert!(
             matches!(error, Error::NotAPhotoFormat(ImageFormat::Gif)),
             "{error}"
@@ -1985,16 +1998,28 @@ mod tests {
         // Its strips are compressed in a way that has it encoded again.
         let tiff = tiff_with_shared_streams(2, 1);
         assert!(tiff.len() <= before.len(), "{} bytes", tiff.len());
-        let encoded = preview_of_rewritten(&before, tiff).expect("preview a tiff");
+        let encoded = preview_of_rewritten(&before, vec![tiff]).expect("preview a tiff");
         assert!(is_jpeg_magic(&encoded), "returned as it is");
     }
 
     #[test]
-    fn a_photo_that_outgrows_its_reservation_is_an_error() {
+    fn a_photo_that_changes_size_is_previewed_within_its_reservation() {
         let before = real_jpeg(64, 48);
-        let after = [before.clone(), vec![0]].concat();
-        let error = preview_of_rewritten(&before, after).expect_err("read a longer file");
-        assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+        let grown = [before.as_slice(), &[0; 100]].concat();
+        let larger = [before.as_slice(), &[0; 10_000]].concat();
+        for (rewrites, expected) in [
+            (vec![grown.clone()], &grown),
+            (vec![grown.clone(), before.clone()], &before),
+            // Grows, shrinks as it is emptied, and grows again.
+            (vec![grown.clone(), larger.clone()], &larger),
+        ] {
+            let (preview, reserved) =
+                reservations_of(&FILE_BODIES, || preview_of_rewritten(&before, rewrites));
+            let preview = preview.expect("preview a photo that changes size");
+            assert_eq!(&preview, expected);
+            // What it reported, the limit to read it again, and what is held.
+            assert_eq!(reserved, [before.len(), MAX_JPEG_SIZE, preview.capacity()]);
+        }
     }
 
     /// Files under `/proc` report a size of zero whatever they hold.
