@@ -78,12 +78,13 @@ impl SectionState {
 }
 
 /// What an "All" tag command pressed mid-scan does to the frames the same scan
-/// streams in afterwards. Both commands cover the whole scan, not just the
-/// frames loaded at press time, so the window stays open until the scan
-/// settles. Only one direction can be open: the most recent press decides.
+/// streams in afterwards. Both commands cover every later arrival, so the
+/// window stays open until the scan settles. Only one direction can be open:
+/// the most recent press decides.
 ///
 /// The active filter does not narrow the window: a frame it hides still
-/// arrives tagged or untagged. Arrivals record no undo entry, so undoing the
+/// arrives tagged or untagged, although Tag all skips the hidden frames that
+/// were loaded at the press. Arrivals record no undo entry, so undoing the
 /// command restores only the frames present at the press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ArrivalsWindow {
@@ -106,8 +107,7 @@ impl ArrivalsWindow {
     fn tag_for_arrival(self, stored: bool, is_ingested: bool) -> bool {
         match self {
             // An open window carries the command over every frame the scan
-            // produces, ingested ones included, exactly as pressing the same
-            // command once the scan had settled would.
+            // produces, ingested ones and ones the filter hides included.
             Self::Tag => true,
             Self::Untag => false,
             // A tag stored against an already-ingested frame is stale: a crash

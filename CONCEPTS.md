@@ -48,6 +48,8 @@ The set of **Tagged** media files across everything loaded, the set batch operat
 
 Filters change what is visible, not what is tagged: a hidden media file stays in the selection. Distinct from **Focus**, which is one cursor position rather than a set.
 
+Tag all adds the media files the grid shows, so it skips a loaded one that a filter hides. Untag all empties the whole selection, hidden media files included. While a scan runs, each also covers every media file that arrives later, hidden or not; the last of the two pressed decides.
+
 ## Viewing
 
 ### Focus
