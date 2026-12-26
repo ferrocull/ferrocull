@@ -20,7 +20,13 @@ icondir := $(DESTDIR)$(datadir)/icons/hicolor
 binary := target/release/ferrocull
 sources := $(shell find crates -name '*.rs') Cargo.toml Cargo.lock
 
-.PHONY: build install uninstall update-caches
+app_name := Ferrocull.app
+app_dir := target/release/osx
+app_contents := $(app_dir)/$(app_name)/Contents
+
+uname_s := $(shell uname -s)
+
+.PHONY: build app install uninstall update-caches
 
 build: $(binary)
 
@@ -33,6 +39,31 @@ $(binary): $(sources)
 	fi
 	cargo build --release
 
+# The platform is checked here rather than inside the recipes, so the wrong
+# target fails before the release build starts.
+ifeq ($(uname_s),Darwin)
+
+# The old bundle is removed first: macOS can kill an app whose signed binary
+# was overwritten in place.
+app: $(binary)
+	rm -rf $(app_dir)/$(app_name)
+	mkdir -p $(app_contents)/MacOS $(app_contents)/Resources
+	cp assets/macos/Info.plist $(app_contents)/Info.plist
+	cp $(binary) $(app_contents)/MacOS/ferrocull
+	cp assets/macos/Ferrocull.icns $(app_contents)/Resources/Ferrocull.icns
+	codesign --force --deep --sign - $(app_dir)/$(app_name)
+	@echo "Created $(app_dir)/$(app_name). Drag it to /Applications to install it."
+
+install:
+	@echo "'make install' is for Linux. On macOS, run 'make app' and drag $(app_name) to /Applications." >&2
+	@exit 1
+
+else
+
+app:
+	@echo "'make app' builds a macOS application bundle and only runs on macOS." >&2
+	@exit 1
+
 install: $(binary)
 	$(INSTALL_PROGRAM) $(binary) $(DESTDIR)$(bindir)/ferrocull
 	$(INSTALL_DATA) assets/$(APP_ID).desktop $(appsdir)/$(APP_ID).desktop
@@ -42,6 +73,8 @@ install: $(binary)
 			"$(icondir)/$$size/apps/$(APP_ID).png" || exit 1; \
 	done
 	@$(MAKE) --no-print-directory update-caches
+
+endif
 
 uninstall:
 	rm -f $(DESTDIR)$(bindir)/ferrocull
