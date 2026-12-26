@@ -69,6 +69,16 @@ pub(crate) fn scroll_unlocked<'a>() -> Text<'a> {
     bootstrap::unlock()
 }
 
+/// Shows and hides the sources panel, at the window's left edge.
+pub(crate) fn sources_panel<'a>() -> Text<'a> {
+    bootstrap::layout_sidebar()
+}
+
+/// Shows and hides the config panel, at the window's right edge.
+pub(crate) fn config_panel<'a>() -> Text<'a> {
+    bootstrap::layout_sidebar_reverse()
+}
+
 /// The mark inside a ticked check box.
 pub(crate) fn toggle_on<'a>() -> Text<'a> {
     bootstrap::check_lg()

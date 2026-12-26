@@ -109,8 +109,8 @@ pub(crate) struct Tokens {
     pub(crate) pressed: Color,
     /// Fill of a selected choice, toggle or drop-down option.
     pub(crate) selected: Color,
-    /// Fill of a selected list row, which has no well around it to stand out
-    /// from.
+    /// Fill of a selected control straight on a sheet, with no well around it
+    /// to stand out from: a list row, an icon button.
     pub(crate) selected_row: Color,
     /// Menus, dialog cards and tooltips.
     pub(crate) floating: Color,
@@ -190,7 +190,6 @@ static LIGHT: Tokens = Tokens {
 /// What a control lies on. A dark dialog card is lighter than a sheet, so the
 /// controls on it step up with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(dead_code, reason = "named by the views as they move to the kit")]
 pub(crate) enum Surface {
     Sheet,
     Card,
@@ -371,7 +370,6 @@ pub(crate) mod radius {
     pub(crate) const XS: f32 = 2.0;
     pub(crate) const SM: f32 = 4.0;
     pub(crate) const MD: f32 = 6.0;
-    pub(crate) const LG: f32 = 10.0;
 
     /// Panels, bars and dialog cards.
     pub(crate) const SHEET: f32 = 10.0;
@@ -416,6 +414,26 @@ fn light_theme() -> Theme {
     Theme::custom_with_fn("Ferrocull Light", pal, palette::Extended::generate)
 }
 
+/// WCAG relative luminance.
+#[cfg(test)]
+fn luminance(c: Color) -> f32 {
+    fn channel(v: f32) -> f32 {
+        if v <= 0.039_28 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+}
+
+/// WCAG contrast ratio between two colors.
+#[cfg(test)]
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
 /// Every set of roles by name, for tests that hold in each.
 #[cfg(test)]
 pub(crate) fn themes() -> [(&'static str, &'static Tokens); 3] {
@@ -431,25 +449,7 @@ mod tests {
     use ferrocull_core::ColorLabel;
     use iced::Color;
 
-    use super::{COLOR_LABELS, colors, dark_theme, light_theme, themes};
-
-    /// WCAG relative luminance.
-    fn luminance(c: Color) -> f32 {
-        fn channel(v: f32) -> f32 {
-            if v <= 0.039_28 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-    }
-
-    /// WCAG contrast ratio between two colors.
-    fn contrast(a: Color, b: Color) -> f32 {
-        let (la, lb) = (luminance(a), luminance(b));
-        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-    }
+    use super::{COLOR_LABELS, colors, contrast, dark_theme, light_theme, themes};
 
     /// HSV hue (degrees) and saturation of a color, for asserting a label's hue
     /// still matches its XMP name.

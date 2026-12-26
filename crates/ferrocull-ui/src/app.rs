@@ -29,23 +29,24 @@ use ferrocull_core::{
 };
 use ferrocull_devices::{ScannedFile, Source};
 use iced::{
-    Color, Element, Fill, Function, Length, Subscription, Task, Theme,
+    Element, Fill, Function, Length, Subscription, Task, Theme,
     keyboard::{self, Event as KeyboardEvent, Modifiers},
     task::sipper,
     widget::{
-        Row, Space, button, center, column, container, mouse_area, opaque, progress_bar,
-        responsive, row, scrollable, stack, text, tooltip,
+        Row, Space, center, column, container, mouse_area, opaque, responsive, row, stack, text,
+        text::Wrapping, tooltip,
     },
 };
 
 use crate::{
+    kit,
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
     messages::{
         Message, Panel, ScanEvent, Section, compare as compare_msg, destination as destination_msg,
         filters as filters_msg, grid as grid_msg, settings as settings_msg,
     },
     styles,
-    theme::spacing,
+    theme::{Surface, radius, spacing, tokens},
     undo,
     views::{self, collapsible_section},
     widgets::{Splitter, splitter},
@@ -833,17 +834,15 @@ const APP_ID: &str = "io.github.ferrocull.Ferrocull";
 /// # Errors
 /// Returns an error if the iced application fails to initialize or run.
 pub fn run() -> iced::Result {
-    iced::application(boot, update, view)
+    let app = iced::application(boot, update, view)
         .title("Ferrocull")
         .window(window_settings())
         .theme(theme)
         .subscription(subscription)
-        .font(crate::fonts::SANS_REGULAR_BYTES)
-        .font(crate::fonts::SANS_SEMIBOLD_BYTES)
-        .font(crate::fonts::MONO_REGULAR_BYTES)
-        .font(crate::fonts::MONO_SEMIBOLD_BYTES)
-        .font(iced_fonts::BOOTSTRAP_FONT_BYTES)
-        .default_font(crate::fonts::SANS)
+        .default_font(crate::fonts::SANS);
+    crate::fonts::ALL
+        .into_iter()
+        .fold(app, iced::Application::font)
         .run()
 }
 
@@ -1106,25 +1105,22 @@ fn view(state: &Ferrocull) -> Element<'_, Message> {
     let mut main_row = row![].height(Fill);
 
     if state.left_panel_visible {
-        main_row =
-            main_row
-                .push(sources_panel(state))
-                .push(panel_edge_handle(state, Panel::Left, true));
-    } else {
-        main_row = main_row.push(panel_edge_handle(state, Panel::Left, false));
+        main_row = main_row
+            .push(sources_panel(state))
+            .push(panel_gap(state, Panel::Left));
     }
 
     main_row = main_row.push(thumbnails_panel(state));
 
     if state.right_panel_visible {
         main_row = main_row
-            .push(panel_edge_handle(state, Panel::Right, true))
+            .push(panel_gap(state, Panel::Right))
             .push(config_panel(state));
-    } else {
-        main_row = main_row.push(panel_edge_handle(state, Panel::Right, false));
     }
 
-    let main_content = column![main_row, status_bar(state)];
+    let main_content = container(column![main_row, status_bar(state)].spacing(spacing::SM))
+        .padding(spacing::SM)
+        .style(|_| styles::table(tokens()));
 
     // Always root the tree in a stack! so the root widget type stays consistent
     // across all modes. Without this, switching between stack![main, overlay]
@@ -1171,57 +1167,42 @@ fn modal_scrim<'a>(
 /// Details popup for the last ingest's failures: per-file error text plus a
 /// retry for exactly those files.
 fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
-    use crate::theme::colors;
-    let palette = crate::theme::palette();
-
     let rows = state.last_ingest_failures.iter().map(|failure| {
         let name = failure
             .source
             .file_name()
             .expect("item path has no filename")
             .to_string_lossy();
-        column![
-            text(name).size(12).color(palette.background.base.text),
-            text(&failure.error).size(11).color(colors::DANGER),
-        ]
-        .spacing(2)
-        .into()
+        column![text(name).size(12), kit::error(&failure.error)]
+            .spacing(2)
+            .into()
     });
 
-    let list = scrollable(column(rows).spacing(spacing::SM)).height(Fill);
+    let list = kit::scroll(column(rows).spacing(spacing::SM).width(Fill)).height(Fill);
 
-    let retry_btn = button(text("Retry failed").size(12))
-        .padding([6, 16])
-        .style(styles::primary_button);
-    let retry_btn = if state.ingest_progress.is_none() {
-        retry_btn.on_press(Message::Destination(
-            destination_msg::Message::RetryFailedIngest,
-        ))
-    } else {
-        retry_btn
-    };
-    let close_btn = button(text("Close").size(12))
-        .padding([6, 16])
-        .style(styles::secondary_button)
-        .on_press(Message::Destination(
-            destination_msg::Message::ToggleIngestFailures,
+    let retry_btn =
+        kit::primary("Retry failed").on_press_maybe(state.ingest_progress.is_none().then_some(
+            Message::Destination(destination_msg::Message::RetryFailedIngest),
         ));
+    let close_btn = kit::button("Close", Surface::Card).on_press(Message::Destination(
+        destination_msg::Message::ToggleIngestFailures,
+    ));
 
     let n = state.last_ingest_failures.len();
     let interior = column![
         text(format!("{n} file{} failed to ingest", plural(n)))
             .size(16)
-            .color(palette.background.base.text),
+            .font(crate::fonts::SANS_SEMIBOLD),
         list,
-        row![retry_btn, close_btn].spacing(spacing::SM),
+        row![retry_btn, close_btn]
+            .spacing(spacing::SM)
+            .align_y(iced::Alignment::Center),
     ]
     .spacing(spacing::LG);
 
-    let card = container(interior)
+    let card = kit::card(interior)
         .width(Length::Fixed(520.0))
-        .height(Length::Fixed(440.0))
-        .padding(spacing::LG)
-        .style(styles::settings_card);
+        .height(Length::Fixed(440.0));
 
     modal_scrim(
         center(opaque(card)),
@@ -1371,8 +1352,6 @@ fn settings_overlay<'a>(state: &'a Ferrocull, s: &'a SettingsState) -> Element<'
         let width = (size.width * 0.6).clamp(560.0, 900.0);
         let height = (size.height * 0.78).clamp(440.0, 680.0);
 
-        let palette = crate::theme::palette();
-
         let pane = match s.category {
             Category::Appearance => views::settings::appearance_pane(state.theme_preference),
             Category::Storage => views::settings::storage_pane(
@@ -1387,35 +1366,22 @@ fn settings_overlay<'a>(state: &'a Ferrocull, s: &'a SettingsState) -> Element<'
             ),
         };
 
-        let rail_divider = container(Space::new().width(1))
-            .width(1)
-            .height(Fill)
-            .style(|theme: &Theme| container::Style {
-                background: Some(theme.extended_palette().background.weaker.color.into()),
-                ..Default::default()
-            });
-
         let body = row![
             views::settings::rail(s.category),
-            rail_divider,
             container(pane).width(Fill),
         ]
         .spacing(spacing::LG)
         .height(Fill);
 
         let interior = column![
-            text("Settings")
-                .size(16)
-                .color(palette.background.base.text),
+            text("Settings").size(16).font(crate::fonts::SANS_SEMIBOLD),
             body,
         ]
         .spacing(spacing::LG);
 
-        let card = container(interior)
+        let card = kit::card(interior)
             .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .padding(spacing::LG)
-            .style(styles::settings_card);
+            .height(Length::Fixed(height));
 
         center(opaque(Element::from(card).map(Message::Settings))).into()
     });
@@ -1423,66 +1389,90 @@ fn settings_overlay<'a>(state: &'a Ferrocull, s: &'a SettingsState) -> Element<'
     modal_scrim(card, Message::Settings(settings_msg::Message::Close))
 }
 
-/// Clickable edge handle for collapsing/expanding panels.
-fn panel_edge_handle(state: &Ferrocull, panel: Panel, expanded: bool) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-
-    let icon = match (panel, expanded) {
-        (Panel::Left, true) | (Panel::Right, false) => "«",
-        (Panel::Left, false) | (Panel::Right, true) => "»",
+/// The gap beside an open side panel: it resizes the panel when dragged and
+/// hides it when clicked.
+fn panel_gap(state: &Ferrocull, panel: Panel) -> Element<'_, Message> {
+    let (panel_width, side, label, position) = match panel {
+        Panel::Left => (
+            state.panel_widths.left,
+            splitter::Side::Left,
+            "Hide sources",
+            tooltip::Position::Right,
+        ),
+        Panel::Right => (
+            state.panel_widths.right,
+            splitter::Side::Right,
+            "Hide config",
+            tooltip::Position::Left,
+        ),
     };
+    let gap = Splitter::new(
+        spacing::SM,
+        panel_width,
+        side,
+        tokens().ink_secondary_on_table,
+    )
+    .on_resize(move |w| Message::PanelResized(panel, w))
+    .on_resize_end(Message::PanelResizeEnd)
+    .on_click(Message::TogglePanel(panel));
 
-    let width = if expanded { 8.0 } else { 14.0 };
+    kit::tip(gap, label, position).into()
+}
 
-    let label = match (panel, expanded) {
-        (Panel::Left, true) => "Hide sources",
-        (Panel::Left, false) => "Show sources",
-        (Panel::Right, true) => "Hide config",
-        (Panel::Right, false) => "Show config",
+/// The button in the filter bar that shows and hides a side panel.
+fn panel_button(state: &Ferrocull, panel: Panel) -> Element<'_, Message> {
+    let (glyph, visible, label) = match panel {
+        Panel::Left => (
+            crate::icons::sources_panel(),
+            state.left_panel_visible,
+            if state.left_panel_visible {
+                "Hide sources"
+            } else {
+                "Show sources"
+            },
+        ),
+        Panel::Right => (
+            crate::icons::config_panel(),
+            state.right_panel_visible,
+            if state.right_panel_visible {
+                "Hide config"
+            } else {
+                "Show config"
+            },
+        ),
     };
+    let button = kit::icon(glyph, visible).on_press(Message::TogglePanel(panel));
+    kit::tip(button, label, tooltip::Position::Bottom).into()
+}
 
-    let content = container(text(icon).size(9).color(palette.background.strong.text))
+/// A side panel: a titled sheet whose content scrolls. The padding keeps the
+/// scrollbar clear of the sheet's rounded corners, which iced does not clip to.
+fn side_panel<'a>(
+    title: &'static str,
+    width: f32,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let title = container(kit::heading(title)).padding([spacing::SM, spacing::MD]);
+    let body = container(content).padding(iced::Padding {
+        top: 0.0,
+        right: spacing::MD - 2.0,
+        bottom: spacing::SM,
+        left: spacing::MD,
+    });
+
+    kit::sheet(column![title, kit::scroll(body).height(Fill)])
+        .padding(iced::Padding {
+            top: spacing::XS,
+            right: 2.0,
+            bottom: radius::SHEET,
+            left: 0.0,
+        })
         .width(width)
         .height(Fill)
-        .center_x(width)
-        .center_y(Fill);
-
-    let handle: Element<'_, Message> = if expanded {
-        let (panel_width, side) = match panel {
-            Panel::Left => (state.panel_widths.left, splitter::Side::Left),
-            Panel::Right => (state.panel_widths.right, splitter::Side::Right),
-        };
-
-        Splitter::new(
-            content.style(styles::panel_handle_expanded),
-            panel_width,
-            side,
-        )
-        .on_resize(move |w| Message::PanelResized(panel, w))
-        .on_resize_end(Message::PanelResizeEnd)
-        .on_click(Message::TogglePanel(panel))
-        .into()
-    } else {
-        button(content)
-            .padding(0)
-            .style(styles::panel_handle_collapsed)
-            .on_press(Message::TogglePanel(panel))
-            .into()
-    };
-
-    tooltip(handle, text(label).size(11), tooltip::Position::Right)
-        .gap(4)
-        .snap_within_viewport(true)
         .into()
 }
 
 fn sources_panel(state: &Ferrocull) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-
-    let header = container(text("SOURCES").size(11).color(palette.background.weak.text))
-        .padding([spacing::SM, spacing::MD])
-        .width(Fill);
-
     let sources_view =
         views::sources::sources_panel(&state.sources, &state.config.selected_sources)
             .map(Message::Sources);
@@ -1497,30 +1487,19 @@ fn sources_panel(state: &Ferrocull) -> Element<'_, Message> {
     )
     .map(Message::Filters);
 
-    let content = column![
-        header,
-        scrollable(
-            column![sources_view, Space::new().height(spacing::MD), dates]
-                .padding([0.0, spacing::SM])
-        )
-        .height(Fill),
-    ];
-
-    container(content)
-        .width(state.panel_widths.left)
-        .height(Fill)
-        .style(styles::panel)
-        .into()
+    side_panel(
+        "Sources",
+        state.panel_widths.left,
+        column![sources_view, Space::new().height(spacing::MD), dates],
+    )
 }
 
 fn thumbnails_panel(state: &Ferrocull) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-
-    let filters_view = views::filters::filter_bar(
+    let filters_view = views::filters::filter_bar([
         views::filters::sort_controls(state.config.view.sort_order, state.config.view.ascending),
         views::filters::filter_mode_controls(state.config.view.filter_mode),
-        views::filters::new_toggle(state.config.view.new_only),
-        views::filters::grouping_controls(
+        views::filters::toggles(
+            state.config.view.new_only,
             state.config.view.group_raw_jpeg,
             state.config.view.group_bursts,
             state.config.view.expand_bursts,
@@ -1528,27 +1507,26 @@ fn thumbnails_panel(state: &Ferrocull) -> Element<'_, Message> {
         ),
         views::filters::rating_filter(&state.config.selected_ratings),
         views::filters::color_label_filter(&state.config.selected_color_labels),
-    )
+    ])
     .map(Message::Filters);
 
-    let settings_btn = button(crate::icons::settings().size(16))
-        .padding(spacing::XS)
-        .style(styles::icon_button)
-        .on_press(Message::Settings(settings_msg::Message::Open));
-    let settings_with_tip = tooltip(
-        settings_btn,
-        text("Settings").size(11),
+    let settings_btn = kit::tip(
+        kit::icon(crate::icons::settings(), false)
+            .on_press(Message::Settings(settings_msg::Message::Open)),
+        "Settings",
         tooltip::Position::Bottom,
-    )
-    .gap(4)
-    .snap_within_viewport(true);
+    );
 
-    let header = container(
-        row![settings_with_tip, container(filters_view).width(Fill)]
-            .spacing(spacing::SM)
-            .align_y(iced::Alignment::Center),
+    let header = kit::sheet(
+        row![
+            panel_button(state, Panel::Left),
+            settings_btn,
+            container(filters_view).width(Fill),
+            panel_button(state, Panel::Right),
+        ]
+        .spacing(spacing::XS),
     )
-    .padding(iced::Padding::from([spacing::SM, spacing::MD]).left(spacing::XS))
+    .padding([6.0, spacing::SM])
     .width(Fill);
 
     let grid = thumbnail_grid(state);
@@ -1558,36 +1536,22 @@ fn thumbnails_panel(state: &Ferrocull) -> Element<'_, Message> {
         && state.config.has_active_filters()
     {
         let empty_state = column![
-            text("No photos match current filters")
-                .size(14)
-                .color(palette.background.strong.text),
-            button(text("Clear Filters").size(12))
-                .padding([6, 16])
-                .style(styles::secondary_button)
+            text("No photos match current filters").size(14),
+            kit::button("Clear Filters", Surface::Sheet)
                 .on_press(Message::Filters(filters_msg::Message::ClearAll)),
         ]
         .spacing(spacing::MD)
         .align_x(iced::Alignment::Center);
 
-        container(empty_state)
-            .width(Fill)
-            .height(Fill)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(styles::grid_background)
-            .into()
+        center(empty_state).into()
     } else {
-        container(grid)
-            .width(Fill)
-            .height(Fill)
-            .style(styles::grid_background)
-            .into()
+        container(grid).width(Fill).height(Fill).into()
     };
 
-    container(column![header, content])
+    column![header, content]
+        .spacing(spacing::XS)
         .width(Fill)
         .height(Fill)
-        .style(styles::panel)
         .into()
 }
 
@@ -1663,8 +1627,6 @@ fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
 }
 
 fn config_panel(state: &Ferrocull) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-
     let destination_content =
         views::destination::destination_panel(&state.photos_dest, &state.videos_dest)
             .map(Message::Destination);
@@ -1693,7 +1655,7 @@ fn config_panel(state: &Ferrocull) -> Element<'_, Message> {
     let delete_content =
         views::delete::delete_panel(state.delete_after_ingest).map(Message::Destination);
 
-    let scrollable_content = column![
+    let content = column![
         profiles_content,
         Space::new().height(spacing::LG),
         collapsible_section(
@@ -1728,20 +1690,9 @@ fn config_panel(state: &Ferrocull) -> Element<'_, Message> {
         Space::new().height(spacing::LG),
         delete_content,
     ]
-    .padding([0.0, spacing::MD])
     .spacing(spacing::XS);
 
-    let header = container(text("CONFIG").size(11).color(palette.background.weak.text))
-        .padding([spacing::SM, spacing::MD])
-        .width(Fill);
-
-    let content = column![header, scrollable(scrollable_content).height(Fill)];
-
-    container(content)
-        .width(state.panel_widths.right)
-        .height(Fill)
-        .style(styles::panel)
-        .into()
+    side_panel("Config", state.panel_widths.right, content)
 }
 
 /// Renders a labeled progress bar for the status bar.
@@ -1752,15 +1703,15 @@ fn progress_indicator<'a>(
     completed: usize,
     total: usize,
     fraction: f32,
+    kind: styles::Progress,
 ) -> Element<'a, Message> {
     let label_text = label.map_or_else(
         || format!("{completed}/{total}"),
         |l| format!("{l}: {completed}/{total}"),
     );
     row![
-        text(label_text).size(11),
-        container(progress_bar(0.0..=1.0, fraction).style(styles::storage_progress))
-            .width(Length::Fixed(120.0)),
+        text(label_text).size(11).wrapping(Wrapping::None),
+        kit::progress(fraction, kind).length(120),
     ]
     .spacing(spacing::SM)
     .align_y(iced::Alignment::Center)
@@ -1768,99 +1719,79 @@ fn progress_indicator<'a>(
 }
 
 /// An icon and its count, at the status bar's label scale.
-fn tally_pair(icon: iced::widget::Text<'_>, count: usize, ink: Color) -> Row<'_, Message> {
+fn tally_pair(icon: iced::widget::Text<'_>, count: usize) -> Row<'_, Message> {
     row![
-        icon.size(10).color(ink),
-        text(count.to_string()).size(12).color(ink),
+        icon.size(10).color(tokens().ink_secondary),
+        text(count.to_string()).size(12),
     ]
     // Tighter than the layout scale: the glyph and its number read as one mark.
     .spacing(3)
     .align_y(iced::Alignment::Center)
 }
 
-/// The status bar's left readout: how much of the scan is on screen, the
-/// always-on session tally of rated and rejected, and the undo depth while
-/// there is something to undo. The tally counts come from the counters
-/// `MediaView` maintains at every rating mutation.
-fn status_readout(state: &Ferrocull) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-    let ink = palette.background.base.text;
-
-    let selected_count = state.selected.len();
-    let visible_count = state.media.visible_len();
-    let total_count = state.media.len();
-
-    let headline = if total_count == 0 {
-        text("No files scanned")
-            .size(12)
-            .color(palette.background.strong.text)
-    } else if visible_count < total_count {
-        text(format!(
-            "Showing {visible_count} of {total_count} — Tagged: {selected_count}"
-        ))
-        .size(12)
-        .color(ink)
+/// How much of the scan the grid shows.
+fn files_shown(visible: usize, total: usize) -> String {
+    if visible < total {
+        format!("Showing {visible} of {total}")
     } else {
-        text(format!("Tagged: {selected_count} of {total_count}"))
-            .size(12)
-            .color(ink)
-    };
-
-    let mut readout = row![headline]
-        .spacing(spacing::SM)
-        .align_y(iced::Alignment::Center);
-
-    if total_count > 0 {
-        readout = readout
-            .push(text("\u{b7}").size(12).color(ink))
-            .push(tally_pair(
-                crate::icons::star_filled(),
-                state.media.rated_count(),
-                ink,
-            ))
-            .push(text("\u{b7}").size(12).color(ink))
-            .push(tally_pair(
-                crate::icons::reject(),
-                state.media.rejected_count(),
-                ink,
-            ));
+        format!("{total} file{}", plural(total))
     }
+}
+
+/// The Ingest button says how many frames it will copy.
+fn ingest_label(tagged: usize) -> String {
+    if tagged == 0 {
+        String::from("Ingest")
+    } else {
+        format!("Ingest {tagged}")
+    }
+}
+
+/// The status bar's left readout: how much of the scan is on screen, how many
+/// frames are tagged, the always-on session tally of rated and rejected, and
+/// the undo depth while there is something to undo. The tally counts come from
+/// the counters `MediaView` maintains at every rating mutation.
+fn status_readout(state: &Ferrocull) -> Element<'_, Message> {
+    let total = state.media.len();
+    if total == 0 {
+        return text("No files scanned")
+            .size(12)
+            .color(tokens().ink_secondary)
+            .into();
+    }
+
+    let amber = tokens().amber_ink;
+    let tagged = row![
+        crate::icons::tag_check().size(11).color(amber),
+        text(format!("Tagged {}", state.selected.len()))
+            .size(12)
+            .font(crate::fonts::SANS_SEMIBOLD)
+            .color(amber),
+    ]
+    .spacing(3)
+    .align_y(iced::Alignment::Center);
+
+    let mut readout = row![
+        text(files_shown(state.media.visible_len(), total)).size(12),
+        tagged,
+        tally_pair(crate::icons::star_filled(), state.media.rated_count()),
+        tally_pair(crate::icons::reject(), state.media.rejected_count()),
+    ]
+    .spacing(spacing::MD)
+    .align_y(iced::Alignment::Center);
 
     let undo_depth = state.undo_stack.undo_len();
     if undo_depth > 0 {
-        readout = readout.push(tally_pair(crate::icons::undo(), undo_depth, ink));
+        readout = readout.push(tally_pair(crate::icons::undo(), undo_depth));
     }
 
     readout.into()
 }
 
-fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
-    use crate::theme::colors;
-    let palette = crate::theme::palette();
-
-    let selected_count = state.selected.len();
-    let left = status_readout(state);
-
-    let mut progress_items: Vec<Element<'_, Message>> = Vec::new();
-
-    if state.scanning {
-        progress_items.push(
-            text("Scanning...")
-                .size(11)
-                .color(palette.background.weak.text)
-                .into(),
-        );
-    }
-
-    #[expect(clippy::cast_precision_loss, reason = "progress fraction needs float")]
-    if let Some(ref thumb) = state.thumbnail_progress {
-        progress_items.push(progress_indicator(
-            None,
-            thumb.completed,
-            thumb.total,
-            thumb.completed as f32 / thumb.total as f32,
-        ));
-    }
+/// What the app is doing or has just done, on one line. The most important
+/// item comes first, because a narrow window cuts the end off.
+fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
+    let mut items = row![].spacing(spacing::MD).align_y(iced::Alignment::Center);
 
     #[expect(clippy::cast_precision_loss, reason = "progress fraction needs float")]
     if let Some(ref ingest) = state.ingest_progress {
@@ -1871,55 +1802,64 @@ fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
         } else {
             ingest.bytes_copied as f32 / ingest.total_bytes as f32
         };
-        progress_items.push(progress_indicator(
+        items = items.push(progress_indicator(
             Some("Ingest"),
             ingest.files_completed,
             ingest.total_files,
             fraction,
+            styles::Progress::Ingest,
         ));
     }
 
     if !state.last_ingest_failures.is_empty() && state.ingest_progress.is_none() {
         let n = state.last_ingest_failures.len();
-        let label = format!("{n} file{} failed to ingest — details", plural(n));
-        progress_items.push(
-            button(text(label).size(11).color(colors::DANGER))
-                .padding(0)
-                .style(styles::icon_button)
-                .on_press(Message::Destination(
-                    destination_msg::Message::ToggleIngestFailures,
-                ))
-                .into(),
+        let label = format!("{n} file{} failed to ingest, show details", plural(n));
+        items = items.push(
+            kit::quiet(kit::error(label).wrapping(Wrapping::None)).on_press(Message::Destination(
+                destination_msg::Message::ToggleIngestFailures,
+            )),
         );
     }
 
-    // Transient status message: errors in danger, action echoes in normal ink.
+    // Transient status message: errors in the error ink, action echoes in
+    // normal ink.
     if let Some(ref msg) = state.status_message {
-        let (content, color) = match msg {
-            StatusMessage::Error(m) => (m, colors::DANGER),
-            StatusMessage::Echo(m) => (m, palette.background.base.text),
+        let message = match msg {
+            StatusMessage::Error(m) => kit::error(m.as_str()),
+            StatusMessage::Echo(m) => text(m.as_str()).size(11),
         };
-        progress_items.push(text(content.as_str()).size(11).color(color).into());
+        items = items.push(message.wrapping(Wrapping::None));
     }
 
-    let center: Element<'_, Message> = if progress_items.is_empty() {
-        Space::new().width(0).into()
-    } else {
-        column(progress_items).spacing(2).into()
-    };
+    if state.scanning {
+        items = items.push(kit::note("Scanning...").wrapping(Wrapping::None));
+    }
 
-    let ingest_btn = button(text("Ingest").size(12))
-        .padding([6, 20])
-        .style(styles::primary_button);
-    let ingest_btn = if selected_count > 0 && state.ingest_progress.is_none() {
-        ingest_btn.on_press(Message::Destination(destination_msg::Message::StartIngest))
+    #[expect(clippy::cast_precision_loss, reason = "progress fraction needs float")]
+    if let Some(ref thumb) = state.thumbnail_progress {
+        items = items.push(progress_indicator(
+            None,
+            thumb.completed,
+            thumb.total,
+            thumb.completed as f32 / thumb.total as f32,
+            styles::Progress::Neutral,
+        ));
+    }
+
+    container(items).width(Fill).clip(true).into()
+}
+
+fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
+    let tagged = state.selected.len();
+    let can_ingest = tagged > 0 && state.ingest_progress.is_none();
+    let ingest_btn = kit::primary(ingest_label(tagged)).on_press_maybe(
+        can_ingest.then_some(Message::Destination(destination_msg::Message::StartIngest)),
+    );
+    let ingest_tip = if tagged == 0 {
+        String::from("Tag photos to ingest them")
     } else {
-        ingest_btn
+        format!("Ingest {tagged} tagged photo{}", plural(tagged))
     };
-    let ingest_tip = text(format!("Ingest {selected_count} tagged photos")).size(11);
-    let ingest_with_tip = tooltip(ingest_btn, ingest_tip, tooltip::Position::Top)
-        .gap(4)
-        .snap_within_viewport(true);
 
     let size_control = views::thumbnail_size::control(
         state.config.view.thumbnail_size,
@@ -1928,27 +1868,24 @@ fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
     )
     .map(Message::Filters);
 
-    container(
+    kit::sheet(
         row![
-            container(left).width(Fill),
-            center,
-            container(
-                row![
-                    size_control,
-                    Space::new().width(spacing::LG),
-                    ingest_with_tip
-                ]
-                .align_y(iced::Alignment::Center)
-            )
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right),
+            status_readout(state),
+            status_activity(state),
+            size_control,
+            kit::tip(ingest_btn, ingest_tip, tooltip::Position::Top),
         ]
+        .spacing(spacing::LG)
         .align_y(iced::Alignment::Center),
     )
     .width(Fill)
-    .height(Length::Fixed(52.0))
-    .padding([spacing::MD, spacing::LG])
-    .style(styles::status_bar)
+    .height(Length::Fixed(40.0))
+    .padding(iced::Padding {
+        top: 6.0,
+        right: spacing::SM,
+        bottom: 6.0,
+        left: spacing::MD,
+    })
     .into()
 }
 
@@ -1965,7 +1902,7 @@ mod tests {
     };
     use ferrocull_devices::ScannedFile;
 
-    use super::{ArrivalsWindow, Ferrocull, dispatch};
+    use super::{ArrivalsWindow, Ferrocull, dispatch, files_shown, ingest_label};
     use crate::messages::{Message, ScanEvent};
 
     /// An app holding the frames `a`, `b` and `c`, in that order, with its
@@ -2020,6 +1957,19 @@ mod tests {
             xmp,
         };
         drop(dispatch(state, Message::ScanBatch(vec![event])));
+    }
+
+    #[test]
+    fn the_readout_says_how_much_of_the_scan_shows() {
+        assert_eq!(files_shown(40, 40), "40 files");
+        assert_eq!(files_shown(1, 1), "1 file");
+        assert_eq!(files_shown(12, 40), "Showing 12 of 40");
+    }
+
+    #[test]
+    fn the_ingest_button_counts_what_it_copies() {
+        assert_eq!(ingest_label(0), "Ingest");
+        assert_eq!(ingest_label(3), "Ingest 3");
     }
 
     #[test]

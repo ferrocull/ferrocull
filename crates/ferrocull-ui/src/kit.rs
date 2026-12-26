@@ -328,7 +328,7 @@ pub(crate) fn swatch<'a, Message: 'a>(
     let square = container(Space::new().width(SWATCH).height(SWATCH))
         .style(move |_| styles::swatch(tokens(), label, selected));
     iced_button(container(square).center(Fill))
-        .width(20)
+        .width(19)
         .height(height::CONTROL)
         .padding(0)
         .style(|_, status| styles::quiet(tokens(), false, status))

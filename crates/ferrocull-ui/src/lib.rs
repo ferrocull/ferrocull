@@ -5,6 +5,8 @@
 
 mod app;
 pub(crate) mod fonts;
+#[cfg(test)]
+pub(crate) mod headless;
 pub(crate) mod icons;
 pub(crate) mod kit;
 pub(crate) mod media_view;

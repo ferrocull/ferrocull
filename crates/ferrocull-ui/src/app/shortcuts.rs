@@ -1,26 +1,30 @@
 use iced::{
     Element, Fill, Length,
-    widget::{Space, button, center, column, container, opaque, row, scrollable, text},
+    widget::{Space, center, column, container, opaque, row, text},
 };
 
 use super::modal_scrim;
-use crate::{messages::Message, styles, theme::spacing};
+use crate::{
+    kit,
+    messages::Message,
+    styles,
+    theme::{Surface, spacing, tokens},
+};
 
 /// A key-cap pill carrying mono key text for the shortcut overlay.
 fn keycap(label: &'static str) -> Element<'static, Message> {
     container(text(label).size(11).font(crate::fonts::MONO))
         .padding([1, 5])
-        .style(styles::keycap)
+        .style(|_| styles::keycap(tokens()))
         .into()
 }
 
 /// One shortcut line: a fixed-width run of key caps followed by its description.
 fn shortcut_row(keys: &[&'static str], desc: &'static str) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
     let caps = row(keys.iter().map(|k| keycap(k))).spacing(spacing::XS);
     row![
         container(caps).width(Length::Fixed(120.0)),
-        text(desc).size(12).color(palette.background.base.text),
+        text(desc).size(12),
     ]
     .spacing(spacing::SM)
     .align_y(iced::Alignment::Center)
@@ -32,14 +36,8 @@ fn shortcut_group(
     title: &'static str,
     rows: Vec<Element<'static, Message>>,
 ) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
     let mut items: Vec<Element<'static, Message>> = Vec::with_capacity(rows.len() + 1);
-    items.push(
-        text(title)
-            .size(11)
-            .color(palette.background.weak.text)
-            .into(),
-    );
+    items.push(kit::heading(title).into());
     items.extend(rows);
     column(items).spacing(spacing::XS).into()
 }
@@ -48,10 +46,8 @@ fn shortcut_group(
 /// bindings — every key here is verified against the handlers in `keys`, and
 /// the wheel rows against `handle_grid_wheel`/`handle_thumbnail_size_wheel`.
 pub(super) fn shortcuts_overlay() -> Element<'static, Message> {
-    let palette = crate::theme::palette();
-
     let navigate = shortcut_group(
-        "NAVIGATE",
+        "Navigate",
         vec![
             shortcut_row(
                 &["\u{2190}", "\u{2192}", "\u{2191}", "\u{2193}"],
@@ -66,23 +62,21 @@ pub(super) fn shortcuts_overlay() -> Element<'static, Message> {
     );
 
     let rate = shortcut_group(
-        "RATE & LABEL",
+        "Rate & label",
         vec![
             shortcut_row(&["0", "\u{2013}", "5"], "Set star rating"),
             shortcut_row(&["X"], "Reject / un-reject"),
             shortcut_row(&["Ctrl", "0", "\u{2013}", "7"], "Set color label"),
-            text(
-                "digits rate — in Photo Mechanic they set color class; \
-                 Ctrl+0–7 set color labels here",
+            kit::note(
+                "In Photo Mechanic digits set the color class. \
+                 Here they rate, and Ctrl+0 to 7 set the color label.",
             )
-            .size(11)
-            .color(palette.background.weak.text)
             .into(),
         ],
     );
 
     let tag = shortcut_group(
-        "TAG",
+        "Tag",
         vec![
             shortcut_row(&["T"], "Toggle tag"),
             shortcut_row(&["+", "\u{2212}"], "Tag / untag"),
@@ -94,12 +88,12 @@ pub(super) fn shortcuts_overlay() -> Element<'static, Message> {
     );
 
     let bursts = shortcut_group(
-        "BURSTS",
+        "Bursts",
         vec![shortcut_row(&["B"], "Collapse / expand burst")],
     );
 
     let compare = shortcut_group(
-        "COMPARE & PREVIEW",
+        "Compare & preview",
         vec![
             shortcut_row(&["H", "V"], "Compare side-by-side / stacked"),
             shortcut_row(&["G"], "Promote candidate"),
@@ -112,7 +106,7 @@ pub(super) fn shortcuts_overlay() -> Element<'static, Message> {
     );
 
     let general = shortcut_group(
-        "GENERAL",
+        "General",
         vec![
             shortcut_row(&["Ctrl", "Z"], "Undo"),
             shortcut_row(&["Ctrl", "Shift", "Z"], "Redo"),
@@ -127,25 +121,20 @@ pub(super) fn shortcuts_overlay() -> Element<'static, Message> {
     let columns =
         row![container(left).width(Fill), container(right).width(Fill),].spacing(spacing::LG);
 
-    let close_btn = button(text("Close").size(12))
-        .padding([6, 16])
-        .style(styles::secondary_button)
-        .on_press(Message::ToggleShortcuts);
+    let close_btn = kit::button("Close", Surface::Card).on_press(Message::ToggleShortcuts);
 
     let interior = column![
         text("Keyboard Shortcuts")
             .size(16)
-            .color(palette.background.base.text),
-        scrollable(columns).height(Fill),
+            .font(crate::fonts::SANS_SEMIBOLD),
+        kit::scroll(columns).height(Fill),
         row![Space::new().width(Fill), close_btn],
     ]
     .spacing(spacing::LG);
 
-    let card = container(interior)
+    let card = kit::card(interior)
         .width(Length::Fixed(720.0))
-        .height(Length::Fixed(560.0))
-        .padding(spacing::LG)
-        .style(styles::settings_card);
+        .height(Length::Fixed(560.0));
 
     modal_scrim(center(opaque(card)), Message::ToggleShortcuts)
 }

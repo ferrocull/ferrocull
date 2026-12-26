@@ -44,6 +44,11 @@ pub(crate) fn ink(color: Color) -> text::Style {
     text::Style { color: Some(color) }
 }
 
+/// The neutral ground everything lies on.
+pub(crate) fn table(t: &Tokens) -> container::Style {
+    surface(t.table, 0.0).color(t.ink_on_table)
+}
+
 /// A panel or bar on the table: told apart by its tone and the gap around it,
 /// so it needs no border.
 pub(crate) fn sheet(t: &Tokens) -> container::Style {
@@ -147,9 +152,21 @@ fn unfilled(
     }
 }
 
+/// The resting and hovered fill of a selected control that lies straight on a
+/// sheet. The light theme's holds the hover step, so its own hover goes one
+/// further.
+fn selected_on_sheet(t: &Tokens) -> (Color, Color) {
+    let hovered = if t.selected_row == t.selected {
+        t.selected_hover()
+    } else {
+        t.pressed
+    };
+    (t.selected_row, hovered)
+}
+
 /// Icon buttons and buttons that support another action.
 pub(crate) fn quiet(t: &Tokens, selected: bool, status: button::Status) -> button::Style {
-    let selected = selected.then(|| (t.selected, t.selected_hover()));
+    let selected = selected.then(|| selected_on_sheet(t));
     unfilled(t, selected, status, radius::CONTROL)
 }
 
@@ -197,14 +214,7 @@ pub(crate) fn check_box(t: &Tokens, is_on: bool, enabled: bool) -> container::St
 }
 
 pub(crate) fn list_row(t: &Tokens, selected: bool, status: button::Status) -> button::Style {
-    // On a light sheet the selected row holds the hover step, so its own
-    // hover goes one step further.
-    let hovered = if t.selected_row == t.selected {
-        t.selected_hover()
-    } else {
-        t.pressed
-    };
-    let selected = selected.then_some((t.selected_row, hovered));
+    let selected = selected.then(|| selected_on_sheet(t));
     let mut style = unfilled(t, selected, status, radius::INNER);
     if status == button::Status::Active {
         style.text_color = t.ink;
@@ -288,7 +298,6 @@ pub(crate) fn field(t: &Tokens, radius: Radius, status: text_input::Status) -> t
 
 /// What a progress bar measures. Only an ingest is amber.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(dead_code, reason = "named by the views as they move to the kit")]
 pub(crate) enum Progress {
     Neutral,
     Ingest,
@@ -359,21 +368,6 @@ pub(crate) fn scrollbar(t: &Tokens, status: scrollable::Status) -> scrollable::S
             shadow: floating_shadow(),
             icon: t.ink,
         },
-    }
-}
-
-/// Sidebar panel with subtle border.
-#[must_use]
-pub(crate) fn panel(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weakest.color.into()),
-        border: Border {
-            color: palette.background.weaker.color,
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        ..Default::default()
     }
 }
 
@@ -452,44 +446,6 @@ pub(crate) fn secondary_button(theme: &Theme, status: button::Status) -> button:
             radius: radius::SM.into(),
         },
         ..Default::default()
-    }
-}
-
-/// Compact toggle for filter pills (tighter padding, smaller radius).
-pub(crate) fn filter_pill(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme: &Theme, status: button::Status| {
-        if selected {
-            button::Style {
-                background: Some(colors::ACCENT_MUTED.into()),
-                text_color: Color::WHITE,
-                border: Border {
-                    color: colors::ACCENT,
-                    width: 1.0,
-                    radius: radius::LG.into(),
-                },
-                ..Default::default()
-            }
-        } else {
-            let palette = theme.extended_palette();
-            let (bg, border) = match status {
-                button::Status::Hovered => (
-                    palette.background.neutral.color,
-                    palette.background.strong.color,
-                ),
-                _ => (Color::TRANSPARENT, palette.background.weaker.color),
-            };
-
-            button::Style {
-                background: Some(bg.into()),
-                text_color: palette.background.weak.text,
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: radius::LG.into(),
-                },
-                ..Default::default()
-            }
-        }
     }
 }
 
@@ -583,16 +539,6 @@ pub(crate) fn preview_bar(theme: &Theme) -> container::Style {
     }
 }
 
-/// Grid content area - slightly deeper than panel for photo focus.
-#[must_use]
-pub(crate) fn grid_background(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.base.color.into()),
-        ..Default::default()
-    }
-}
-
 /// Date group header in thumbnail grid.
 #[must_use]
 pub(crate) fn date_header(theme: &Theme) -> container::Style {
@@ -608,52 +554,12 @@ pub(crate) fn date_header(theme: &Theme) -> container::Style {
     }
 }
 
-/// Status bar with elevated appearance.
-#[must_use]
-pub(crate) fn status_bar(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weakest.color.into()),
-        border: Border::default(),
-        shadow: Shadow {
-            color: if palette.is_dark {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.3)
-            } else {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.1)
-            },
-            offset: Vector::new(0.0, -2.0),
-            blur_radius: 8.0,
-        },
-        ..Default::default()
-    }
-}
-
 /// Full-screen dimming scrim behind the Settings popup. A warm near-black at
 /// partial opacity so the grid reads as pushed back, not hidden.
 #[must_use]
 pub(crate) fn scrim(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Color::from_rgba(0.06, 0.05, 0.05, 0.62).into()),
-        ..Default::default()
-    }
-}
-
-/// Elevated Settings card floating above the scrim.
-#[must_use]
-pub(crate) fn settings_card(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weakest.color.into()),
-        border: Border {
-            color: palette.background.weaker.color,
-            width: 1.0,
-            radius: radius::LG.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 32.0,
-        },
         ..Default::default()
     }
 }
@@ -728,44 +634,6 @@ pub(crate) fn section_toggle(expanded: bool) -> impl Fn(&Theme, button::Status) 
             },
             ..Default::default()
         }
-    }
-}
-
-/// Collapsed panel edge handle (expand button).
-pub(crate) fn panel_handle_collapsed(theme: &Theme, status: button::Status) -> button::Style {
-    let palette = theme.extended_palette();
-
-    let (bg, text_color) = match status {
-        button::Status::Hovered => (
-            palette.background.neutral.color,
-            palette.background.weak.text,
-        ),
-        button::Status::Pressed => (
-            palette.background.strong.color,
-            palette.background.strong.text,
-        ),
-        button::Status::Active | button::Status::Disabled => {
-            (palette.background.weak.color, palette.background.weak.text)
-        }
-    };
-
-    button::Style {
-        background: Some(bg.into()),
-        text_color,
-        border: Border::default(),
-        ..Default::default()
-    }
-}
-
-/// Expanded panel-edge splitter handle. A container has no hover state — the
-/// resize cursor supplies the affordance.
-#[must_use]
-pub(crate) fn panel_handle_expanded(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weaker.color.into()),
-        text_color: Some(palette.background.strong.text),
-        ..Default::default()
     }
 }
 
@@ -913,72 +781,13 @@ pub(crate) fn ghost_button(theme: &Theme, status: button::Status) -> button::Sty
     }
 }
 
-/// Key-cap pill for the keyboard-shortcut overlay: a small tonal chip carrying
-/// mono key text. A weak-step fill with a 1px weaker border reads as a physical
-/// cap without competing with the shortcut descriptions.
+/// A key cap in the keyboard shortcut overlay.
 #[must_use]
-pub(crate) fn keycap(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weak.color.into()),
-        text_color: Some(palette.background.base.text),
-        border: Border {
-            color: palette.background.weaker.color,
-            width: 1.0,
-            radius: radius::XS.into(),
-        },
-        ..Default::default()
-    }
-}
-
-/// Thumbnail size slider: neutral chrome that only warms under the pointer.
-/// The rail is a setting's track, not a state, so both halves stay neutral;
-/// amber appears on the handle while it is hovered or dragged.
-pub(crate) fn thumbnail_size_slider(theme: &Theme, status: slider::Status) -> slider::Style {
-    let palette = theme.extended_palette();
-    let handle_color = match status {
-        slider::Status::Active => palette.background.strong.color,
-        slider::Status::Hovered => colors::ACCENT_HOVER,
-        slider::Status::Dragged => colors::ACCENT,
-    };
-
-    slider::Style {
-        rail: slider::Rail {
-            backgrounds: (
-                palette.background.strong.color.into(),
-                palette.background.weaker.color.into(),
-            ),
-            width: 4.0,
-            border: Border {
-                radius: 2.0.into(),
-                ..Border::default()
-            },
-        },
-        handle: slider::Handle {
-            shape: slider::HandleShape::Circle { radius: 6.0 },
-            background: handle_color.into(),
-            border_width: 0.0,
-            border_color: Color::TRANSPARENT,
-        },
-    }
-}
-
-/// Borderless icon button: no background box in any state. The glyph reads
-/// muted at rest and tints amber on hover/press — the color is the affordance.
-pub(crate) fn icon_button(theme: &Theme, status: button::Status) -> button::Style {
-    let palette = theme.extended_palette();
-    let text_color = match status {
-        button::Status::Hovered => colors::ACCENT_HOVER,
-        button::Status::Pressed => colors::ACCENT,
-        _ => palette.background.weak.text,
-    };
-
-    button::Style {
-        background: None,
-        text_color,
-        border: Border::default(),
-        ..Default::default()
-    }
+pub(crate) fn keycap(t: &Tokens) -> container::Style {
+    let mut style = surface(t.well, radius::INNER).color(t.ink);
+    style.border.width = 1.0;
+    style.border.color = t.line;
+    style
 }
 
 #[cfg(test)]
@@ -989,7 +798,7 @@ mod tests {
     };
 
     use super::{choice, danger, field, list_row, on_off, primary, quiet, remove, standard};
-    use crate::theme::{Tokens, colors, radius, themes};
+    use crate::theme::{Tokens, colors, contrast, radius, themes};
 
     type ButtonStyle = fn(&Tokens, Status) -> iced::widget::button::Style;
     type SelectableStyle = fn(&Tokens, bool, Status) -> iced::widget::button::Style;
@@ -1033,6 +842,7 @@ mod tests {
     fn a_selected_control_stands_out_at_rest() {
         let pairs: [(&str, SelectableStyle); 3] =
             [("quiet", quiet), ("choice", choice), ("list row", list_row)];
+        let on_a_sheet: [(&str, SelectableStyle); 2] = [("quiet", quiet), ("list row", list_row)];
         for (theme, t) in themes() {
             for (name, style) in pairs {
                 let background = style(t, true, Status::Active).background;
@@ -1042,11 +852,17 @@ mod tests {
                     "{theme} {name}"
                 );
             }
-            assert_ne!(
-                list_row(t, true, Status::Active).background,
-                Some(Background::Color(t.sheet)),
-                "{theme}: a selected row vanishes on its sheet"
-            );
+            for (name, style) in on_a_sheet {
+                let Some(Background::Color(fill)) = style(t, true, Status::Active).background
+                else {
+                    panic!("{theme} {name}: selected without a fill");
+                };
+                let ratio = contrast(fill, t.sheet);
+                assert!(
+                    ratio > 1.2,
+                    "{theme}: a selected {name} reads {ratio:.2}:1 on its sheet"
+                );
+            }
         }
     }
 

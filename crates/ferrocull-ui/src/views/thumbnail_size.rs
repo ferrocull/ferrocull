@@ -2,12 +2,12 @@
 
 use iced::{
     Element,
-    widget::{row, slider, text, tooltip},
+    widget::{Slider, row, tooltip},
 };
 
 use crate::{
+    kit,
     messages::filters::Message,
-    styles,
     theme::spacing,
     views::thumbnails::{
         THUMBNAIL_SIZE_MAX, THUMBNAIL_SIZE_MIN, column_range, columns_for, nominal_for_columns,
@@ -44,14 +44,7 @@ pub(crate) fn control(size: u32, grid_width: Option<f32>, scale: f32) -> Element
     // every notch first, so a bare wheel over the control steps the size.
     let control = wheel_area(control, Message::ThumbnailSizeWheel);
 
-    tooltip(
-        control,
-        text("Thumbnail size").size(11),
-        tooltip::Position::Top,
-    )
-    .gap(4)
-    .snap_within_viewport(true)
-    .into()
+    kit::tip(control, "Thumbnail size", tooltip::Position::Top).into()
 }
 
 /// One stop per column count the grid can show, so every tick of the handle
@@ -73,7 +66,7 @@ fn column_track(size: u32, width: f32, scale: f32) -> Element<'static, Message> 
     let position = (most - columns_for(width, size, scale)) as u32;
 
     track(
-        slider(0..=last_position, position, move |position| {
+        kit::slide(0..=last_position, position, move |position| {
             Message::ThumbnailSizeChanged(nominal_for_columns(width, most - position as usize))
         })
         .step(1u32),
@@ -85,7 +78,7 @@ fn column_track(size: u32, width: f32, scale: f32) -> Element<'static, Message> 
 /// so the handle runs over the size range instead and the preference can still
 /// be set; the column track takes over on the first layout.
 fn nominal_track(size: u32) -> Element<'static, Message> {
-    track(slider(
+    track(kit::slide(
         THUMBNAIL_SIZE_MIN..=THUMBNAIL_SIZE_MAX,
         size,
         Message::ThumbnailSizeChanged,
@@ -93,11 +86,10 @@ fn nominal_track(size: u32) -> Element<'static, Message> {
 }
 
 /// The presentation both tracks share: the release that settles the size, the
-/// track width, and the slider styling.
-fn track(slider: slider::Slider<'static, u32, Message>) -> Element<'static, Message> {
+/// track width.
+fn track(slider: Slider<'static, u32, Message>) -> Element<'static, Message> {
     slider
         .on_release(Message::ThumbnailSizeReleased)
         .width(TRACK_WIDTH)
-        .style(styles::thumbnail_size_slider)
         .into()
 }

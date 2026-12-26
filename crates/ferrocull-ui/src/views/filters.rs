@@ -1,5 +1,4 @@
 //! Filter bar with sort, type, grouping, rating, and color label controls.
-//!
 
 use std::collections::BTreeSet;
 
@@ -8,214 +7,214 @@ use ferrocull_core::{
     media::{FilterMode, SortOrder},
 };
 use iced::{
-    Border, Color, Element,
-    widget::{Space, button, checkbox, container, pick_list, row, text},
+    Center, Element,
+    widget::{row, text, tooltip},
 };
 
 use crate::{
+    icons, kit,
     messages::filters::Message,
-    styles,
-    theme::{COLOR_LABELS, colors, radius, spacing},
+    theme::{spacing, tokens},
 };
 
-/// Visual divider between filter groups.
-fn divider() -> Element<'static, Message> {
-    container(Space::new().width(1))
-        .height(20)
-        .width(1)
-        .style(|theme: &iced::Theme| container::Style {
-            background: Some(theme.extended_palette().background.strong.color.into()),
-            ..Default::default()
-        })
-        .into()
-}
+/// Room between two groups, and between two lines of groups.
+const GROUP_GAP: f32 = 10.0;
+const LINE_GAP: f32 = 6.0;
 
 pub(crate) fn sort_controls(order: SortOrder, ascending: bool) -> Element<'static, Message> {
-    let sort_picker = pick_list(SortOrder::ALL, Some(order), Message::SortChanged)
-        .text_size(12)
-        .padding([4, 8]);
-
-    let arrow = if ascending {
-        crate::icons::sort_ascending()
+    let (arrow, label) = if ascending {
+        (icons::sort_ascending(), "Ascending")
     } else {
-        crate::icons::sort_descending()
+        (icons::sort_descending(), "Descending")
     };
-    let asc_btn = button(arrow.size(12))
-        .padding([4, 8])
-        .style(styles::secondary_button)
-        .on_press(Message::AscendingToggled);
+    let direction = kit::icon(arrow, false).on_press(Message::AscendingToggled);
 
-    row![sort_picker, asc_btn].spacing(2).into()
-}
-
-pub(crate) fn filter_mode_controls(mode: FilterMode) -> Element<'static, Message> {
-    row(FilterMode::ALL.iter().map(|&m| {
-        let is_selected = m == mode;
-        let btn = button(text(m.to_string()).size(11))
-            .padding([4, 10])
-            .style(styles::filter_pill(is_selected));
-        if is_selected {
-            btn.into()
-        } else {
-            btn.on_press(Message::FilterChanged(m)).into()
-        }
-    }))
+    row![
+        kit::drop_down(SortOrder::ALL, order, Message::SortChanged),
+        kit::tip(direction, label, tooltip::Position::Bottom),
+    ]
     .spacing(2)
     .into()
 }
 
-/// Labeled checkbox shared by every boolean axis in the bar. `on_toggle` of
-/// `None` renders it disabled, for an axis that qualifies another one and can
-/// mean nothing while that one is off.
-fn bool_toggle(
-    value: bool,
-    label: &'static str,
-    on_toggle: Option<Message>,
-) -> Element<'static, Message> {
-    let mut toggle = checkbox(value).label(label).text_size(11);
-    if let Some(msg) = on_toggle {
-        toggle = toggle.on_toggle(move |_| msg);
-    }
-    toggle.into()
+pub(crate) fn filter_mode_controls(mode: FilterMode) -> Element<'static, Message> {
+    kit::choices(FilterMode::ALL.map(|m| {
+        kit::choice(text(m.to_string()).size(12), m == mode)
+            .on_press(Message::FilterChanged(m))
+            .into()
+    }))
 }
 
-/// Independent, stackable "not-yet-ingested only" toggle. Rendered as a boolean
-/// toggle (like the grouping toggles), distinct from the single-select type
-/// pills, since it composes with the type axis rather than replacing it.
-pub(crate) fn new_toggle(new_only: bool) -> Element<'static, Message> {
-    bool_toggle(new_only, "New", Some(Message::NewOnlyToggled))
+fn toggle(
+    label: &'static str,
+    is_on: bool,
+    on_toggle: Option<Message>,
+) -> Element<'static, Message> {
+    kit::on_off(text(label).size(12), is_on, on_toggle).into()
 }
 
 #[expect(
     clippy::fn_params_excessive_bools,
-    reason = "one flag per checkbox in the row, each an independent view axis"
+    reason = "one flag per toggle in the row, each an independent view axis"
 )]
-pub(crate) fn grouping_controls(
+pub(crate) fn toggles(
+    new_only: bool,
     group_raw_jpeg: bool,
     group_bursts: bool,
     expand_bursts: bool,
     hide_rejected: bool,
 ) -> Element<'static, Message> {
-    // The reject mark can't ride inside the checkbox's label string (it is an
-    // icon-font glyph), so the icon sits as a sibling of a "Hide" label.
-    let hide_rejected_toggle = row![
-        bool_toggle(hide_rejected, "Hide", Some(Message::HideRejectedToggled)),
-        crate::icons::reject().size(10).color(colors::DANGER),
+    let hide_label = row![
+        text("Hide").size(12),
+        icons::reject().size(10).color(tokens().red_ink),
     ]
-    .spacing(3)
-    .align_y(iced::Alignment::Center);
+    .spacing(4)
+    .align_y(Center);
 
     row![
-        bool_toggle(group_raw_jpeg, "R+J", Some(Message::GroupRawJpegToggled)),
-        bool_toggle(group_bursts, "Bursts", Some(Message::GroupBurstsToggled)),
-        bool_toggle(
-            expand_bursts,
+        // Composes with the type choice rather than replacing it, so a photo
+        // or RAW filter can also be "new only".
+        toggle("New", new_only, Some(Message::NewOnlyToggled)),
+        toggle("R+J", group_raw_jpeg, Some(Message::GroupRawJpegToggled)),
+        toggle("Bursts", group_bursts, Some(Message::GroupBurstsToggled)),
+        // Says how bursts are shown, so it means nothing without them.
+        toggle(
             "Expand",
+            expand_bursts,
             group_bursts.then_some(Message::ExpandBurstsToggled)
         ),
-        hide_rejected_toggle,
+        kit::on_off(
+            hide_label,
+            hide_rejected,
+            Some(Message::HideRejectedToggled)
+        ),
     ]
-    .spacing(spacing::MD)
     .into()
 }
 
-pub(crate) fn rating_filter(selected: &BTreeSet<i8>) -> Element<'_, Message> {
-    let rating_label = crate::icons::star_filled().size(13).color(colors::ACCENT);
-
-    let rating_buttons = row((0..=5i8).map(|rating| {
-        let is_selected = selected.contains(&rating);
+pub(crate) fn rating_filter(selected: &BTreeSet<i8>) -> Element<'static, Message> {
+    let choices = kit::choices((0..=5i8).map(|rating| {
         let label: Element<'static, Message> = if rating == 0 {
-            crate::icons::unrated().size(11).into()
+            icons::unrated().size(11).into()
         } else {
-            text(rating.to_string()).size(11).into()
+            text(rating.to_string()).size(12).into()
         };
-        button(label)
-            .padding([3, 7])
-            .style(styles::filter_pill(is_selected))
+        kit::choice(label, selected.contains(&rating))
             .on_press(Message::RatingFilterToggled(rating))
             .into()
-    }))
-    .spacing(2);
+    }));
 
-    row![rating_label, rating_buttons]
-        .spacing(spacing::XS)
-        .align_y(iced::Alignment::Center)
-        .into()
+    row![
+        icons::star_filled().size(12).color(tokens().ink_secondary),
+        choices,
+    ]
+    .spacing(spacing::XS)
+    .align_y(Center)
+    .into()
 }
 
-pub(crate) fn color_label_filter(selected: &BTreeSet<Option<ColorLabel>>) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-    let all_options = std::iter::once(None).chain(ColorLabel::ALL.map(Some));
-    row(all_options.map(|label| {
-        let is_selected = selected.contains(&label);
-        let (bg_color, border_color) = label.map_or(
-            (
-                palette.background.weak.color,
-                palette.background.strong.text,
-            ),
-            |l| (COLOR_LABELS[u8::from(l) as usize], Color::TRANSPARENT),
-        );
-        button(text("").size(6))
-            .padding([7, 9])
-            .style(color_swatch(bg_color, border_color, is_selected))
+pub(crate) fn color_label_filter(
+    selected: &BTreeSet<Option<ColorLabel>>,
+) -> Element<'static, Message> {
+    let labels = std::iter::once(None).chain(ColorLabel::ALL.map(Some));
+    row(labels.map(|label| {
+        kit::swatch(label, selected.contains(&label))
             .on_press(Message::ColorLabelFilterToggled(label))
             .into()
     }))
-    .spacing(3)
     .into()
 }
 
-pub(crate) fn filter_bar<'a>(
-    sort: Element<'a, Message>,
-    filter_mode: Element<'a, Message>,
-    new_toggle: Element<'a, Message>,
-    grouping: Element<'a, Message>,
-    rating: Element<'a, Message>,
-    color_label: Element<'a, Message>,
-) -> Element<'a, Message> {
-    row![
-        sort,
-        divider(),
-        filter_mode,
-        divider(),
-        new_toggle,
-        divider(),
-        grouping,
-        Space::new().width(iced::Fill),
-        rating,
-        divider(),
-        color_label,
-    ]
-    .spacing(spacing::MD)
-    .align_y(iced::Alignment::Center)
-    .into()
+/// The groups in a row that wraps whole groups onto further lines, so a narrow
+/// window cuts none of them off.
+pub(crate) fn filter_bar(groups: [Element<'static, Message>; 5]) -> Element<'static, Message> {
+    iced::widget::Row::from_iter(groups)
+        .spacing(GROUP_GAP)
+        .align_y(Center)
+        .wrap()
+        .vertical_spacing(LINE_GAP)
+        .into()
 }
 
-/// Button style for color label swatches.
-fn color_swatch(
-    bg_color: Color,
-    border_color: Color,
-    is_selected: bool,
-) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let (ring_color, ring_width) = if is_selected {
-            (colors::ACCENT, 2.0)
-        } else if border_color != Color::TRANSPARENT {
-            (border_color, 1.0)
-        } else if status == button::Status::Hovered {
-            (Color::from_rgba(1.0, 1.0, 1.0, 0.3), 1.0)
-        } else {
-            (Color::TRANSPARENT, 0.0)
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use ferrocull_core::{
+        ColorLabel,
+        media::{FilterMode, SortOrder},
+    };
+    use iced::{Element, Rectangle, Size};
+
+    use super::{
+        LINE_GAP, color_label_filter, filter_bar, filter_mode_controls, rating_filter,
+        sort_controls, toggles,
+    };
+    use crate::{
+        headless::{lay_out, renderer},
+        messages::filters::Message,
+        theme::height,
+    };
+
+    fn groups() -> [Element<'static, Message>; 5] {
+        [
+            sort_controls(SortOrder::Time, true),
+            filter_mode_controls(FilterMode::All),
+            toggles(true, true, true, true, true),
+            rating_filter(&BTreeSet::from([0, 5])),
+            color_label_filter(&BTreeSet::from([None, Some(ColorLabel::Red)])),
+        ]
+    }
+
+    /// Where the bar puts each group when it is `width` wide.
+    fn placed(width: f32) -> Vec<Rectangle> {
+        lay_out(&renderer(), filter_bar(groups()), Size::new(width, 1000.0))
+            .children()
+            .iter()
+            .map(iced::advanced::layout::Node::bounds)
+            .collect()
+    }
+
+    /// The narrowest bar here is the one the default window leaves with both
+    /// panels open. This covers the bar's layout, not the status bar and not
+    /// what is painted.
+    #[test]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "sweep bounds are far below f32's exact-integer range"
+    )]
+    fn no_control_is_cut_off_at_any_width() {
+        let natural: Vec<Size> = groups()
+            .into_iter()
+            .map(|group| lay_out(&renderer(), group, Size::new(2000.0, 1000.0)).size())
+            .collect();
+
+        for width in (334..=1400).step_by(13) {
+            let width = width as f32;
+            for (i, (group, whole)) in placed(width).into_iter().zip(&natural).enumerate() {
+                assert_eq!(group.size(), *whole, "group {i} is squeezed at {width}");
+                assert!(
+                    group.x + group.width <= width,
+                    "group {i} ends at {} in a bar {width} wide",
+                    group.x + group.width
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_bar_takes_more_lines() {
+        let lines = |width| {
+            let mut tops: Vec<f32> = placed(width).iter().map(|b| b.y + b.height / 2.0).collect();
+            tops.dedup();
+            tops
         };
-
-        button::Style {
-            background: Some(bg_color.into()),
-            border: Border {
-                color: ring_color,
-                width: ring_width,
-                radius: radius::XS.into(),
-            },
-            ..Default::default()
+        assert_eq!(lines(1400.0).len(), 1);
+        // What the default window leaves with both panels open.
+        let narrow = lines(334.0);
+        assert_eq!(narrow.len(), 3);
+        for pair in narrow.windows(2) {
+            assert_eq!(pair[1] - pair[0], height::CONTROL + LINE_GAP);
         }
     }
 }
