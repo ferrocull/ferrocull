@@ -31,6 +31,6 @@ Use one target directory per checkout. Cargo's default, `target/` inside the che
 
 Cargo gives a workspace crate the same artifact name in every checkout, and tells whether its sources changed by comparing their modification times with the last build. If checkout B's files are older than a build made from checkout A, cargo treats A's artifacts as B's. It prints `Finished` with no `Compiling` or `Checking` line for the crate, and no warning.
 
-Measured with cargo 1.100.1 on `ferrocull-core`: after a build from a newer commit, an older checkout sharing its target directory listed the newer commit's 226 tests. With its own directory it listed its real 196. In a small test workspace, `cargo clippy -- -D warnings` passed the same way on a checkout that had a warning.
+Measured with cargo 1.100.1 on `ferrocull-core`: after a build from a newer commit, a checkout of an older commit that shared its target directory listed the newer commit's 226 tests. With its own directory it listed its real 196. In a small test workspace, `cargo clippy -- -D warnings` passed the same way on a checkout that had a warning.
 
 Touching a source file in B forces a rebuild there, but then A gets B's binary.
