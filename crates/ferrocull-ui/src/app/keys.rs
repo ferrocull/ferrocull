@@ -22,8 +22,8 @@ impl Ferrocull {
         if let Some(ref modal) = self.modal {
             let closes = match modal {
                 Modal::Shortcuts => {
-                    matches!(key, Key::Named(Named::Escape | Named::F1))
-                        || matches!(modified_key, Key::Character(c) if c == "?")
+                    matches!(key, Key::Named(Named::Escape))
+                        || toggles_shortcuts(key, modified_key, modifiers)
                 }
                 Modal::Settings(_) | Modal::IngestFailures => {
                     matches!(key, Key::Named(Named::Escape))
@@ -35,10 +35,7 @@ impl Ferrocull {
             return Task::none();
         }
 
-        // `?` is matched on the modified key: it lives on a different physical
-        // key per layout (Shift+/ on QWERTY, Shift+, on AZERTY, ...), and only
-        // the modified key resolves what the press actually typed.
-        if matches!(modified_key, Key::Character(c) if c == "?") {
+        if toggles_shortcuts(key, modified_key, modifiers) {
             return Task::done(Message::ToggleShortcuts);
         }
 
@@ -51,9 +48,6 @@ impl Ferrocull {
 
     fn handle_named_key(&mut self, key: Named, modifiers: Modifiers) -> Task<Message> {
         let message = match (&self.view_mode, key) {
-            // F1 mirrors `?` (Shift+/) for the shortcut overlay.
-            (_, Named::F1) => Message::ToggleShortcuts,
-
             (ViewMode::Grid, Named::ArrowRight) if modifiers.shift() => {
                 Message::Grid(grid::Message::ExtendFocus(grid::Direction::Right))
             }
@@ -84,6 +78,11 @@ impl Ferrocull {
                 self.focused_index = None;
                 return Task::none();
             }
+
+            (
+                ViewMode::Preview(_) | ViewMode::Compare(_),
+                Named::ArrowRight | Named::ArrowLeft | Named::ArrowDown | Named::ArrowUp,
+            ) if modifiers.alt() => return Task::none(),
 
             (ViewMode::Preview(_), Named::ArrowRight | Named::ArrowDown) => {
                 Message::Preview(preview::Message::Next)
@@ -163,7 +162,7 @@ impl Ferrocull {
 
         if modifiers.command() {
             handle_command_chord(letter, modifiers.shift())
-        } else if modifiers.alt() || modifiers.shift() {
+        } else if modifiers.alt() || modifiers.shift() || modifiers.logo() {
             Task::none()
         } else {
             self.handle_unmodified_char(letter)
@@ -237,6 +236,18 @@ impl Ferrocull {
         } else {
             action
         }
+    }
+}
+
+/// Whether the press opens or closes the shortcut overlay: `?` or F1, but not
+/// Ctrl+Shift+F1, which is not bound.
+fn toggles_shortcuts(key: &Key, modified_key: &Key, modifiers: Modifiers) -> bool {
+    match key {
+        Key::Named(Named::F1) => !(modifiers.command() && modifiers.shift()),
+        // `?` is matched on the modified key: it lives on a different physical
+        // key per layout (Shift+/ on QWERTY, Shift+, on AZERTY, ...), and only
+        // the modified key resolves what the press actually typed.
+        _ => matches!(modified_key, Key::Character(c) if c == "?"),
     }
 }
 
@@ -734,6 +745,77 @@ mod tests {
     }
 
     #[test]
+    fn alt_arrows_do_nothing_in_full_screen_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for view_mode in [preview(1), compare(compare::Pane::Candidate)] {
+            state.view_mode = view_mode;
+            assert_presses(
+                &mut state,
+                also_holding(
+                    Modifiers::ALT,
+                    [
+                        (named(Named::ArrowRight), &[]),
+                        (named(Named::ArrowDown), &[]),
+                        (named(Named::ArrowLeft), &[]),
+                        (named(Named::ArrowUp), &[]),
+                    ],
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn command_shift_f1_does_nothing_in_any_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for view_mode in [
+            ViewMode::Grid,
+            preview(0),
+            compare(compare::Pane::Candidate),
+        ] {
+            state.view_mode = view_mode;
+            assert_presses(
+                &mut state,
+                [
+                    (
+                        named(Named::F1).holding(Modifiers::COMMAND | Modifiers::SHIFT),
+                        &[],
+                    ),
+                    (
+                        named(Named::F1).holding(Modifiers::COMMAND),
+                        &["ToggleShortcuts"],
+                    ),
+                    (
+                        named(Named::F1).holding(Modifiers::SHIFT),
+                        &["ToggleShortcuts"],
+                    ),
+                ],
+            );
+        }
+    }
+
+    /// On macOS the logo key is Cmd, so `z` is left out: Cmd+Z undoes there.
+    #[test]
+    fn logo_letters_do_nothing_in_any_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        for view_mode in [
+            ViewMode::Grid,
+            preview(0),
+            compare(compare::Pane::Candidate),
+        ] {
+            state.view_mode = view_mode;
+            assert_presses(
+                &mut state,
+                ["t", "x", "h", "v", "b", "i", "o", "g", "l"]
+                    .map(|letter| (character(letter).holding(Modifiers::LOGO), [].as_slice())),
+            );
+        }
+    }
+
+    #[test]
     fn signs_tag_whatever_is_held() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
@@ -816,6 +898,16 @@ mod tests {
         for (modal, key, closes) in [
             (Modal::Shortcuts, named(Named::Escape), true),
             (Modal::Shortcuts, named(Named::F1), true),
+            (
+                Modal::Shortcuts,
+                named(Named::F1).holding(Modifiers::SHIFT),
+                true,
+            ),
+            (
+                Modal::Shortcuts,
+                named(Named::F1).holding(Modifiers::COMMAND | Modifiers::SHIFT),
+                false,
+            ),
             (Modal::Shortcuts, shifted("/", "?"), true),
             (Modal::Shortcuts, character("3"), false),
             (
