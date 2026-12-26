@@ -13,6 +13,7 @@ use ferrocull_core::{
     ingest::{self, Job, Tracker, execute_ingest},
 };
 use jiff::Timestamp;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 const CONTENT: &[u8] = b"raw sensor payload";
@@ -176,8 +177,10 @@ fn mismatched_existing_backup_fails_and_is_not_overwritten() {
     let fx = Fixture::new();
     fs::create_dir(fx.backup.join("2024")).expect("failed to create backup dir");
     fs::write(fx.backup_copy(), b"someone else's photo").expect("failed to pre-fill backup");
+    let mut job = fx.job(true);
+    job.files[0].rating = 3;
 
-    let success = single_success(run(&fx.job(true)));
+    let success = single_success(run(&job));
 
     assert_eq!(success.backup_failures.len(), 1);
     assert!(!success.source_deleted);
@@ -186,6 +189,10 @@ fn mismatched_existing_backup_fails_and_is_not_overwritten() {
         fs::read(fx.backup_copy()).expect("backup missing"),
         b"someone else's photo",
         "a mismatched backup must never be overwritten"
+    );
+    assert!(
+        !fx.backup.join("2024/IMG_0001.CR2.xmp").exists(),
+        "another photo must not get this one's rating"
     );
 }
 
@@ -266,6 +273,199 @@ fn xmp_failure_spares_a_backup_from_an_earlier_run() {
         CONTENT,
         "a rollback must spare the pre-existing matched backup"
     );
+}
+
+#[test]
+fn xmp_failure_spares_another_photo_in_the_place_of_a_backup() {
+    let fx = Fixture::new();
+    fs::create_dir(fx.backup.join("2024")).expect("failed to create backup dir");
+    fs::write(fx.backup_copy(), b"someone else's photo").expect("failed to pre-fill backup");
+    fs::create_dir_all(fx.dest.join("2024/IMG_0001.CR2.xmp"))
+        .expect("failed to create sidecar blocker");
+    let mut job = fx.job(true);
+    job.files[0].rating = 3;
+
+    let failure = run(&job)
+        .pop()
+        .expect("results is empty")
+        .expect_err("a failed XMP write must fail the file");
+
+    assert!(matches!(*failure.error, ingest::Error::Xmp { .. }));
+    assert!(fx.source().exists());
+    assert!(
+        !fx.primary().exists(),
+        "a rollback must remove the primary copied during the failed run"
+    );
+    assert_eq!(
+        fs::read(fx.backup_copy()).expect("another photo deleted"),
+        b"someone else's photo"
+    );
+}
+
+#[test]
+fn a_failed_xmp_at_a_backup_is_reported_and_keeps_the_source() {
+    let fx = Fixture::new();
+    fs::create_dir_all(fx.backup.join("2024/IMG_0001.CR2.xmp"))
+        .expect("failed to create sidecar blocker");
+    let mut job = fx.job(true);
+    job.files[0].rating = 3;
+
+    let success = single_success(run(&job));
+
+    assert!(
+        matches!(
+            success.backup_failures.as_slice(),
+            [(path, ingest::Error::Xmp { .. })] if *path == fx.backup_copy()
+        ),
+        "{:?}",
+        success.backup_failures
+    );
+    assert!(!success.source_deleted);
+    assert!(fx.source().exists());
+}
+
+/// A photo that is copied and compared in several chunks, no two the same.
+fn long_photo() -> Vec<u8> {
+    (0..251).cycle().take(5 << 19).collect()
+}
+
+#[test]
+fn a_long_photo_is_copied_whole() {
+    let fx = Fixture::new();
+    let photo = long_photo();
+    fs::write(fx.source(), &photo).expect("failed to write source");
+
+    let success = single_success(run(&fx.job(false)));
+
+    assert_eq!(success.checksum, hex::encode(Sha256::digest(&photo)));
+    for copy in [fx.primary(), fx.backup_copy()] {
+        let copied = fs::read(&copy).expect("copy missing");
+        assert!(copied == photo, "{} differs", copy.display());
+    }
+}
+
+/// As an earlier copy that was damaged, or another photo of the same camera.
+#[test]
+fn an_existing_file_that_differs_only_at_its_end_is_no_copy() {
+    let photo = long_photo();
+    let mut other = photo.clone();
+    *other.last_mut().expect("photo is empty") ^= 1;
+    for (at_backup, name) in [
+        (false, "IMG_0001.CR2"),
+        (false, "IMG_0001.JPG"),
+        (true, "IMG_0001.CR2"),
+        (true, "IMG_0001.JPG"),
+    ] {
+        let fx = Fixture::new();
+        let paired = fx.card.join("IMG_0001.JPG");
+        let folder = if at_backup { &fx.backup } else { &fx.dest }.join("2024");
+        let existing = folder.join(name);
+        fs::create_dir(&folder).expect("failed to create dir");
+        for (path, contents) in [
+            (&fx.source(), &photo),
+            (&paired, &photo),
+            (&existing, &other),
+        ] {
+            fs::write(path, contents).expect("failed to write file");
+        }
+        let mut job = fx.job(true);
+        job.files[0].paired_files.push(paired.clone());
+
+        let result = run(&job).pop().expect("results is empty");
+
+        let context = format!("{name}, at backup: {at_backup}");
+        if !at_backup && name == "IMG_0001.CR2" {
+            let failure = result.expect_err("another photo was taken for a copy");
+            assert_eq!(failure.destination, existing);
+        } else {
+            let success = result.expect("ingest failed");
+            let failed: Vec<_> = success.backup_failures.iter().map(|(p, _)| p).collect();
+            // A paired file's collision at the primary destination is only logged.
+            let expected = if at_backup { vec![&existing] } else { vec![] };
+            assert_eq!(failed, expected, "{context}");
+            assert!(!success.source_deleted, "{context}");
+        }
+        assert!(fx.source().exists() && paired.exists(), "{context}");
+        assert!(
+            fs::read(&existing).expect("existing file deleted") == other,
+            "{context}: existing file overwritten"
+        );
+    }
+}
+
+#[test]
+fn photos_and_videos_go_to_their_own_destination() {
+    let fx = Fixture::new();
+    let videos = fx.dest.join("videos");
+    let mut job = fx.job(true);
+    job.videos_dest.clone_from(&videos);
+    let mut video = fx.media_file();
+    video.path = fx.card.join("MVI_0002.MP4");
+    video.media_type = FileCategory::Video;
+    video.rendered_dest = Some("2024/MVI_0002.MP4".to_owned());
+    fs::write(&video.path, b"video").expect("failed to write video");
+    job.files.push(video);
+
+    for result in run(&job) {
+        assert!(result.expect("ingest failed").source_deleted);
+    }
+
+    for (copy, contents) in [
+        (fx.primary(), CONTENT),
+        (fx.backup_copy(), CONTENT),
+        (videos.join("2024/MVI_0002.MP4"), b"video"),
+        (fx.backup.join("2024/MVI_0002.MP4"), b"video"),
+    ] {
+        assert_eq!(
+            fs::read(&copy).unwrap_or_else(|e| panic!("{}: {e}", copy.display())),
+            contents
+        );
+    }
+}
+
+/// A limit on the size of a file stands in for a full disk. It holds for a
+/// whole process, so the test runs itself again in one of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_photo_that_does_not_fit_fails_and_leaves_no_partial_file() {
+    const LIMITED: &str = "FERROCULL_TEST_FILE_SIZE_LIMITED";
+    let this_test = std::env::current_exe().expect("failed to find test binary");
+    if std::env::var_os(LIMITED).is_none() {
+        // Without the trap, going over the limit kills the process.
+        let output = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 1 && exec \"$0\" \"$@\""])
+            .arg(this_test)
+            .args([
+                "--exact",
+                "a_photo_that_does_not_fit_fails_and_leaves_no_partial_file",
+            ])
+            .env(LIMITED, "1")
+            .output()
+            .expect("failed to run sh");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let fx = Fixture::new();
+    // The binary is a file over the limit, which this process cannot write.
+    link_source(&fx.source(), this_test.to_str().expect("path is not UTF-8"));
+
+    let failure = run(&fx.job(true))
+        .pop()
+        .expect("results is empty")
+        .expect_err("a partial copy was reported as ingested");
+
+    let cause = std::error::Error::source(&*failure.error)
+        .and_then(|e| e.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind);
+    assert_eq!(cause, Some(std::io::ErrorKind::FileTooLarge));
+    assert_eq!(file_count(&fx.dest) + file_count(&fx.backup), 0);
+    assert!(fx.source().is_symlink(), "source deleted");
 }
 
 /// Kernel files stand in for sources that read unlike the size they report.

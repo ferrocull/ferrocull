@@ -373,7 +373,7 @@ pub(crate) fn hash_file(path: &Path) -> io::Result<(Checksum, Result<Version, Ve
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Seek, mem, time::Duration};
+    use std::{io::Seek, mem, slice, time::Duration};
 
     use super::*;
 
@@ -438,6 +438,70 @@ mod tests {
             assert!(!dest.exists() && !fresh.exists(), "{kind}: torn copy left");
             assert_eq!(fs::read(&prior).expect("backup removed"), b"earlier copy");
         }
+    }
+
+    #[test]
+    fn a_source_that_cannot_be_opened_leaves_no_file() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let [src, dest, backup] = ["src", "dest", "backup"].map(|name| dir.path().join(name));
+
+        copy_with_checksum(&src, &dest, slice::from_ref(&backup), |_| {})
+            .expect_err("a missing source was copied");
+
+        assert!(!dest.exists() && !backup.exists(), "empty copy left");
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_written_does_not_stop_the_others() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let [src, taken, full, good] =
+            ["src", "taken", "full", "good"].map(|name| dir.path().join(name));
+        fs::write(&full, b"part of a photo").expect("failed to write partial copy");
+        // A handle opened for reading refuses every write, as a full disk does.
+        let refusing = File::open(&full).expect("failed to open");
+        let writer = open_writer(&src, &good).expect("failed to open backup");
+        let exists = Error::DestinationExists {
+            path: taken.clone(),
+        };
+        let mut slots = [
+            Err((taken.clone(), exists)),
+            Ok((full.clone(), refusing)),
+            Ok((good.clone(), writer)),
+        ];
+
+        for chunk in [b"first ", b"second"] {
+            write_to_backups(&mut slots, &src, chunk);
+        }
+        let failures = finish_backups(slots.into(), &src);
+
+        assert!(
+            matches!(
+                failures.as_slice(),
+                [(first, Error::DestinationExists { .. }), (second, Error::Io { .. })]
+                    if *first == taken && *second == full
+            ),
+            "{failures:?}"
+        );
+        assert!(!full.exists(), "partial backup left");
+        assert_eq!(fs::read(&good).expect("backup missing"), b"first second");
+    }
+
+    /// The kernel refuses to sync its own files, as a failing disk does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_backup_that_cannot_be_synced_is_removed_and_reported() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let [src, backup] = ["src", "backup"].map(|name| dir.path().join(name));
+        fs::write(&backup, b"photo").expect("failed to write backup");
+        let refusing = File::open("/proc/version").expect("failed to open kernel file");
+
+        let failures = finish_backups(vec![Ok((backup.clone(), refusing))], &src);
+
+        assert!(
+            matches!(failures.as_slice(), [(path, Error::Io { .. })] if *path == backup),
+            "{failures:?}"
+        );
+        assert!(!backup.exists(), "unsynced backup left");
     }
 
     #[test]
