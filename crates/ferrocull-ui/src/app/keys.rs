@@ -1,6 +1,9 @@
 //! Keyboard shortcuts. Each one names the exact modifiers it needs, so a chord
 //! that is not listed does nothing. Esc alone ignores them: it closes things,
 //! and must do so whatever is held.
+//!
+//! `AltGr` with an arrow, F1 or another named key still acts as the bare key:
+//! where it is not Option, the press reports no modifier that would tell.
 
 use std::path::PathBuf;
 
@@ -15,9 +18,9 @@ use crate::messages::{Message, compare, grid, preview, settings};
 
 const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.union(Modifiers::SHIFT);
 
-/// How `AltGr` arrives when it types a character. macOS types with Option, and
-/// Windows can report `AltGr` as Ctrl+Alt. On Linux it is not a modifier iced
-/// reports, so there is nothing to set aside.
+/// How `AltGr` arrives when it types a character. macOS types with Option.
+/// Windows usually reports no modifier for it, but can report Ctrl+Alt. Linux
+/// never reports one, so there is nothing to set aside.
 const ALT_GR: Modifiers = if cfg!(target_os = "macos") {
     Modifiers::ALT
 } else if cfg!(target_os = "windows") {
@@ -202,11 +205,16 @@ impl Ferrocull {
             _ => {}
         }
 
+        // AltGr+T is not T, nor AltGr+Ctrl+A Ctrl+A. Linux and Windows report no
+        // modifier for AltGr, so only the typed character tells. On a Mac Option
+        // is reported, and Cmd may change the letter a layout types.
+        let types_its_letter = cfg!(target_os = "macos")
+            || typed.and_then(|ch| ch.to_lowercase().next()) == Some(letter);
+        if !types_its_letter {
+            return Task::none();
+        }
         match modifiers {
-            // AltGr+T is not T, and on Linux only the typed character tells.
-            Modifiers::NONE if typed.and_then(|ch| ch.to_lowercase().next()) == Some(letter) => {
-                self.handle_unmodified_char(letter)
-            }
+            Modifiers::NONE => self.handle_unmodified_char(letter),
             _ => handle_command_chord(letter, modifiers),
         }
     }
@@ -902,18 +910,62 @@ mod tests {
             }) {
                 assert_presses(&mut state, [(character("z").holding(held), &[])]);
             }
-            // Caps Lock leaves the letter bound; AltGr types another one.
+            let caps_lock_t = shifted("t", "T").holding(Modifiers::NONE);
+            assert_presses(
+                &mut state,
+                [(caps_lock_t, &[r#"Grid(FileTagToggled("/src/a"))"#])],
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_letter_key_typing_another_character_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        for view_mode in every_view() {
+            state.view_mode = view_mode;
             assert_presses(
                 &mut state,
                 [
-                    (
-                        shifted("t", "T").holding(Modifiers::NONE),
-                        &[r#"Grid(FileTagToggled("/src/a"))"#],
-                    ),
                     (shifted("t", "\u{167}").holding(Modifiers::NONE), &[]),
+                    (shifted("a", "\u{e6}").holding(Modifiers::COMMAND), &[]),
+                    (shifted("z", "\u{ab}").holding(Modifiers::COMMAND), &[]),
                 ],
             );
         }
+    }
+
+    /// The chord each platform reports for `AltGr` types `?`; the others do not.
+    #[test]
+    fn alt_gr_types_a_question_mark_on_its_own_platform_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let opens = |on_platform: bool| -> &[&str] {
+            if on_platform {
+                &["ToggleShortcuts"]
+            } else {
+                &[]
+            }
+        };
+        let option = opens(cfg!(target_os = "macos"));
+        let ctrl_alt = opens(cfg!(target_os = "windows"));
+        assert_presses(
+            &mut state,
+            [
+                (shifted("q", "?").holding(Modifiers::NONE), opens(true)),
+                (shifted("q", "?").holding(Modifiers::ALT), option),
+                (
+                    shifted("/", "?").holding(Modifiers::ALT | Modifiers::SHIFT),
+                    option,
+                ),
+                (
+                    shifted("q", "?").holding(Modifiers::CTRL | Modifiers::ALT),
+                    ctrl_alt,
+                ),
+            ],
+        );
     }
 
     #[test]
