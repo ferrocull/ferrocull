@@ -29,6 +29,13 @@ const ALT_GR: Modifiers = if cfg!(target_os = "macos") {
     Modifiers::NONE
 };
 
+/// The system's Help chord, which only macOS has: Cmd+Shift+/.
+const SYSTEM_HELP: Option<Modifiers> = if cfg!(target_os = "macos") {
+    Some(COMMAND_SHIFT)
+} else {
+    None
+};
+
 impl Ferrocull {
     pub(super) fn handle_key_press(
         &mut self,
@@ -38,12 +45,12 @@ impl Ferrocull {
     ) -> Task<Message> {
         // A modal swallows every global shortcut so grid/rating keys can't fire
         // behind the scrim. Esc dismisses any modal; the shortcut overlay also
-        // closes on `?`/F1, since those keys toggle it.
+        // closes on the keys that toggle it.
         if let Some(ref modal) = self.modal {
             let closes = match modal {
                 Modal::Shortcuts => {
                     matches!(key, Key::Named(Named::Escape))
-                        || toggles_shortcuts(key, modified_key, modifiers)
+                        || toggles_shortcuts(key, modified_key, modifiers, SYSTEM_HELP)
                 }
                 Modal::Settings(_) | Modal::IngestFailures => {
                     matches!(key, Key::Named(Named::Escape))
@@ -55,10 +62,11 @@ impl Ferrocull {
             return Task::none();
         }
 
-        if toggles_shortcuts(key, modified_key, modifiers) {
+        if toggles_shortcuts(key, modified_key, modifiers, SYSTEM_HELP) {
             return Task::done(Message::ToggleShortcuts);
         }
 
+        let key = keypad_digit(key, modified_key, modifiers).unwrap_or(key);
         match key {
             Key::Named(named) => self.handle_named_key(*named, modifiers),
             Key::Character(c) => self.handle_character_key(key, c, modified_key, modifiers),
@@ -289,8 +297,31 @@ impl Ferrocull {
     }
 }
 
-/// Whether the press opens or closes the shortcut overlay: `?`, F1 or Shift+F1.
-fn toggles_shortcuts(key: &Key, modified_key: &Key, modifiers: Modifiers) -> bool {
+/// The digit a keypad key types with `NumLock` on. Linux and Windows still
+/// report the key it is with `NumLock` off as its base key: End for 1, and on
+/// Linux no known key for 5. macOS reports the digit as both.
+///
+/// Shift keeps the base key: some Linux keymaps type the digit for Shift with
+/// `NumLock` off, and that press must go on moving the focus.
+fn keypad_digit<'a>(key: &Key, modified_key: &'a Key, modifiers: Modifiers) -> Option<&'a Key> {
+    match (key, modified_key) {
+        (Key::Named(_) | Key::Unidentified, Key::Character(typed))
+            if !modifiers.shift() && typed.starts_with(|ch: char| ch.is_ascii_digit()) =>
+        {
+            Some(modified_key)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the press opens or closes the shortcut overlay: `?`, F1, Shift+F1 or
+/// the `system_help` chord.
+fn toggles_shortcuts(
+    key: &Key,
+    modified_key: &Key,
+    modifiers: Modifiers,
+    system_help: Option<Modifiers>,
+) -> bool {
     match (key, modified_key) {
         (Key::Named(Named::F1), _) => matches!(modifiers, Modifiers::NONE | Modifiers::SHIFT),
         // `?` is matched on the modified key: it lives on a different physical
@@ -298,6 +329,13 @@ fn toggles_shortcuts(key: &Key, modified_key: &Key, modifiers: Modifiers) -> boo
         // the modified key resolves what the press actually typed.
         (_, Key::Character(typed)) if typed == "?" => {
             chord_beyond_typing(key, modified_key, modifiers, ALT_GR) == Modifiers::NONE
+                || system_help == Some(modifiers)
+        }
+        // In case Cmd keeps Shift from changing the character, a key that is `/`
+        // without Shift counts too, the keypad's included. AZERTY types `/`
+        // with Shift on another key, which does not.
+        (Key::Character(base), Key::Character(typed)) if base == "/" && typed == "/" => {
+            system_help == Some(modifiers)
         }
         _ => false,
     }
@@ -343,7 +381,7 @@ mod tests {
     use super::super::{
         CompareState, Ferrocull, Modal, PreviewState, SettingsState, ViewMode, tests::app,
     };
-    use super::chord_beyond_typing;
+    use super::{chord_beyond_typing, toggles_shortcuts};
     use crate::{messages::compare, widgets::ViewState};
 
     /// A key as iced reports it: the key without modifiers, the key the
@@ -378,6 +416,24 @@ mod tests {
             key: Key::Character(base.into()),
             modified_key: Key::Character(typed.into()),
             modifiers: Modifiers::SHIFT,
+        }
+    }
+
+    /// A keypad digit with `NumLock` on, as Linux and Windows report it: the
+    /// key it is with `NumLock` off, typing the digit.
+    fn keypad(num_lock_off: Key, digit: &str) -> Press {
+        Press {
+            key: num_lock_off,
+            modified_key: Key::Character(digit.into()),
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn keypad_without_num_lock(key: Key) -> Press {
+        Press {
+            modified_key: key.clone(),
+            key,
+            modifiers: Modifiers::NONE,
         }
     }
 
@@ -723,9 +779,74 @@ mod tests {
                 (shifted("3", "#"), &[]),
                 (shifted("/", "?"), &["ToggleShortcuts"]),
                 (shifted(",", "?"), &["ToggleShortcuts"]),
+            ],
+        );
+    }
+
+    #[test]
+    fn keypad_digits_act_as_the_main_row_with_num_lock_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        for view_mode in every_view() {
+            state.view_mode = view_mode;
+            for (num_lock_off, digit) in [
+                (Key::Named(Named::Insert), "0"),
+                (Key::Named(Named::End), "1"),
+                (Key::Named(Named::ArrowDown), "2"),
+                (Key::Named(Named::PageDown), "3"),
+                (Key::Named(Named::ArrowLeft), "4"),
+                // Linux has no name for the key under 5; Windows calls it Clear.
+                (Key::Unidentified, "5"),
+                (Key::Named(Named::Clear), "5"),
+                (Key::Named(Named::ArrowRight), "6"),
+                (Key::Named(Named::Home), "7"),
+                (Key::Named(Named::ArrowUp), "8"),
+                (Key::Named(Named::PageUp), "9"),
+            ] {
+                for held in all_modifiers() {
+                    // Shift can type the digit with NumLock off, so it leaves
+                    // the press to the navigation key.
+                    let same_as = if held.shift() {
+                        keypad_without_num_lock(num_lock_off.clone())
+                    } else {
+                        character(digit)
+                    };
+                    let same_as = press(&mut state, &same_as.holding(held));
+                    let expected: Vec<&str> = same_as.iter().map(String::as_str).collect();
+                    let case = keypad(num_lock_off.clone(), digit).holding(held);
+                    assert_presses(&mut state, [(case, &expected)]);
+                }
+            }
+        }
+
+        state.view_mode = ViewMode::Grid;
+        assert_presses(
+            &mut state,
+            [
                 (
-                    shifted("/", "?").holding(Modifiers::COMMAND | Modifiers::SHIFT),
-                    &[],
+                    keypad(Key::Named(Named::End), "1"),
+                    &[r#"Grid(FileRated("/src/a", 1))"#, "Grid(FocusOn(1))"],
+                ),
+                (
+                    keypad(Key::Unidentified, "5"),
+                    &[r#"Grid(FileRated("/src/a", 5))"#, "Grid(FocusOn(1))"],
+                ),
+                (
+                    keypad(Key::Named(Named::End), "1").holding(Modifiers::COMMAND),
+                    &[r#"Grid(FileColorLabelSet("/src/a", Some(Red)))"#],
+                ),
+                (named(Named::End), &["Grid(FocusEnd)"]),
+                (named(Named::ArrowLeft), &["Grid(FocusPrev)"]),
+                (keypad_without_num_lock(Key::Unidentified), &[]),
+                (
+                    keypad(Key::Named(Named::ArrowLeft), "4").holding(Modifiers::SHIFT),
+                    &["Grid(ExtendFocus(Left))"],
+                ),
+                // Shift+Space types a no-break space on some layouts.
+                (
+                    keypad(Key::Named(Named::Space), "\u{a0}").holding(Modifiers::SHIFT),
+                    &["Grid(OpenPreview(0))"],
                 ),
             ],
         );
@@ -996,6 +1117,15 @@ mod tests {
         if cfg!(target_os = "macos") {
             digits.extend([(Modifiers::CTRL, unrate), (Modifiers::CTRL | shift, unrate)]);
         }
+        let mut help: Vec<(Modifiers, &[&str])> = vec![
+            (Modifiers::NONE, &["ToggleShortcuts"]),
+            (shift, &["ToggleShortcuts"]),
+        ];
+        let mut slash: Vec<(Modifiers, &[&str])> = Vec::new();
+        if cfg!(target_os = "macos") {
+            help.push((command | shift, &["ToggleShortcuts"]));
+            slash.push((command | shift, &["ToggleShortcuts"]));
+        }
         for view_mode in every_view() {
             state.view_mode = view_mode;
             assert_bound_only(
@@ -1006,13 +1136,8 @@ mod tests {
                     (character("-"), &signs(untag)),
                     (character("_"), &signs(untag)),
                     (character("0"), &digits),
-                    (
-                        character("?"),
-                        &[
-                            (Modifiers::NONE, &["ToggleShortcuts"]),
-                            (shift, &["ToggleShortcuts"]),
-                        ],
-                    ),
+                    (character("?"), &help),
+                    (character("/"), &slash),
                 ],
             );
         }
@@ -1041,6 +1166,43 @@ mod tests {
                 chord_beyond_typing(&press.key, &press.modified_key, press.modifiers, alt_gr),
                 chord,
                 "{:?} typing {:?} with {:?}, AltGr as {alt_gr:?}",
+                press.key,
+                press.modified_key,
+                press.modifiers
+            );
+        }
+    }
+
+    /// Only macOS has a Help chord, so the rule is checked with and without one
+    /// rather than on the host's platform.
+    #[test]
+    fn the_help_chord_toggles_the_shortcuts_where_there_is_one() {
+        let help = Modifiers::LOGO | Modifiers::SHIFT;
+        let mac = Some(help);
+        for (press, system_help, toggles) in [
+            (shifted("/", "?").holding(help), mac, true),
+            (shifted("/", "?").holding(help), None, false),
+            // Cmd may keep Shift from changing the character.
+            (character("/").holding(help), mac, true),
+            (character("/").holding(help), None, false),
+            // AZERTY types `?` with Shift+, and `/` with Shift+:.
+            (shifted(",", "?").holding(help), mac, true),
+            (shifted(":", "/").holding(help), mac, false),
+            (character("/"), mac, false),
+            (character("/").holding(Modifiers::SHIFT), mac, false),
+            (character("/").holding(Modifiers::LOGO), mac, false),
+            (shifted("/", "?").holding(Modifiers::LOGO), mac, false),
+            (shifted("/", "?").holding(help | Modifiers::ALT), mac, false),
+        ] {
+            assert_eq!(
+                toggles_shortcuts(
+                    &press.key,
+                    &press.modified_key,
+                    press.modifiers,
+                    system_help
+                ),
+                toggles,
+                "{:?} typing {:?} with {:?}, Help chord {system_help:?}",
                 press.key,
                 press.modified_key,
                 press.modifiers
@@ -1125,6 +1287,11 @@ mod tests {
                 false,
             ),
             (Modal::Shortcuts, shifted("/", "?"), true),
+            (
+                Modal::Shortcuts,
+                shifted("/", "?").holding(Modifiers::COMMAND | Modifiers::SHIFT),
+                cfg!(target_os = "macos"),
+            ),
             (Modal::Shortcuts, character("3"), false),
             (
                 Modal::Shortcuts,
