@@ -539,7 +539,7 @@ mod tests {
         let copied = |source: &PathBuf, backup_failures| Success {
             source: source.clone(),
             destination: PathBuf::from("/dest").join(source.file_name().unwrap()),
-            rendered_dest: None,
+            rendered_dest: Some(String::from("rendered")),
             checksum: String::from("checksum"),
             source_deleted: false,
             backup_failures,
@@ -569,11 +569,11 @@ mod tests {
             }
             drop(dispatch(&mut state, Message::Grid(grid::Message::Undo)));
         }
-        let failed: Vec<&PathBuf> = state
+        let failed: Vec<_> = state
             .last_ingest_failures
             .iter()
-            .map(|failure| &failure.source)
+            .map(|failure| (&failure.source, failure.rendered_dest.as_deref()))
             .collect();
-        assert_eq!(failed, [&b, &c]);
+        assert_eq!(failed, [(&b, Some("rendered")), (&c, None)]);
     }
 }

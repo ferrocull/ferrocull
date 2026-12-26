@@ -851,6 +851,10 @@ mod tests {
             });
             let ratings = ratings.into_inner().expect("unwrap recorder");
             assert_eq!(ratings, [Some(rating)]);
+
+            let key = cache::cache_key_from_disk(&path).expect("derive key");
+            let cached = cache.load(&key).expect("read cache").is_some();
+            assert!(cached, "without an entry the second scan is no hit");
         }
     }
 
