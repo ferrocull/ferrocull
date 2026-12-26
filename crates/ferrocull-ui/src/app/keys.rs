@@ -136,9 +136,11 @@ impl Ferrocull {
         match typed {
             Some('+' | '=') => return self.action_on_target(grid::Message::FileTagged, false),
             Some('-' | '_') => return self.action_on_target(grid::Message::FileUntagged, false),
-            // Cmd+0-7 (Mac) / Ctrl+0-7 (Win/Linux): color label. With Alt too,
-            // Photo Mechanic selects by rating, which Ferrocull cannot do yet.
-            Some(digit @ '0'..='7') if modifiers.command() && !modifiers.alt() => {
+            // With Alt too, Photo Mechanic selects by rating, which Ferrocull
+            // cannot do yet.
+            Some('0'..='7') if modifiers.command() && modifiers.alt() => return Task::none(),
+            // Cmd+0-7 (Mac) / Ctrl+0-7 (Win/Linux): color label
+            Some(digit @ '0'..='7') if modifiers.command() => {
                 let label = ColorLabel::try_from(digit as u8 - b'0').ok();
                 return self
                     .action_on_target(|path| grid::Message::FileColorLabelSet(path, label), false);
@@ -760,6 +762,12 @@ mod tests {
                 ),
                 (
                     shifted("\"", "3")
+                        .holding(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT),
+                    &[],
+                ),
+                // A digit typed on a key that is a shortcut of its own.
+                (
+                    shifted("a", "3")
                         .holding(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT),
                     &[],
                 ),
