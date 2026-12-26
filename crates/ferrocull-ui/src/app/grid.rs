@@ -1577,6 +1577,17 @@ mod tests {
     }
 
     #[test]
+    fn tag_all_skips_frames_a_filter_hides() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        send(&mut state, grid::Message::RejectFile(path("b")));
+        hide_rejected(&mut state);
+
+        send(&mut state, grid::Message::TagAll);
+        assert_tagged(&state, &["a", "c"], "after Tag all");
+    }
+
+    #[test]
     fn untag_all_clears_frames_a_filter_hides() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_burst(&dir);
@@ -1595,25 +1606,32 @@ mod tests {
     }
 
     /// The arriving frame is stored with the opposite tag, so only the command
-    /// can account for the one it ends up with.
+    /// can account for the one it ends up with. Stored as rejected, it arrives
+    /// hidden by the filter.
     #[test]
     fn an_all_command_covers_frames_the_scan_still_adds() {
         let commands: [(grid::Message, bool, &[&str]); 2] = [
             (grid::Message::TagAll, false, &["a", "b", "c", "d"]),
             (grid::Message::UntagAll, true, &[]),
         ];
-        for (command, stored, tagged) in commands {
+        for ((command, stored, tagged), rating) in commands
+            .into_iter()
+            .flat_map(|case| [(case.clone(), 0), (case, -1)])
+        {
             let dir = tempfile::tempdir().unwrap();
             let mut state = app(&dir);
+            hide_rejected(&mut state);
             state.thumbnail_jobs_in_flight = 1;
             let first = state.media.item(0).clone();
             let arriving = Item {
                 path: path("d"),
                 ..first
             };
-            state.metadata.set_tagged(&[arriving.fingerprint()], stored);
+            let fingerprint = arriving.fingerprint();
+            state.metadata.set_rating(&fingerprint, rating);
+            state.metadata.set_tagged(&[fingerprint], stored);
 
-            let when = format!("after {command:?}");
+            let when = format!("after {command:?}, arriving rated {rating}");
             send(&mut state, command);
             let event = ScanEvent::ExifLoaded {
                 file: Box::new(ScannedFile {
@@ -1629,6 +1647,7 @@ mod tests {
                 xmp: None,
             };
             drop(dispatch(&mut state, Message::ScanBatch(vec![event])));
+            assert_eq!(state.media.is_visible(3), rating == 0, "shown {when}");
             assert_tagged(&state, tagged, &when);
         }
     }

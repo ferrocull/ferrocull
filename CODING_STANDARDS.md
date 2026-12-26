@@ -50,7 +50,7 @@ Crash on invariant violations, never silently default, and handle runtime errors
 
 - **Hiding never changes culling state.** Filters, burst collapse and sorting change what is on screen, not the selection: a hidden file keeps its tag, rating and color label. Only focus follows visibility.
 - **An action and its displayed state cover the whole logical unit.** A command on a file applies to everything it stands for (the members of a collapsed burst, a hidden paired file), resolved through the shared group fan-out, and the state a representative shows reflects the whole unit, partial state included.
-- **"All" covers frames still arriving.** The media view grows while a scan streams frames in. A command that applies to every frame (see *Arrivals window* in [`CONCEPTS.md`](CONCEPTS.md)), and every index derived from the view (bursts, sort position), covers frames that arrive after it ran, not a snapshot taken when it ran.
+- **"All" covers frames still arriving.** The media view grows while a scan streams frames in. Tag all, Untag all and every index derived from the view (bursts, sort position) cover frames that arrive after they ran, not only a snapshot taken when they ran. The active filter does not narrow which arrivals the two commands cover; which loaded frames each one covers is under *Selection* in [`CONCEPTS.md`](CONCEPTS.md).
 
 ## Testing
 
