@@ -1282,8 +1282,7 @@ mod tests {
     };
     use crate::messages::grid;
 
-    /// Index of the burst's first frame, the one its collapsed card stands for.
-    const BURST: usize = 2;
+    const REPRESENTATIVE: usize = 2;
 
     const PLAIN: CullingState = CullingState {
         rating: 0,
@@ -1291,21 +1290,19 @@ mod tests {
         tagged: false,
     };
 
-    /// What the burst's first frame holds, unlike the two that joined it.
     const CULLED: CullingState = CullingState {
         rating: 2,
         color_label: Some(ColorLabel::Red),
         tagged: true,
     };
 
-    /// The burst's frames before each test acts on them.
     const MIXED: [CullingState; 3] = [CULLED, PLAIN, PLAIN];
 
     /// An app whose frame `c` was culled before `d` and `e` joined it in a
     /// collapsed burst, so the burst's frames hold different values.
     fn app_with_burst(dir: &tempfile::TempDir) -> Ferrocull {
         let mut state = app(dir);
-        let first = state.media.item(BURST).clone();
+        let first = state.media.item(REPRESENTATIVE).clone();
         for message in [
             grid::Message::FileRated(first.path.clone(), CULLED.rating),
             grid::Message::FileColorLabelSet(first.path.clone(), CULLED.color_label),
@@ -1327,8 +1324,6 @@ mod tests {
         drop(update(state, message));
     }
 
-    /// Assert the burst's frames hold `burst` and the frames outside it hold
-    /// nothing, in the app and in the database alike.
     #[track_caller]
     fn assert_culling(state: &Ferrocull, burst: [CullingState; 3], when: &str) {
         let [c, d, e] = burst;
@@ -1351,8 +1346,6 @@ mod tests {
         assert_eq!(stored, expected, "database {when}");
     }
 
-    /// Send `message` to a burst holding `before`, then undo, redo and undo it
-    /// again, leaving the burst as it was.
     #[track_caller]
     fn assert_round_trip(
         state: &mut Ferrocull,
@@ -1374,7 +1367,7 @@ mod tests {
     fn rating_a_burst_round_trips_each_frame() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_burst(&dir);
-        let path = state.media.item(BURST).path.clone();
+        let path = state.media.item(REPRESENTATIVE).path.clone();
         assert_round_trip(
             &mut state,
             grid::Message::FileRated(path, 5),
@@ -1387,7 +1380,7 @@ mod tests {
     fn labelling_a_burst_round_trips_each_frame() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_burst(&dir);
-        let path = state.media.item(BURST).path.clone();
+        let path = state.media.item(REPRESENTATIVE).path.clone();
         let color_label = Some(ColorLabel::Green);
         assert_round_trip(
             &mut state,
@@ -1406,7 +1399,7 @@ mod tests {
     fn tagging_a_burst_round_trips_only_the_frames_it_changed() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_burst(&dir);
-        let path = state.media.item(BURST).path.clone();
+        let path = state.media.item(REPRESENTATIVE).path.clone();
         for (message, tagged) in [
             (grid::Message::FileTagged(path.clone()), true),
             (grid::Message::FileUntagged(path), false),
@@ -1424,7 +1417,7 @@ mod tests {
     fn rejecting_a_burst_untags_it_until_undone() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_burst(&dir);
-        let path = state.media.item(BURST).path.clone();
+        let path = state.media.item(REPRESENTATIVE).path.clone();
         let rated = |rating| {
             MIXED.map(|frame| CullingState {
                 rating,
