@@ -66,7 +66,7 @@ impl Ferrocull {
             return Task::done(Message::ToggleShortcuts);
         }
 
-        let key = keypad_digit(key, modified_key).unwrap_or(key);
+        let key = keypad_digit(key, modified_key, modifiers).unwrap_or(key);
         match key {
             Key::Named(named) => self.handle_named_key(*named, modifiers),
             Key::Character(c) => self.handle_character_key(key, c, modified_key, modifiers),
@@ -300,10 +300,13 @@ impl Ferrocull {
 /// The digit a keypad key types with `NumLock` on. Linux and Windows still
 /// report the key it is with `NumLock` off as its base key: End for 1, and on
 /// Linux no known key for 5. macOS reports the digit as both.
-fn keypad_digit<'a>(key: &Key, modified_key: &'a Key) -> Option<&'a Key> {
+///
+/// Shift keeps the base key: some Linux keymaps type the digit for Shift with
+/// `NumLock` off, and that press must go on moving the focus.
+fn keypad_digit<'a>(key: &Key, modified_key: &'a Key, modifiers: Modifiers) -> Option<&'a Key> {
     match (key, modified_key) {
         (Key::Named(_) | Key::Unidentified, Key::Character(typed))
-            if typed.starts_with(|ch: char| ch.is_ascii_digit()) =>
+            if !modifiers.shift() && typed.starts_with(|ch: char| ch.is_ascii_digit()) =>
         {
             Some(modified_key)
         }
@@ -328,8 +331,9 @@ fn toggles_shortcuts(
             chord_beyond_typing(key, modified_key, modifiers, ALT_GR) == Modifiers::NONE
                 || system_help == Some(modifiers)
         }
-        // With Cmd held, macOS may report `/` for Shift+/ instead of `?`. Only
-        // on the `/` key: AZERTY types `/` with Shift on another one.
+        // In case Cmd keeps Shift from changing the character, a key that is `/`
+        // without Shift counts too, the keypad's included. AZERTY types `/`
+        // with Shift on another key, which does not.
         (Key::Character(base), Key::Character(typed)) if base == "/" && typed == "/" => {
             system_help == Some(modifiers)
         }
@@ -421,6 +425,14 @@ mod tests {
         Press {
             key: num_lock_off,
             modified_key: Key::Character(digit.into()),
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn keypad_without_num_lock(key: Key) -> Press {
+        Press {
+            modified_key: key.clone(),
+            key,
             modifiers: Modifiers::NONE,
         }
     }
@@ -793,8 +805,15 @@ mod tests {
                 (Key::Named(Named::PageUp), "9"),
             ] {
                 for held in all_modifiers() {
-                    let main_row = press(&mut state, &character(digit).holding(held));
-                    let expected: Vec<&str> = main_row.iter().map(String::as_str).collect();
+                    // Shift can type the digit with NumLock off, so it leaves
+                    // the press to the navigation key.
+                    let same_as = if held.shift() {
+                        keypad_without_num_lock(num_lock_off.clone())
+                    } else {
+                        character(digit)
+                    };
+                    let same_as = press(&mut state, &same_as.holding(held));
+                    let expected: Vec<&str> = same_as.iter().map(String::as_str).collect();
                     let case = keypad(num_lock_off.clone(), digit).holding(held);
                     assert_presses(&mut state, [(case, &expected)]);
                 }
@@ -819,13 +838,10 @@ mod tests {
                 ),
                 (named(Named::End), &["Grid(FocusEnd)"]),
                 (named(Named::ArrowLeft), &["Grid(FocusPrev)"]),
+                (keypad_without_num_lock(Key::Unidentified), &[]),
                 (
-                    Press {
-                        key: Key::Unidentified,
-                        modified_key: Key::Unidentified,
-                        modifiers: Modifiers::NONE,
-                    },
-                    &[],
+                    keypad(Key::Named(Named::ArrowLeft), "4").holding(Modifiers::SHIFT),
+                    &["Grid(ExtendFocus(Left))"],
                 ),
                 // Shift+Space types a no-break space on some layouts.
                 (
@@ -1271,6 +1287,11 @@ mod tests {
                 false,
             ),
             (Modal::Shortcuts, shifted("/", "?"), true),
+            (
+                Modal::Shortcuts,
+                shifted("/", "?").holding(Modifiers::COMMAND | Modifiers::SHIFT),
+                cfg!(target_os = "macos"),
+            ),
             (Modal::Shortcuts, character("3"), false),
             (
                 Modal::Shortcuts,
