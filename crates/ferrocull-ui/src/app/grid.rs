@@ -1274,7 +1274,7 @@ impl Ferrocull {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use ferrocull_core::{
         ColorLabel,
@@ -1309,13 +1309,7 @@ mod tests {
     fn app_with_burst(dir: &tempfile::TempDir) -> Ferrocull {
         let mut state = app(dir);
         let first = state.media.item(REPRESENTATIVE).clone();
-        for message in [
-            grid::Message::FileRated(first.path.clone(), CULLED.rating),
-            grid::Message::FileColorLabelSet(first.path.clone(), CULLED.color_label),
-            grid::Message::FileTagged(first.path.clone()),
-        ] {
-            send(&mut state, message);
-        }
+        cull(&mut state, &first.path);
         for name in ["d", "e"] {
             let mut item = first.clone();
             item.path.set_file_name(name);
@@ -1328,6 +1322,17 @@ mod tests {
     fn send(state: &mut Ferrocull, message: grid::Message) {
         // Culling messages return at most a scroll, which changes no state.
         drop(update(state, message));
+    }
+
+    /// Gives the frame at `path` the values of [`CULLED`].
+    fn cull(state: &mut Ferrocull, path: &Path) {
+        for message in [
+            grid::Message::FileRated(path.to_owned(), CULLED.rating),
+            grid::Message::FileColorLabelSet(path.to_owned(), CULLED.color_label),
+            grid::Message::FileTagged(path.to_owned()),
+        ] {
+            send(state, message);
+        }
     }
 
     #[track_caller]
@@ -1443,15 +1448,10 @@ mod tests {
         PathBuf::from("/src").join(name)
     }
 
-    fn capture_time(second: i64) -> CaptureTime {
-        CaptureTime::new(jiff::Timestamp::from_second(second).unwrap(), 0)
-    }
-
-    /// Adds a plain frame captured at `second`.
     fn add_frame(state: &mut Ferrocull, name: &str, second: i64) {
         let item = Item {
             path: path(name),
-            capture_time: capture_time(second),
+            capture_time: CaptureTime::new(jiff::Timestamp::from_second(second).unwrap(), 0),
             ..state.media.item(0).clone()
         };
         state.media.insert(item, &state.config.params());
@@ -1613,7 +1613,7 @@ mod tests {
             state.metadata.set_tagged(&[arriving.fingerprint()], stored);
 
             let when = format!("after {command:?}");
-            drop(dispatch(&mut state, Message::Grid(command)));
+            send(&mut state, command);
             let event = ScanEvent::ExifLoaded {
                 file: Box::new(ScannedFile {
                     path: arriving.path,
@@ -1644,13 +1644,7 @@ mod tests {
         };
         state.media.insert(raw, &state.config.params());
 
-        for message in [
-            grid::Message::FileRated(path("d.raw"), CULLED.rating),
-            grid::Message::FileColorLabelSet(path("d.raw"), CULLED.color_label),
-            grid::Message::FileTagged(path("d.raw")),
-        ] {
-            send(&mut state, message);
-        }
+        cull(&mut state, &path("d.raw"));
 
         assert_tagged(&state, &["d.jpg", "d.raw"], "after culling the RAW");
         for item in &state.media.items()[3..] {
