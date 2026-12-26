@@ -109,11 +109,6 @@ pub(crate) fn ingested<'a>() -> Text<'a> {
     bootstrap::download()
 }
 
-/// Zoom-to-preview affordance on a hovered thumbnail.
-pub(crate) fn zoom<'a>() -> Text<'a> {
-    bootstrap::zoom_in()
-}
-
 pub(crate) fn settings<'a>() -> Text<'a> {
     bootstrap::gear()
 }

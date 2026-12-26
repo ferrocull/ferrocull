@@ -10,7 +10,10 @@ use iced::{
     widget::{button, container, pick_list, progress_bar, scrollable, slider, text, text_input},
 };
 
-use crate::theme::{COLOR_LABELS, Tokens, colors, radius};
+use crate::{
+    theme::{COLOR_LABELS, Tokens, colors, radius},
+    views::status::Paint,
+};
 
 /// Opacity of a disabled control's fill and ink.
 const DISABLED: f32 = 0.5;
@@ -652,6 +655,45 @@ pub(crate) fn date_tree_item(selected: bool) -> impl Fn(&Theme, button::Status) 
     }
 }
 
+/// The surface behind a frame's file name and marks, as its state paints it.
+pub(crate) fn state_fill(paint: Paint) -> container::Style {
+    container::Style {
+        background: paint.fill.map(Into::into),
+        border: Border {
+            radius: radius::INNER.into(),
+            width: if paint.outline.is_some() { 1.0 } else { 0.0 },
+            color: paint.outline.unwrap_or(Color::TRANSPARENT),
+        },
+        ..Default::default()
+    }
+}
+
+/// The burst control in a caption. The caption under it may be amber, red or
+/// nothing, so its states are steps of the caption's own ink.
+pub(crate) fn caption_button(ink: Color, status: button::Status) -> button::Style {
+    let step = match status {
+        button::Status::Active | button::Status::Disabled => None,
+        button::Status::Hovered => Some(0.16),
+        button::Status::Pressed => Some(0.28),
+    };
+    button::Style {
+        background: step.map(|alpha| ink.scale_alpha(alpha).into()),
+        text_color: ink,
+        border: Border {
+            radius: radius::MARK.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// A color label among a frame's marks.
+pub(crate) fn label_mark(label: ColorLabel, ring: Color) -> container::Style {
+    let mut style = surface(COLOR_LABELS[u8::from(label) as usize], radius::MARK);
+    (style.border.width, style.border.color) = (1.0, ring);
+    style
+}
+
 /// The keyboard cursor: a ring in the inset around a card. Always as wide, so
 /// a card keeps its content in place when the cursor reaches it.
 pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
@@ -741,14 +783,6 @@ pub(crate) fn burst_badge(_theme: &Theme, status: button::Status) -> button::Sty
             radius: radius::SM.into(),
             ..Default::default()
         },
-        ..Default::default()
-    }
-}
-
-/// Solid fill container (color overlay, color label bar).
-pub(crate) fn solid_fill(color: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(color.into()),
         ..Default::default()
     }
 }

@@ -258,7 +258,8 @@ pub(crate) mod colors {
     pub(crate) const DANGER_PRESSED: Color = rgb(0x9E, 0x30, 0x30);
 
     pub(crate) const OVERLAY_BADGE: Color = Color::from_rgba(0.12, 0.11, 0.10, 0.88);
-    pub(crate) const OVERLAY_INGESTED: Color = Color::from_rgba(0.08, 0.07, 0.06, 0.55); // Warm black
+    pub(crate) const REJECTED: Color = rgb(0x7A, 0x2B, 0x2B); // Fill behind a rejected frame's name
+    pub(crate) const ON_REJECTED: Color = Color::WHITE;
     pub(crate) const BADGE_REJECTED: Color = Color::from_rgba(0.75, 0.15, 0.15, 0.92);
     pub(crate) const BADGE_BURST: Color = rgb(0x6B, 0x5D, 0x4E); // Deep warm taupe; holds 4.5:1 with BADGE_TEXT
     pub(crate) const BADGE_BURST_HOVER: Color = rgb(0x74, 0x63, 0x53); // Lightened on hover, still 4.5:1
@@ -300,20 +301,6 @@ pub(crate) const COLOR_LABELS: [Color; 8] = [
     colors::COLOR_LABEL_5,
     colors::COLOR_LABEL_6,
     colors::COLOR_LABEL_7,
-];
-
-/// Light-theme label-bar variants: same seven hues, darkened where the
-/// original fails 3:1 as a mark on warm-white (gold, green, blue, orange,
-/// gray). Red and purple already pass and stay identical.
-pub(crate) const COLOR_LABELS_LIGHT: [Color; 8] = [
-    Color::TRANSPARENT,    // 0: unused
-    colors::COLOR_LABEL_1, // Red passes as-is (3.82)
-    rgb(0xA8, 0x86, 0x2B), // Gold, darkened (3.24)
-    rgb(0x3D, 0x8E, 0x58), // Green, darkened (3.80)
-    rgb(0x3A, 0x78, 0xB5), // Blue, darkened (4.37)
-    colors::COLOR_LABEL_5, // Purple passes as-is (3.71)
-    rgb(0xC0, 0x5A, 0x1E), // Orange, darkened (4.19)
-    rgb(0x7D, 0x74, 0x68), // Gray, darkened (4.34)
 ];
 
 /// Secondary text ink: the warm taupe of the chrome, in the step that reads on

@@ -56,19 +56,20 @@ pub(crate) fn color_label_row(
     container(swatches).center_x(Fill).into()
 }
 
-/// `empty_color` is the hollow-star ink: callers on theme surfaces pass a
-/// palette text color, callers on fixed dark badges pass the badge ink.
+/// Five stars to press, filled up to the rating or up to the star under the
+/// pointer. Both inks come from the caller, who knows what lies behind them.
 pub(crate) fn star_rating_row(
     current_rating: i8,
     hovered_star: Option<i8>,
     font_size: f32,
+    filled_color: Color,
     empty_color: Color,
 ) -> Element<'static, StarEvent> {
     let display_rating = hovered_star.unwrap_or(current_rating);
     let filled_color = if hovered_star.is_some() {
-        colors::RATING_STAR.scale_alpha(0.6)
+        filled_color.scale_alpha(0.6)
     } else {
-        colors::RATING_STAR
+        filled_color
     };
 
     let star_spacing = if font_size > 14.0 { 4.0 } else { 2.0 };
@@ -88,8 +89,7 @@ pub(crate) fn star_rating_row(
     }))
     .spacing(star_spacing);
 
-    let row_with_exit = mouse_area(stars).on_exit(StarEvent::Hover(None));
-    container(row_with_exit).center_x(Fill).into()
+    mouse_area(stars).on_exit(StarEvent::Hover(None)).into()
 }
 
 /// Events emitted by item editing controls (rating, color label, reject).
@@ -111,11 +111,17 @@ pub(crate) fn item_controls(
 ) -> Element<'static, ItemEvent> {
     let palette = crate::theme::palette();
 
-    let rating_widget = star_rating_row(rating, hovered_star, 18.0, palette.background.weak.text)
-        .map(|e| match e {
-            StarEvent::Toggled(r) => ItemEvent::RatingToggled(r),
-            StarEvent::Hover(s) => ItemEvent::StarHover(s),
-        });
+    let rating_widget = star_rating_row(
+        rating,
+        hovered_star,
+        18.0,
+        colors::RATING_STAR,
+        palette.background.weak.text,
+    )
+    .map(|e| match e {
+        StarEvent::Toggled(r) => ItemEvent::RatingToggled(r),
+        StarEvent::Hover(s) => ItemEvent::StarHover(s),
+    });
 
     let color_widget = color_label_row(color_label, 14.0).map(ItemEvent::ColorLabelToggled);
 
@@ -140,7 +146,7 @@ pub(crate) fn item_controls(
     .on_press(ItemEvent::RejectToggled);
 
     row![
-        rating_widget,
+        container(rating_widget).center_x(Fill),
         Space::new().width(spacing::XS),
         color_widget,
         Space::new().width(spacing::MD),

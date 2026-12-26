@@ -5,42 +5,32 @@ use std::{
     path::PathBuf,
 };
 
-use ferrocull_core::{
-    ColorLabel,
-    media::{Item, SortKey, SortOrder},
-};
+use ferrocull_core::media::{Item, SortKey, SortOrder};
 use iced::{
-    Color, ContentFit, Element, Fill, Point, Shrink, Size,
+    ContentFit, Element, Fill, Point, Shrink, Size,
     widget::{
-        Space, Stack, center, column, container, grid, image, mouse_area, responsive, row,
-        scrollable, sensor, text,
+        Space, center, column, container, grid, image, mouse_area, responsive, row, scrollable,
+        sensor, text,
     },
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
-use super::rating::{StarEvent, star_rating_row};
 use crate::{
     app::file_count,
     fonts,
     media_view::{BurstStatus, TagState},
     styles,
-    theme::{COLOR_LABELS, colors, spacing, tokens},
-    views::{burst, status},
+    theme::{spacing, tokens},
+    views::caption,
     widgets::{hover_tracker, wheel_area},
 };
 
-/// What happened inside a thumbnail card (no idx, no path — parent enriches).
+/// What happened inside a thumbnail card (no idx, no path: the grid adds them).
 #[derive(Clone)]
-#[expect(
-    variant_size_differences,
-    reason = "BurstToggle carries a Timestamp; boxing would add an alloc per UI event"
-)]
 enum CellEvent {
     Clicked,
     DoubleClicked,
-    RatingToggled(i8),
-    StarHover(Option<i8>),
-    BurstToggle(Timestamp),
+    Caption(caption::Event),
 }
 
 /// What happened in the grid (enriched with idx/path by the cell builder closure).
@@ -75,11 +65,11 @@ pub(crate) enum Event {
 /// size, and through it the densest grid the controls reach: [`column_range`]
 /// ends at the column count this size produces.
 ///
-/// A card draws its info bar, star row, and badges at fixed text sizes, and the
-/// floor keeps all three readable on the smallest cards the controls produce.
-/// Those are narrower than the chosen size: [`grid_metrics`] fits a whole number
-/// of columns, so a rendered cell runs up to one column-share below it. Nothing
-/// hides at any size.
+/// A caption draws its marks at one size and drops the least important ones when
+/// they do not all fit. The floor leaves room for a file name beside a rating on
+/// the smallest cards the controls produce. Those are narrower than the chosen
+/// size: [`grid_metrics`] fits a whole number of columns, so a rendered cell runs
+/// up to one column-share below it.
 pub(crate) const THUMBNAIL_SIZE_MIN: u32 = 150;
 /// Largest nominal thumbnail size, in logical pixels. It bounds the chosen size,
 /// and through it the sparsest grid the controls reach: [`column_range`] starts
@@ -868,9 +858,11 @@ pub(crate) fn thumbnail_grid<'a>(
             card.map(move |e| match e {
                 CellEvent::Clicked => Event::CellClicked(path.clone()),
                 CellEvent::DoubleClicked => Event::CellDoubleClicked(idx),
-                CellEvent::RatingToggled(r) => Event::RatingToggled(path.clone(), r),
-                CellEvent::StarHover(s) => Event::StarHover(s),
-                CellEvent::BurstToggle(key) => Event::BurstToggle(key),
+                CellEvent::Caption(caption::Event::RatingToggled(r)) => {
+                    Event::RatingToggled(path.clone(), r)
+                }
+                CellEvent::Caption(caption::Event::StarHover(s)) => Event::StarHover(s),
+                CellEvent::Caption(caption::Event::BurstToggle(key)) => Event::BurstToggle(key),
             })
         };
 
@@ -964,8 +956,9 @@ pub(crate) fn thumbnail_grid<'a>(
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new()
                 .width(SCROLLBAR_GUTTER)
-                .scroller_width(SCROLLBAR_GUTTER),
+                .scroller_width(6),
         ))
+        .style(|_, status| styles::scrollbar(tokens(), status))
         .width(Fill)
         .height(Fill),
         Event::Wheel,
@@ -1101,13 +1094,23 @@ fn thumbnail_card(
             .height(Fill)
             .into()
     });
-    let photograph = cell_overlays(photograph, item, state, show_pair, burst, hovered_star);
+    let caption = caption::caption(
+        item,
+        state.tag,
+        burst,
+        show_pair,
+        state.is_hovered,
+        hovered_star,
+        parts.image.width,
+    )
+    .map(CellEvent::Caption);
 
     let content = column![
         container(photograph)
             .width(parts.image.width)
             .height(parts.image.height),
-        Space::new().height(parts.caption_gap + parts.caption_height),
+        Space::new().height(parts.caption_gap),
+        container(caption).height(parts.caption_height),
     ];
     let card = container(content)
         .padding(parts.inset)
@@ -1121,90 +1124,6 @@ fn thumbnail_card(
         .into()
 }
 
-/// Build status overlays, badges, and hover info for a thumbnail cell.
-fn cell_overlays(
-    base: Element<'static, CellEvent>,
-    item: &Item,
-    state: CellState,
-    show_pair: bool,
-    burst: Option<BurstStatus>,
-    hovered_star: Option<i8>,
-) -> Stack<'static, CellEvent> {
-    let mut stack = Stack::new().width(Fill).height(Fill).push(base);
-
-    if item.rating != -1 && item.is_ingested {
-        stack = stack.push(color_overlay(colors::OVERLAY_INGESTED));
-    }
-
-    // Top-left status badges: rejected, tagged, and ingested share one row so
-    // every applicable state stays visible. The ingested dim above is the
-    // fast-scan cue; this pill is the guaranteed mark over any photo.
-    if let Some(badges) = status::badge_row(item, state.tag, 10.0, spacing::XS) {
-        stack = stack.push(badges);
-    }
-
-    if show_pair {
-        stack = stack.push(pair_badge());
-    }
-
-    if let Some(status) = burst {
-        stack = stack.push(burst_badge(status));
-    }
-
-    if let Some(label) = item.color_label {
-        stack = stack.push(color_label_bar(label));
-    }
-
-    if !state.is_hovered && item.rating > 0 {
-        stack = stack.push(rated_badge(item.rating));
-    }
-
-    if state.is_hovered {
-        let filename = item
-            .path
-            .file_name()
-            .expect("item path has no filename")
-            .to_string_lossy()
-            .into_owned();
-
-        stack = stack.push(bottom_info_overlay(item.rating, hovered_star, filename));
-
-        stack = stack.push(preview_icon());
-    }
-
-    stack
-}
-
-/// Bottom overlay with stars and filename on semi-transparent background.
-fn bottom_info_overlay(
-    rating: i8,
-    hovered_star: Option<i8>,
-    filename: String,
-) -> Element<'static, CellEvent> {
-    // On the fixed dark info bar every glyph uses the explicit badge ink —
-    // theme text would go dark-on-dark in the light theme.
-    let stars = star_rating_row(rating, hovered_star, 12.0, colors::BADGE_TEXT).map(|e| match e {
-        StarEvent::Toggled(r) => CellEvent::RatingToggled(r),
-        StarEvent::Hover(s) => CellEvent::StarHover(s),
-    });
-    let name = text(filename).size(11).color(colors::BADGE_TEXT);
-
-    let info_column = column![stars, name]
-        .spacing(1)
-        .align_x(iced::Alignment::Center);
-
-    let info_bar = container(info_column)
-        .width(Fill)
-        .padding(4)
-        .style(styles::solid_fill(colors::OVERLAY_BADGE));
-
-    container(info_bar)
-        .width(Fill)
-        .height(Fill)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .into()
-}
-
 /// Quiet skeleton for a thumbnail still decoding — a flat tonal tile, no
 /// glyph. Undecodable files never reach a distinct state here: extraction
 /// failures degrade to a cache miss upstream, so "pending" is the only case.
@@ -1213,113 +1132,6 @@ fn placeholder<Message: 'static>() -> Element<'static, Message> {
         .width(Fill)
         .height(Fill)
         .style(|_| styles::skeleton(tokens()))
-        .into()
-}
-
-/// "R+J" badge positioned in bottom-right corner for RAW+JPEG pairs.
-fn pair_badge<Message: 'static>() -> Element<'static, Message> {
-    let badge = container(text("R+J").size(11))
-        .padding([2, 4])
-        .style(styles::overlay_badge);
-
-    container(badge)
-        .width(Fill)
-        .height(Fill)
-        .align_x(iced::alignment::Horizontal::Right)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .padding(spacing::XS)
-        .into()
-}
-
-/// A full-cell wash. Transparent to input, so presses reach the card's
-/// `mouse_area` and a washed frame still focuses and opens in preview.
-fn color_overlay<Message: 'static>(color: Color) -> Element<'static, Message> {
-    container("")
-        .width(Fill)
-        .height(Fill)
-        .style(styles::solid_fill(color))
-        .into()
-}
-
-/// Rating indicator badge positioned in bottom-left corner (shown when not hovered).
-fn rated_badge<Message: 'static>(rating: i8) -> Element<'static, Message> {
-    let badge = container(
-        row![
-            crate::icons::star_filled()
-                .size(9)
-                .color(colors::RATING_STAR),
-            text(rating.to_string()).size(11).color(colors::RATING_STAR),
-        ]
-        .spacing(2)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding([2, 4])
-    .style(styles::overlay_badge);
-
-    container(badge)
-        .width(Fill)
-        .height(Fill)
-        .align_x(iced::alignment::Horizontal::Left)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .padding(spacing::XS)
-        .into()
-}
-
-/// Burst badge positioned in top-right corner.
-fn burst_badge(status: BurstStatus) -> Element<'static, CellEvent> {
-    let clickable_badge = burst::badge(
-        burst::cell_label(status),
-        burst::Size::Cell,
-        CellEvent::BurstToggle(status.key()),
-    );
-
-    container(clickable_badge)
-        .width(Fill)
-        .height(Fill)
-        .align_x(iced::alignment::Horizontal::Right)
-        .align_y(iced::alignment::Vertical::Top)
-        .padding(spacing::XS)
-        .into()
-}
-
-/// Color label bar at the bottom of the thumbnail card.
-fn color_label_bar<Message: 'static>(label: ColorLabel) -> Element<'static, Message> {
-    // Light theme uses darkened variants so the bar reads as a mark on
-    // warm-white; hue identity (user XMP data) is preserved.
-    let labels = if crate::theme::palette().is_dark {
-        &COLOR_LABELS
-    } else {
-        &crate::theme::COLOR_LABELS_LIGHT
-    };
-    let color = labels[u8::from(label) as usize];
-
-    let bar = container("")
-        .width(Fill)
-        .height(4.0)
-        .style(styles::solid_fill(color));
-
-    container(bar)
-        .width(Fill)
-        .height(Fill)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .into()
-}
-
-/// Preview affordance (zoom-in glyph) positioned in bottom-right corner on
-/// hover.
-fn preview_icon() -> Element<'static, CellEvent> {
-    let icon = container(crate::icons::zoom().size(14))
-        .padding([4, 6])
-        .style(styles::rounded_badge(
-            colors::OVERLAY_BADGE.scale_alpha(0.7),
-        ));
-
-    container(mouse_area(icon).on_press(CellEvent::DoubleClicked))
-        .width(Fill)
-        .height(Fill)
-        .align_x(iced::alignment::Horizontal::Right)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .padding(spacing::XS)
         .into()
 }
 
