@@ -539,21 +539,6 @@ pub(crate) fn preview_bar(theme: &Theme) -> container::Style {
     }
 }
 
-/// Date group header in thumbnail grid.
-#[must_use]
-pub(crate) fn date_header(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    let elevated = palette.background.weak.color;
-    container::Style {
-        background: Some(Color::from_rgba(elevated.r, elevated.g, elevated.b, 0.6).into()),
-        border: Border {
-            radius: radius::SM.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
 /// Full-screen dimming scrim behind the Settings popup. A warm near-black at
 /// partial opacity so the grid reads as pushed back, not hidden.
 #[must_use]
@@ -667,11 +652,31 @@ pub(crate) fn date_tree_item(selected: bool) -> impl Fn(&Theme, button::Status) 
     }
 }
 
-/// Thumbnail card background with optional border (focused/selected state).
-pub(crate) fn thumbnail_card(bg: Color, border: Border) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(bg.into()),
-        border,
+/// The keyboard cursor: a ring in the inset around a card. Always as wide, so
+/// a card keeps its content in place when the cursor reaches it.
+pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
+    container::Style {
+        border: Border {
+            radius: radius::INNER.into(),
+            width: 2.0,
+            color: if is_focused {
+                t.focus
+            } else {
+                Color::TRANSPARENT
+            },
+        },
+        ..Default::default()
+    }
+}
+
+/// Where a photograph will be once it is decoded.
+pub(crate) fn skeleton(t: &Tokens) -> container::Style {
+    container::Style {
+        background: Some(t.sheet.into()),
+        border: Border {
+            radius: radius::INNER.into(),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -732,21 +737,6 @@ pub(crate) fn burst_badge(_theme: &Theme, status: button::Status) -> button::Sty
     button::Style {
         background: Some(bg.into()),
         text_color: colors::BADGE_TEXT,
-        border: Border {
-            radius: radius::SM.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
-/// Quiet skeleton tile for a thumbnail that hasn't decoded yet: a flat step
-/// off the card background, no border, no glyph — pending, not an error.
-#[must_use]
-pub(crate) fn skeleton_tile(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weakest.color.into()),
         border: Border {
             radius: radius::SM.into(),
             ..Default::default()

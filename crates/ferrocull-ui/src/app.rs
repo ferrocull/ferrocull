@@ -1734,8 +1734,13 @@ fn files_shown(visible: usize, total: usize) -> String {
     if visible < total {
         format!("Showing {visible} of {total}")
     } else {
-        format!("{total} file{}", plural(total))
+        file_count(total)
     }
+}
+
+/// `n` with its unit, as the status bar and the date headers word it.
+pub(crate) fn file_count(n: usize) -> String {
+    format!("{n} file{}", plural(n))
 }
 
 /// The Ingest button says how many frames it will copy.

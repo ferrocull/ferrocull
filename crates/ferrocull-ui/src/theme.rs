@@ -247,11 +247,6 @@ pub(crate) mod colors {
 
     pub(crate) const ON_ACCENT: Color = rgb(0x2A, 0x26, 0x22); // Warm-black ink on amber button fills (both themes)
 
-    // Focus-cursor blue — the one sanctioned cool hue. Marks the keyboard
-    // cursor (focused thumbnail border); amber stays selection/state.
-    pub(crate) const FOCUS_DARK: Color = rgb(0x5A, 0x9B, 0xD9);
-    pub(crate) const FOCUS_LIGHT: Color = rgb(0x3D, 0x6F, 0xA6); // Darkened for >=3:1 on warm-white surfaces
-
     pub(crate) const SUCCESS: Color = rgb(0x5C, 0xB8, 0x7A); // Soft sage green
     pub(crate) const WARNING: Color = rgb(0xE5, 0xA8, 0x53); // Warm gold (close to accent family)
     pub(crate) const DANGER: Color = rgb(0xD9, 0x53, 0x53); // Warm red (semantic text ink)
@@ -261,8 +256,6 @@ pub(crate) mod colors {
     pub(crate) const DANGER_REST: Color = rgb(0xCB, 0x47, 0x47);
     pub(crate) const DANGER_HOVER: Color = rgb(0xB9, 0x3C, 0x3C);
     pub(crate) const DANGER_PRESSED: Color = rgb(0x9E, 0x30, 0x30);
-
-    pub(crate) const REJECTED_BG: Color = rgb(0x3D, 0x1C, 0x1C); // Dark warm red
 
     pub(crate) const OVERLAY_BADGE: Color = Color::from_rgba(0.12, 0.11, 0.10, 0.88);
     pub(crate) const OVERLAY_INGESTED: Color = Color::from_rgba(0.08, 0.07, 0.06, 0.55); // Warm black
@@ -323,19 +316,6 @@ pub(crate) const COLOR_LABELS_LIGHT: [Color; 8] = [
     rgb(0x7D, 0x74, 0x68), // Gray, darkened (4.34)
 ];
 
-/// Focus-cursor color for a card, accounting for a rejected background. In the
-/// light theme the darkened focus blue (`FOCUS_LIGHT`) reads only 2.91:1 on the
-/// dark-red `REJECTED_BG`; the dark-theme blue reads 5.16:1 there while staying
-/// the same focus hue, so a rejected card in the light theme borrows it.
-#[must_use]
-pub(crate) fn focus_color_for(is_rejected: bool) -> Color {
-    if cached().is_dark || is_rejected {
-        colors::FOCUS_DARK
-    } else {
-        colors::FOCUS_LIGHT
-    }
-}
-
 /// Secondary text ink: the warm taupe of the chrome, in the step that reads on
 /// the current theme's panels.
 #[must_use]
@@ -344,18 +324,6 @@ pub(crate) fn text_muted() -> Color {
         colors::TEXT_MUTED_DARK
     } else {
         colors::TEXT_MUTED_LIGHT
-    }
-}
-
-/// Amber wash behind tagged (working-set) thumbnail cards. A hue cue, not the
-/// accessible mark — the tag check badge carries that; alpha is tuned per
-/// theme so the tint reads over each base background.
-#[must_use]
-pub(crate) fn tagged_wash() -> Color {
-    if cached().is_dark {
-        colors::ACCENT_MUTED.scale_alpha(0.35)
-    } else {
-        colors::ACCENT_MUTED.scale_alpha(0.28)
     }
 }
 
