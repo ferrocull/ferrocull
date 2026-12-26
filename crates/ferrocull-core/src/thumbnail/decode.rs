@@ -992,8 +992,8 @@ impl<'a> JpegFrame<'a> {
         })
     }
 
-    /// Pixels to decode. Not [`super::Span::pixels`], which is what the scanner made
-    /// of the same header.
+    /// Pixels to decode. Not `raw_preview::Span::pixels`, which is what the scanner
+    /// made of the same header.
     pub(super) const fn pixels(&self) -> u64 {
         self.header.width as u64 * self.header.height as u64
     }
