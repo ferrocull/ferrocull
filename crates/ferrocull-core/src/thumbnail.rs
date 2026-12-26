@@ -1319,7 +1319,7 @@ mod tests {
     }
 
     /// A gray TIFF of `size` in tiles of `tile`, which all hold the same `jpeg`.
-    fn tiff_with_jpeg_tiles(size: (u32, u32), tile: (u32, u32), jpeg: &[u8]) -> Vec<u8> {
+    pub(super) fn tiff_with_jpeg_tiles(size: (u32, u32), tile: (u32, u32), jpeg: &[u8]) -> Vec<u8> {
         let tiles = size.0.div_ceil(tile.0) * size.1.div_ceil(tile.1);
         assert!(tiles > 1, "one tile has its offset in the table");
         let after = tiff_data_offset(10);

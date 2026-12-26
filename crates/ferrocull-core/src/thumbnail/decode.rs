@@ -6,6 +6,7 @@
 
 use std::{
     io::{self, BufRead, Read, Seek},
+    sync::Arc,
     vec,
 };
 
@@ -13,9 +14,10 @@ use image::{
     DynamicImage, ExtendedColorType, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbImage,
     error::{DecodingError, LimitError, LimitErrorKind, UnsupportedError, UnsupportedErrorKind},
 };
+use sha2::{Digest, Sha256};
 use tiff::{
     TiffError,
-    decoder::DecodingSampleType,
+    decoder::{DecodingSampleType, ifd::Value},
     tags::{SampleFormat, Tag},
 };
 use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
@@ -69,8 +71,17 @@ enum TiffHeader {
     NotTiff,
     /// What the decoder of a TIFF read of it.
     Read(Vec<u8>),
-    /// The one of a TIFF that the `image` crate cannot decode.
-    NotDecodable,
+    /// The start of it, up to the end of its table at least, for a TIFF that
+    /// the `image` crate cannot decode.
+    NotDecodable(Vec<u8>),
+}
+
+/// The header of the JPEG in a strip or tile, as it was checked.
+#[derive(PartialEq, Eq)]
+struct StripHeader {
+    offset: u64,
+    length: usize,
+    hash: [u8; 32],
 }
 
 /// What is known of a photo before any of it is decoded.
@@ -85,6 +96,9 @@ pub(super) struct Checked {
     /// Whether [`is_stored_as_rgb`] is true of a TIFF.
     is_rgb: bool,
     header: TiffHeader,
+    /// Those of the JPEGs in a TIFF that were checked, one for each offset and in
+    /// order.
+    strip_headers: Arc<[StripHeader]>,
     /// Whether a decoder without `max_read` may have the file too, and for a
     /// TIFF, whether one with the default limit of the `image` crate may.
     pub(super) is_safe_as_is: bool,
@@ -112,6 +126,7 @@ pub(super) fn check_format(
         strip_copy: 0,
         is_rgb: false,
         header: TiffHeader::NotTiff,
+        strip_headers: Arc::default(),
         is_safe_as_is: true,
     })
 }
@@ -210,11 +225,20 @@ const TIFF_LISTS: [Tag; 19] = [
 ];
 
 /// Fail if one of the [`TIFF_LISTS`] of the TIFF in `source` is longer than
-/// [`MAX_TIFF_VALUES`]. The decoder has read them once it can be asked.
-fn check_tiff_lists(source: &mut (impl BufRead + Seek)) -> io::Result<Result<(), Error>> {
+/// [`MAX_TIFF_VALUES`]. The decoder has read them once it can be asked. Returns
+/// what was read, which is what the decoder reads first.
+fn check_tiff_lists(source: &mut (impl BufRead + Seek)) -> io::Result<Result<Vec<u8>, Error>> {
+    let mut source = Recorded {
+        source,
+        read: Some(Vec::new()),
+    };
     source.rewind()?;
     let mut header = [0; 8];
     source.read_exact(&mut header)?;
+    // The format was told by an earlier read. A BigTIFF has another table.
+    if !matches!(image::guess_format(&header), Ok(ImageFormat::Tiff)) {
+        return Ok(Err(Error::ChangedWhileRead));
+    }
     let is_little_endian = header.starts_with(b"II");
     let u16_of = |bytes: [u8; 2]| {
         if is_little_endian {
@@ -247,35 +271,49 @@ fn check_tiff_lists(source: &mut (impl BufRead + Seek)) -> io::Result<Result<(),
             }));
         }
     }
-    Ok(Ok(()))
+    Ok(Ok(source.read.expect("table not kept")))
 }
 
 /// Fail if the strips or tiles of the TIFF in `source` overlap so much that the
 /// decoder would read the file over and over, or if they unpack to much more
 /// than the image.
 fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
-    check_tiff_lists(source).map_err(ImageError::from)??;
+    let table = check_tiff_lists(source).map_err(ImageError::from)??;
     let length = source
         .seek(io::SeekFrom::End(0))
         .map_err(ImageError::from)?;
     source.rewind().map_err(ImageError::from)?;
     let max_read = length.saturating_mul(MAX_TIFF_READS);
     let source = Recorded {
-        source,
+        source: Metered {
+            source,
+            left: u64::MAX,
+            header: table.clone().into_iter(),
+            strip_headers: Arc::default(),
+            strip: None,
+        },
         read: Some(Vec::new()),
     };
-    // The decoder of the image crate is this one, and refuses what this cannot
-    // read, with an error of its own.
-    let Ok(mut tiff) = tiff::decoder::Decoder::new(source) else {
-        return Ok(Checked {
-            format: ImageFormat::Tiff,
-            max_read,
-            strip_memory: 0,
-            strip_copy: 0,
-            is_rgb: false,
-            header: TiffHeader::NotDecodable,
-            is_safe_as_is: true,
-        });
+    let mut tiff = match tiff::decoder::Decoder::new(source) {
+        Ok(tiff) => tiff,
+        Err(e) => {
+            let error = buffers_error(tiff_error(e), MAX_IMAGE_MEMORY);
+            if matches!(error, Error::ChangedWhileRead) {
+                return Err(error);
+            }
+            // The decoder of the image crate is this one, and refuses what this
+            // cannot read, with an error of its own.
+            return Ok(Checked {
+                format: ImageFormat::Tiff,
+                max_read,
+                strip_memory: 0,
+                strip_copy: 0,
+                is_rgb: false,
+                header: TiffHeader::NotDecodable(table),
+                strip_headers: Arc::default(),
+                is_safe_as_is: true,
+            });
+        }
     };
     // The `image` crate refuses floats of 16 bits by a tag that it reads again.
     let is_half_float = tiff
@@ -283,7 +321,7 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         .is_ok_and(|layout| layout.sample_type == Some(DecodingSampleType::F16));
     let kept = tiff.inner().read.take().expect("header not kept");
     let header = if is_half_float {
-        TiffHeader::NotDecodable
+        TiffHeader::NotDecodable(kept)
     } else {
         TiffHeader::Read(kept)
     };
@@ -294,30 +332,26 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     // crate, which reports it.
     let is_rgb = is_stored_as_rgb(&mut tiff).unwrap_or(false);
     let (strip_width, strip_height) = tiff.chunk_dimensions();
+    // The decoder has read these tags too, so an error is one of the source.
     let mut values = |tag| {
         tiff.find_tag_unsigned_vec::<u64>(tag)
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+            .map(Option::unwrap_or_default)
+            .map_err(tiff_error)
     };
     // Fax, LZW, JPEG and PackBits, and uncompressed, which is read up to the size
     // of the image. The others are read to where the compressed data ends,
     // whatever size the strip is said to have.
-    let compression = values(Tag::Compression);
+    let compression = values(Tag::Compression)?;
     let is_size_kept = compression
         .iter()
         .all(|method| matches!(method, 1 | 4 | 5 | 7 | 32_773));
-    let offsets = [Tag::StripOffsets, Tag::TileOffsets]
-        .map(&mut values)
-        .concat();
-    let sizes = [Tag::StripByteCounts, Tag::TileByteCounts]
-        .map(&mut values)
-        .concat();
+    let offsets = [values(Tag::StripOffsets)?, values(Tag::TileOffsets)?].concat();
+    let sizes = [values(Tag::StripByteCounts)?, values(Tag::TileByteCounts)?].concat();
 
     // The decoder unpacks each row of a tile whole, with what is past the edge
     // of the image, and with the samples that the image leaves out.
-    let samples = values(Tag::SamplesPerPixel).first().copied().unwrap_or(1);
-    let bits = values(Tag::BitsPerSample).first().copied().unwrap_or(1);
+    let samples = values(Tag::SamplesPerPixel)?.first().copied().unwrap_or(1);
+    let bits = values(Tag::BitsPerSample)?.first().copied().unwrap_or(1);
     let row = |pixels: u64| {
         pixels
             .saturating_mul(samples)
@@ -335,7 +369,7 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
 
     // The decoder crops the last row of tiles to the image in the first plane
     // only, so the tiles of the others have to end with the image.
-    let has_planes = values(Tag::PlanarConfiguration) == [2] && samples > 1;
+    let has_planes = values(Tag::PlanarConfiguration)? == [2] && samples > 1;
     let is_tiled = tiff.get_chunk_type() == tiff::decoder::ChunkType::Tile;
     if has_planes && is_tiled && !height.is_multiple_of(strip_height) {
         return Err(Error::PlanarTiffTiles {
@@ -367,10 +401,8 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     let is_jpeg = compression == [7];
     let tables = if is_jpeg {
         tiff.find_tag(Tag::JPEGTables)
-            .ok()
-            .flatten()
-            .and_then(|tables| tables.into_u8_vec().ok())
-            .unwrap_or_default()
+            .and_then(|tables| tables.map_or_else(|| Ok(Vec::new()), Value::into_u8_vec))
+            .map_err(tiff_error)?
     } else {
         Vec::new()
     };
@@ -386,6 +418,7 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     }
     let mut strip_memory = strip_row;
     let mut strip_copy = 0;
+    let mut strip_headers = Vec::new();
     if is_jpeg {
         // Only a JPEG is copied to memory to be decoded.
         strip_copy = read_of(longest);
@@ -393,8 +426,11 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         let padded = |side: u32| side.checked_next_multiple_of(32).unwrap_or(side);
         let limits = (padded(strip_width), padded(strip_height));
         let mut unpacked = 0;
+        strip_headers.reserve_exact(offsets.len().min(sizes.len()));
         for (offset, size) in offsets.iter().zip(&sizes) {
-            let frame = strip_jpeg_samples(tiff.inner(), *offset, *size, &tables, limits)?;
+            let (frame, strip_header) =
+                check_strip_jpeg(tiff.inner(), *offset, *size, &tables, limits)?;
+            strip_headers.push(strip_header);
             unpacked += frame;
             if unpacked > MAX_UNPACKED {
                 return Err(Error::TiffUnpacksTooLarge {
@@ -406,6 +442,9 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
             // The buffer of the copy doubles as it grows.
             strip_memory = strip_memory.max(strip_row + 2 * strip_copy + 5 * frame);
         }
+        // Strips may share their data, and with it their header.
+        strip_headers.sort_unstable_by_key(|strip| strip.offset);
+        strip_headers.dedup_by_key(|strip| strip.offset);
     }
     Ok(Checked {
         format: ImageFormat::Tiff,
@@ -415,20 +454,21 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
         strip_copy,
         is_rgb,
         header,
+        strip_headers: strip_headers.into(),
         is_safe_as_is: is_size_kept && is_within_default,
     })
 }
 
 /// Samples in the JPEG of a strip or tile, which has `size` bytes at `offset` and
-/// is completed by `tables`. Fail if it is larger than `limits`, as it is decoded
-/// at its own size, whatever the size of the strip.
-fn strip_jpeg_samples(
+/// is completed by `tables`, and its header. Fail if it is larger than `limits`,
+/// as it is decoded at its own size, whatever the size of the strip.
+fn check_strip_jpeg(
     source: &mut (impl Read + Seek),
     offset: u64,
     size: u64,
     tables: &[u8],
     limits: (u32, u32),
-) -> Result<u64, Error> {
+) -> Result<(u64, StripHeader), Error> {
     source
         .seek(io::SeekFrom::Start(offset))
         .map_err(ImageError::from)?;
@@ -439,9 +479,14 @@ fn strip_jpeg_samples(
         .map_err(ImageError::from)?;
     // Put together as the decoder does: the tables without their end marker, and
     // the strip without its start marker.
-    let jpeg = match tables {
-        [shared @ .., _, _] => [shared, strip.get(2..).unwrap_or_default()].concat(),
-        _ => strip,
+    let joined;
+    let (jpeg, strip_start, left_out) = match tables {
+        [shared @ .., _, _] => {
+            let left_out = strip.len().min(2);
+            joined = [shared, &strip[left_out..]].concat();
+            (&joined, shared.len(), left_out)
+        }
+        _ => (&strip, 0, 0),
     };
     let mut decoder = JpegDecoder::new(ZCursor::new(jpeg));
     decoder
@@ -457,7 +502,19 @@ fn strip_jpeg_samples(
         * u64::from(frame.0.next_multiple_of(32))
         * u64::from(frame.1.next_multiple_of(32));
     check_memory(frame, samples, MAX_IMAGE_MEMORY)?;
-    Ok(samples)
+    let end = decoder
+        .inner_reader()
+        .position()
+        .expect("no position in the JPEG");
+    let end = usize::try_from(end).expect("JPEG position over usize");
+    // What was left out is read with the header.
+    let length = end.saturating_sub(strip_start) + left_out;
+    let header = StripHeader {
+        offset,
+        length,
+        hash: Sha256::digest(&strip[..length]).into(),
+    };
+    Ok((samples, header))
 }
 
 /// Fail if an image is empty, or longer than any photo. Resizing takes memory for
@@ -534,13 +591,26 @@ impl<R: Seek> Seek for Recorded<R> {
 }
 
 /// A source that fails once more than `left` bytes were read from it, or if what
-/// is read first is not `header`.
+/// is read first is not `header`. It also fails if as many bytes as one of
+/// `strip_headers` has are read from its offset on, and are not that one, or if
+/// the source ends within either.
 struct Metered<R> {
     source: R,
     left: u64,
     /// As in [`TiffHeader::Read`]. A decoder that reads the same header decodes
     /// by the same layout.
     header: vec::IntoIter<u8>,
+    /// As in [`Checked`]. The decoder reads a strip whole before it decodes it.
+    strip_headers: Arc<[StripHeader]>,
+    /// The one of them that is being read.
+    strip: Option<StripRead>,
+}
+
+/// A [`StripHeader`] of which `left` bytes are still to be read.
+struct StripRead {
+    left: usize,
+    read: Sha256,
+    hash: [u8; 32],
 }
 
 impl<R> Metered<R> {
@@ -558,11 +628,22 @@ impl<R: Read> Read for Metered<R> {
         let read = self.source.read(buf)?;
         self.count(read)?;
         let has_ended = read == 0 && !buf.is_empty();
-        if has_ended && self.header.len() > 0 {
+        let is_in_strip_header = self.strip.as_ref().is_some_and(|strip| strip.left > 0);
+        if has_ended && (self.header.len() > 0 || is_in_strip_header) {
             return Err(io::Error::other(Error::ChangedWhileRead));
         }
         let mut header = buf[..read].iter().zip(self.header.by_ref());
         if header.any(|(byte, checked)| *byte != checked) {
+            return Err(io::Error::other(Error::ChangedWhileRead));
+        }
+        if let Some(strip) = &mut self.strip {
+            let part = &buf[..read.min(strip.left)];
+            strip.read.update(part);
+            strip.left -= part.len();
+        }
+        if let Some(strip) = self.strip.take_if(|strip| strip.left == 0)
+            && strip.read.finalize()[..] != strip.hash
+        {
             return Err(io::Error::other(Error::ChangedWhileRead));
         }
         Ok(read)
@@ -584,7 +665,17 @@ impl<R: BufRead> BufRead for Metered<R> {
 
 impl<R: Seek> Seek for Metered<R> {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
-        self.source.seek(to)
+        let position = self.source.seek(to)?;
+        self.strip = self
+            .strip_headers
+            .binary_search_by_key(&position, |header| header.offset)
+            .ok()
+            .map(|at| StripRead {
+                left: self.strip_headers[at].length,
+                read: Sha256::new(),
+                hash: self.strip_headers[at].hash,
+            });
+        Ok(position)
     }
 }
 
@@ -610,6 +701,7 @@ fn open_image(
         strip_copy,
         is_rgb,
         header,
+        strip_headers,
         ..
     } = check_format(&head, source)?;
     source.rewind().map_err(ImageError::from)?;
@@ -617,10 +709,12 @@ fn open_image(
         source,
         left: max_read,
         header: match &header {
-            TiffHeader::Read(read) => read.clone(),
-            TiffHeader::NotTiff | TiffHeader::NotDecodable => Vec::new(),
+            TiffHeader::Read(read) | TiffHeader::NotDecodable(read) => read.clone(),
+            TiffHeader::NotTiff => Vec::new(),
         }
         .into_iter(),
+        strip_headers: Arc::clone(&strip_headers),
+        strip: None,
     };
     let mut reader = ImageReader::with_format(source, format);
 
@@ -633,7 +727,7 @@ fn open_image(
     let mut decoder = reader
         .into_decoder()
         .map_err(|e| buffers_error(e, max_header))?;
-    if matches!(header, TiffHeader::NotDecodable) {
+    if matches!(header, TiffHeader::NotDecodable(_)) {
         return Err(Error::ChangedWhileRead);
     }
 
@@ -675,14 +769,18 @@ fn open_image(
         (0, MAX_IMAGE_MEMORY - bytes)
     };
     decoder.set_limits(image_limits(max_alloc))?;
+    // Two are held at most: a [`RgbTiff`] has one while its file is checked again.
+    // Reserved, but no reason to refuse an image.
+    let headers_memory = 2 * size_of_val(&*strip_headers) as u64;
     Ok(Opened {
         decoder,
         format,
         max_read,
-        strip_memory,
+        strip_memory: strip_memory + headers_memory,
         is_rgb,
         header,
-        tiff_buffers,
+        strip_headers,
+        tiff_buffers: tiff_buffers + headers_memory,
         max_alloc,
     })
 }
@@ -693,10 +791,13 @@ struct Opened<D> {
     format: ImageFormat,
     /// As in [`Checked`].
     max_read: u64,
+    /// As in [`Checked`], with the memory for `strip_headers`.
     strip_memory: u64,
     is_rgb: bool,
     header: TiffHeader,
-    /// Bytes that the decoder of a TIFF allocates besides the pixels.
+    strip_headers: Arc<[StripHeader]>,
+    /// Bytes that the decoder of a TIFF allocates besides the pixels, with the
+    /// memory for `strip_headers`.
     tiff_buffers: u64,
     /// The limit given to the decoder for all but the pixels.
     max_alloc: u64,
@@ -891,11 +992,13 @@ impl FullSize {
 #[derive(PartialEq, Eq)]
 pub(super) struct RgbTiff {
     dimensions: (u32, u32),
-    /// Bytes that the decoder allocates besides the image.
+    /// Bytes that the decoder allocates besides the image, with the memory for
+    /// `strip_headers`.
     strip_memory: usize,
     /// As in [`Opened`].
     max_read: u64,
     header: Vec<u8>,
+    strip_headers: Arc<[StripHeader]>,
     max_alloc: u64,
 }
 
@@ -915,6 +1018,7 @@ impl RgbTiff {
             strip_memory: usize::try_from(opened.strip_memory).expect("strip size over usize"),
             max_read: opened.max_read,
             header,
+            strip_headers: opened.strip_headers,
             max_alloc: opened.max_alloc,
         }))
     }
@@ -964,8 +1068,9 @@ fn is_stored_as_rgb(
         && planes.is_none_or(|planes| planes == [1]))
 }
 
-/// Decode the TIFF in `source` into `pixels`. Fails if its header, which is read
-/// again, is no longer the one of `tiff`.
+/// Decode the TIFF in `source` into `pixels`. Fails if its header is read again
+/// as another than the one of `tiff`, and for its `strip_headers` as [`Metered`]
+/// does.
 fn read_tiff(
     source: &mut (impl BufRead + Seek),
     tiff: &RgbTiff,
@@ -977,6 +1082,8 @@ fn read_tiff(
         source,
         left: tiff.max_read,
         header: tiff.header.clone().into_iter(),
+        strip_headers: Arc::clone(&tiff.strip_headers),
+        strip: None,
     };
     // What `open_image` leaves the decoder besides the pixels.
     let max_strip = usize::try_from(MAX_UNPACKED).expect("limit over usize");
@@ -1216,7 +1323,7 @@ mod tests {
         thumbnail::tests::{
             encoded, flat_sequential, gray_with_ac_scans, png_chunk, progressive_header, real_jpeg,
             tiff_data_offset, tiff_header, tiff_with_depth_without_pixels, tiff_with_jpeg,
-            tiff_with_shared_streams, tiff_with_tile,
+            tiff_with_jpeg_tiles, tiff_with_shared_streams, tiff_with_tile,
         },
         thumbnail::{Orientation, generate_photo_thumbnail},
     };
@@ -1400,7 +1507,8 @@ mod tests {
         // A gray row, the grown copy, and 32x32 pixels with their coefficients.
         let jpeg = encoded(&DynamicImage::new_luma8(1, 1), ImageFormat::Jpeg);
         let strip = 1 + 2 * jpeg.len() + 5 * 32 * 32;
-        assert_eq!(full.buffers, 2 + strip);
+        // The strips share one header, which can be held twice.
+        assert_eq!(full.buffers, 2 + strip + 2 * size_of::<StripHeader>());
     }
 
     /// An uncompressed RGB TIFF, its bytes counting up: 21x3 pixels in tiles of
@@ -1730,6 +1838,294 @@ mod tests {
             })
             .expect_err("open another layout");
             assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+        }
+    }
+
+    /// A TIFF of 64x32 pixels in two tiles that share one JPEG, in gray or RGB,
+    /// and the offset of that JPEG.
+    fn tiff_with_shared_jpeg(jpeg: &[u8], is_rgb: bool) -> (Vec<u8>, u64) {
+        let mut tiff = tiff_with_jpeg_tiles((64, 32), (32, 32), jpeg);
+        if is_rgb {
+            // The values of the fifth and sixth tags: RGB, in three samples.
+            tiff[10 + 4 * 12 + 8] = 2;
+            tiff[10 + 5 * 12 + 8] = 3;
+        }
+        let at = (tiff.len() - jpeg.len()) as u64;
+        (tiff, at)
+    }
+
+    #[test]
+    fn a_jpeg_in_a_tiff_is_compared_with_the_header_that_was_checked() {
+        for is_rgb in [false, true] {
+            let jpeg = |side| {
+                let image = if is_rgb {
+                    DynamicImage::new_rgb8(side, side)
+                } else {
+                    DynamicImage::new_luma8(side, side)
+                };
+                encoded(&image, ImageFormat::Jpeg)
+            };
+            // A comment makes the checked header longer than the other file.
+            let other = jpeg(64);
+            let length = u16::try_from(other.len()).expect("length over u16");
+            let mut checked = jpeg(32);
+            let mut comment = vec![0xFF, 0xFE];
+            comment.extend(length.to_be_bytes());
+            comment.resize(2 + usize::from(length), 0);
+            checked.splice(2..2, comment);
+            let mut padded = other.clone();
+            padded.resize(checked.len(), 0);
+
+            let (before, at) = tiff_with_shared_jpeg(&checked, is_rgb);
+            let (same_length, _) = tiff_with_shared_jpeg(&padded, is_rgb);
+            let mut shorter = same_length.clone();
+            shorter.truncate(same_length.len() - padded.len() + other.len());
+            for (after, is_changed) in [
+                (before.clone(), false),
+                (same_length, true),
+                (shorter, true),
+            ] {
+                // The check reads it for each tile, and then the decoder does.
+                let mut source = Changing {
+                    file: io::Cursor::new(before.clone()),
+                    after,
+                    at,
+                    seeks: 3,
+                };
+                let start = &mut io::Cursor::new(&before);
+                let result = match RgbTiff::of(start).expect("read size") {
+                    Some(rgb) => rgb.decode(&mut source, |_| Ok(())),
+                    None => FullSize::of(start).expect("read size").decode(
+                        &mut source,
+                        0,
+                        |_, _| Ok(()),
+                    ),
+                };
+                assert_eq!(source.seeks, 0, "the jpeg is not read again");
+                if is_changed {
+                    let error = result.expect_err("decode another jpeg");
+                    assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+                } else {
+                    result.expect("decode an unchanged file");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_jpeg_in_a_tiff_is_compared_with_its_own_header() {
+        // The header has the quality in its tables.
+        let jpeg = |side, quality| {
+            let mut jpeg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
+                .encode_image(&DynamicImage::new_luma8(side, side))
+                .expect("encode test jpeg");
+            jpeg.resize(1000, 0);
+            jpeg
+        };
+        // The data of the first tile comes last.
+        let with_tiles = |first: &[u8], second: &[u8]| {
+            let (mut tiff, at) = tiff_with_shared_jpeg(&[second, first].concat(), false);
+            let lists = tiff_data_offset(10) as usize;
+            let at = u32::try_from(at).expect("offset over u32");
+            let values = [at + 1000, at, 1000, 1000].map(u32::to_le_bytes);
+            tiff[lists..lists + 16].copy_from_slice(values.as_flattened());
+            (tiff, at.into())
+        };
+        let (tiff, second) = with_tiles(&jpeg(32, 90), &jpeg(32, 50));
+        let full = FullSize::of(&mut io::Cursor::new(&tiff)).expect("read size");
+        full.decode(&mut io::Cursor::new(&tiff), 0, |_, _| Ok(()))
+            .expect("decode an unchanged file");
+
+        for (after, at) in [
+            (with_tiles(&jpeg(64, 90), &jpeg(32, 50)).0, second + 1000),
+            (with_tiles(&jpeg(32, 90), &jpeg(64, 50)).0, second),
+        ] {
+            // The check reads each once, and then the decoder does.
+            let mut source = Changing {
+                file: io::Cursor::new(tiff.clone()),
+                after,
+                at,
+                seeks: 2,
+            };
+            let error = full
+                .decode(&mut source, 0, |_, _| Ok(()))
+                .expect_err("decode another jpeg");
+            assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_jpeg_in_a_tiff_can_have_its_tables_apart() {
+        let pixels = image::GrayImage::from_pixel(32, 32, image::Luma([100]));
+        let jpeg = encoded(&pixels.into(), ImageFormat::Jpeg);
+        let (whole, _) = tiff_with_shared_jpeg(&jpeg, false);
+        let segment = |marker| {
+            jpeg.windows(2)
+                .position(|bytes| bytes == [0xFF, marker])
+                .expect("no such segment")
+        };
+        let scan = segment(0xDA);
+        // With a marker, the length and the size, and three bytes per component.
+        let (before, rest) = jpeg.split_at(segment(0xC0));
+        let (frame, after) = rest.split_at(2 + 8 + 3);
+        let after = &after[..scan - before.len() - frame.len()];
+        let tables = [before, after, &[0xFF, 0xD9]].concat();
+        let strip = [&[0xFF, 0xD8], frame, &jpeg[scan..]].concat();
+        assert!(strip.len() < tables.len(), "a long strip");
+        let (mut apart, _) = tiff_with_shared_jpeg(&strip, false);
+        // In place of the samples per pixel, which are one without it.
+        let entry = 10 + 5 * 12;
+        let at = u32::try_from(apart.len()).expect("offset over u32");
+        let length = u32::try_from(tables.len()).expect("length over u32");
+        apart[entry..entry + 2].copy_from_slice(&347_u16.to_le_bytes());
+        apart[entry + 2..entry + 4].copy_from_slice(&7_u16.to_le_bytes());
+        apart[entry + 4..entry + 8].copy_from_slice(&length.to_le_bytes());
+        apart[entry + 8..entry + 12].copy_from_slice(&at.to_le_bytes());
+        apart.extend(tables);
+
+        let decoded = |tiff| {
+            let mut source = io::Cursor::new(tiff);
+            FullSize::of(&mut source)
+                .expect("read size")
+                .decode(&mut source, 0, |image, _| Ok(image))
+                .expect("decode jpeg in tiff")
+        };
+        assert_eq!(decoded(apart.clone()), decoded(whole));
+
+        // The last byte of the header, before the image data.
+        let strip_at = apart
+            .windows(strip.len())
+            .position(|bytes| bytes == strip)
+            .expect("no strip");
+        let scan_at = 2 + frame.len();
+        let end = scan_at + 2 + usize::from(strip[scan_at + 3]);
+        let mut other = apart.clone();
+        other[strip_at + end - 1] ^= 1;
+        let full = FullSize::of(&mut io::Cursor::new(&apart)).expect("read size");
+        // The check reads it for each tile, and then the decoder does.
+        let mut source = Changing {
+            file: io::Cursor::new(apart),
+            after: other,
+            at: strip_at as u64,
+            seeks: 3,
+        };
+        let error = full
+            .decode(&mut source, 0, |_, _| Ok(()))
+            .expect_err("decode another jpeg");
+        assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+        assert_eq!(source.seeks, 0, "the jpeg is not read again");
+    }
+
+    #[test]
+    fn an_rgb_tiff_counts_the_jpeg_in_its_tiles() {
+        let jpeg = encoded(&DynamicImage::new_rgb8(32, 32), ImageFormat::Jpeg);
+        let (tiff, _) = tiff_with_shared_jpeg(&jpeg, true);
+        let rgb = RgbTiff::of(&mut io::Cursor::new(tiff))
+            .expect("read size")
+            .expect("not taken for an RGB TIFF");
+        // A row, the grown copy, the pixels with their coefficients, and the
+        // header that the tiles share, which can be held twice.
+        let tile = 3 * 32 + 2 * jpeg.len() + 5 * 3 * 32 * 32;
+        assert_eq!(rgb.strip_memory, tile + 2 * size_of::<StripHeader>());
+    }
+
+    #[test]
+    fn a_tiff_is_opened_only_with_the_lists_that_were_checked() {
+        let count = MAX_TIFF_VALUES + 1;
+        let (long, list) = rgb_tiff_with(339, 1, count, &vec![1; count as usize]);
+        let mut tiff = rgb_tiff(false, false);
+        tiff.resize(long.len(), 0);
+        // The first tag, the width, as one that is not known.
+        let mut unreadable = tiff.clone();
+        unreadable[10..12].copy_from_slice(&65_000_u16.to_le_bytes());
+        // Of 16 bits, which follow the lists of the two strips.
+        let (mut float, _) = rgb_tiff_with_formats(3);
+        let bits = tiff_data_offset(10) as usize + 16;
+        float[bits..bits + 6].copy_from_slice(&[16, 0].repeat(3));
+        float.resize(long.len(), 0);
+        // The third to read from the start is the decoder that the check uses,
+        // and the fourth the `image` crate.
+        for (before, seeks) in [(tiff, 3), (unreadable, 4), (float, 4)] {
+            let mut source = Changing {
+                file: io::Cursor::new(before),
+                after: long.clone(),
+                at: 0,
+                seeks,
+            };
+            let error = FullSize::of(&mut source).expect_err("open with a longer list");
+            assert!(matches!(error, Error::ChangedWhileRead), "{error}");
+            assert_eq!(source.seeks, 0, "the header is not read again");
+            assert!(source.file.position() < list, "the list is read");
+        }
+    }
+
+    #[test]
+    fn a_tag_that_the_check_cannot_read_is_an_error() {
+        let jpeg = encoded(&DynamicImage::new_luma8(32, 32), ImageFormat::Jpeg);
+        let (tiles, jpeg_at) = tiff_with_shared_jpeg(&jpeg, false);
+        let strips = rgb_tiff(false, false);
+        let number = |value: u64| (16_u16, 1_u32, value.to_le_bytes().to_vec());
+        let list = |tiff: &[u8], entry: usize| {
+            let at = &tiff[10 + entry * 12 + 8..][..4];
+            let at = u32::from_le_bytes(at.try_into().expect("not an offset")) as usize;
+            (4, 2, tiff[at..at + 8].to_vec())
+        };
+        let tables = (7, 5, b"\xFF\xD8\0\xFF\xD9".to_vec());
+        assert_eq!(list(&tiles, 8).2[..4], jpeg_at.to_le_bytes()[..4]);
+        // The planar configuration and the tables take the place of the samples
+        // per pixel, which are one without it.
+        for (tiff, entry, tag, (kind, count, value)) in [
+            (&tiles, 2, 258_u16, number(8)),
+            (&tiles, 3, 259, number(7)),
+            (&tiles, 5, 277, number(1)),
+            (&tiles, 5, 284, number(1)),
+            (&tiles, 5, 347, tables),
+            (&tiles, 8, 324, list(&tiles, 8)),
+            (&tiles, 9, 325, list(&tiles, 9)),
+            (&strips, 5, 273, list(&strips, 5)),
+            (&strips, 8, 279, list(&strips, 8)),
+        ] {
+            // At the end of the file, which the decoder still finds there.
+            let at = u32::try_from(tiff.len()).expect("offset over u32");
+            let mut whole = tiff.clone();
+            let field = &mut whole[10 + entry * 12..][..12];
+            field[..2].copy_from_slice(&tag.to_le_bytes());
+            field[2..4].copy_from_slice(&kind.to_le_bytes());
+            field[4..8].copy_from_slice(&count.to_le_bytes());
+            field[8..].copy_from_slice(&at.to_le_bytes());
+            whole.extend(value);
+            check_tiff(&mut io::Cursor::new(&whole))
+                .map(|_| ())
+                .expect("check an unchanged file");
+            let result = check_tiff(&mut Changing {
+                file: io::Cursor::new(whole),
+                after: tiff.clone(),
+                at: at.into(),
+                seeks: 2,
+            });
+            let is_read_error = matches!(result, Err(Error::Image(ImageError::IoError(_))));
+            assert!(is_read_error, "tag {tag}");
+        }
+    }
+
+    #[test]
+    fn a_tiff_that_changed_during_its_check_is_an_error() {
+        let tiff = rgb_tiff(false, false);
+        // A BigTIFF, whose table at 16 can also be read as the end of one at 8.
+        let mut big = b"II+\0\x08\0\0\0\x10".to_vec();
+        big.resize(tiff.len(), 0);
+        let mut other = tiff.clone();
+        other[10..12].copy_from_slice(&65_000_u16.to_le_bytes());
+        // Before the lists are checked, and after.
+        for (after, seeks) in [(big, 1), (other, 2)] {
+            let result = check_tiff(&mut Changing {
+                file: io::Cursor::new(tiff.clone()),
+                after,
+                at: 0,
+                seeks,
+            });
+            assert!(matches!(result, Err(Error::ChangedWhileRead)));
         }
     }
 
