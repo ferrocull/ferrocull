@@ -1706,7 +1706,8 @@ mod tests {
         send(&mut state, grid::Message::FocusEnd);
         assert!(state.grid_scroll_y > 0.0, "the grid did not scroll");
 
-        send(&mut state, grid::Message::Undo);
+        let scroll = update(&mut state, grid::Message::Undo);
+        assert_eq!(scroll.units(), 1, "undo asks the grid widget to scroll");
         assert_focus(&state, Some("a"), "after undo");
         assert_eq!(state.focused_ordinal_in_view(WIDTH), Some(0));
     }
