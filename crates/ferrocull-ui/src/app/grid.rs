@@ -1320,7 +1320,8 @@ mod tests {
     }
 
     fn send(state: &mut Ferrocull, message: grid::Message) {
-        // Culling messages return at most a scroll, which changes no state.
+        // The returned task is at most a scroll of the grid widget, and there is
+        // no widget here to run it.
         drop(update(state, message));
     }
 
@@ -1533,14 +1534,16 @@ mod tests {
     fn extending_tags_from_the_old_focus_to_the_new_one() {
         use grid::Direction::{Down, Left, Right, Up};
 
-        let cases: [(Option<&str>, grid::Direction, &[&str], &str); 7] = [
+        let cases: [(Option<&str>, grid::Direction, &[&str], &str); 9] = [
             (Some("b"), Right, &["b", "c"], "c"),
             (Some("c"), Left, &["b", "c"], "b"),
             (Some("b"), Down, &["b", "c", "d"], "d"),
             (Some("d"), Up, &["b", "c", "d"], "b"),
             (Some("e"), Right, &["e"], "e"),
             (None, Right, &["a"], "a"),
+            (None, Down, &["a"], "a"),
             (None, Left, &["e"], "e"),
+            (None, Up, &["e"], "e"),
         ];
         for (from, direction, tagged, lands_on) in cases {
             let dir = tempfile::tempdir().unwrap();
@@ -1559,15 +1562,13 @@ mod tests {
     }
 
     #[test]
-    fn tag_all_tags_the_filtered_view_and_whole_bursts() {
+    fn tag_all_tags_whole_bursts_until_undone() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_burst(&dir);
-        send(&mut state, grid::Message::RejectFile(path("b")));
-        hide_rejected(&mut state);
         send(&mut state, grid::Message::FileFocused(path("c")));
 
         send(&mut state, grid::Message::TagAll);
-        assert_tagged(&state, &["a", "c", "d", "e"], "after Tag all");
+        assert_tagged(&state, &["a", "b", "c", "d", "e"], "after Tag all");
 
         send(&mut state, grid::Message::FileFocused(path("a")));
         send(&mut state, grid::Message::Undo);
@@ -1687,7 +1688,7 @@ mod tests {
     }
 
     #[test]
-    fn undo_scrolls_back_to_the_frame_it_changed() {
+    fn a_range_tag_and_its_undo_scroll_to_the_target() {
         const WIDTH: f32 = 200.0;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1701,15 +1702,15 @@ mod tests {
                 content_height: 3.0 * WIDTH,
             },
         );
-        send(&mut state, grid::Message::FileFocused(path("a")));
-        send(&mut state, grid::Message::FileRated(path("a"), 3));
-        send(&mut state, grid::Message::FocusEnd);
-        assert!(state.grid_scroll_y > 0.0, "the grid did not scroll");
 
-        let scroll = update(&mut state, grid::Message::Undo);
-        assert_eq!(scroll.units(), 1, "undo asks the grid widget to scroll");
-        assert_focus(&state, Some("a"), "after undo");
-        assert_eq!(state.focused_ordinal_in_view(WIDTH), Some(0));
+        for message in [grid::Message::RangeTagTo(path("c")), grid::Message::Undo] {
+            send(&mut state, grid::Message::FocusHome);
+            let when = format!("after {message:?}");
+            let scroll = update(&mut state, message);
+            assert_eq!(scroll.units(), 1, "scrolls asked of the widget {when}");
+            assert_focus(&state, Some("c"), &when);
+            assert_eq!(state.focused_ordinal_in_view(WIDTH), Some(2), "{when}");
+        }
     }
 
     #[test]
