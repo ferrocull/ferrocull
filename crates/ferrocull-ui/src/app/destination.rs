@@ -438,10 +438,19 @@ impl Ferrocull {
 
 #[cfg(test)]
 mod tests {
-    use ferrocull_core::media::{CaptureSettings, CaptureTime};
+    use ferrocull_core::{
+        ColorLabel,
+        ingest::{Error, Failure, Success},
+        media::{CaptureSettings, CaptureTime},
+    };
     use jiff::Timestamp;
 
-    use super::{Cell, FileCategory, Item, PathBuf, Pattern, item_to_media_file};
+    use super::{
+        super::{dispatch, tests::app},
+        Cell, FileCategory, Item, Message, PathBuf, Pattern, item_to_media_file,
+        results_to_ingest_result,
+    };
+    use crate::messages::grid;
 
     fn item(capture_settings: CaptureSettings) -> Item {
         let second = "2024-05-01T10:14:22Z"
@@ -492,5 +501,79 @@ mod tests {
     fn a_file_without_camera_tags_still_renders_a_destination() {
         let dest = rendered_dest(CaptureSettings::default());
         assert_eq!(dest, "//IMG_1234.cr3", "both tokens render empty");
+    }
+
+    #[test]
+    fn an_ingest_receives_the_rating_and_color_label() {
+        let culled = Item {
+            rating: 4,
+            color_label: Some(ColorLabel::Purple),
+            ..item(CaptureSettings::default())
+        };
+        let pattern = Pattern::parse("{filename}.{ext}").expect("test pattern parses");
+        let file = item_to_media_file(&culled, &pattern, &pattern, &Cell::new(0), "", None);
+        assert_eq!(file.rating, 4);
+        assert_eq!(file.color_label, Some(ColorLabel::Purple));
+    }
+
+    /// Frame `a` is ingested, `b` misses a backup copy and `c` fails outright.
+    #[test]
+    fn a_finished_ingest_settles_only_the_frames_that_fully_succeeded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let [a, b, c] = ["/src/a", "/src/b", "/src/c"].map(PathBuf::from);
+        // Undoing the last two puts the tag of `a` back.
+        for message in [
+            grid::Message::TagAll,
+            grid::Message::FileTagToggled(a.clone()),
+            grid::Message::FileTagToggled(a.clone()),
+        ] {
+            drop(dispatch(&mut state, Message::Grid(message)));
+        }
+        assert!(state.selected.iter().eq(&[0, 1, 2]), "before the ingest");
+
+        let error = |path: &PathBuf| Error::InvalidDestinationPath {
+            path: path.clone(),
+            rendered: String::new(),
+        };
+        let copied = |source: &PathBuf, backup_failures| Success {
+            source: source.clone(),
+            destination: PathBuf::from("/dest").join(source.file_name().unwrap()),
+            rendered_dest: Some(String::from("rendered")),
+            checksum: String::from("checksum"),
+            source_deleted: false,
+            backup_failures,
+        };
+        let result = results_to_ingest_result(vec![
+            Ok(copied(&a, Vec::new())),
+            Ok(copied(&b, vec![(PathBuf::from("/backup/b"), error(&b))])),
+            Err(Failure {
+                source: c.clone(),
+                destination: PathBuf::from("/dest/c"),
+                error: Box::new(error(&c)),
+            }),
+        ]);
+        drop(dispatch(&mut state, Message::IngestComplete(result)));
+
+        for when in ["after the ingest", "after undo", "after a second undo"] {
+            for (idx, item) in state.media.items().iter().enumerate() {
+                let name = item.path.display();
+                let done = item.path == a;
+                let fingerprint = item.fingerprint();
+                let stored_tag = state.metadata.load(&fingerprint, None).tagged;
+                let recorded = state.metadata.is_ingested(&fingerprint);
+                assert_eq!(item.is_ingested, done, "mark of {name} {when}");
+                assert_eq!(recorded, done, "ingest history of {name} {when}");
+                assert_eq!(state.selected.contains(&idx), !done, "tag of {name} {when}");
+                assert_eq!(stored_tag, !done, "stored tag of {name} {when}");
+            }
+            drop(dispatch(&mut state, Message::Grid(grid::Message::Undo)));
+        }
+        let failed: Vec<_> = state
+            .last_ingest_failures
+            .iter()
+            .map(|failure| (&failure.source, failure.rendered_dest.as_deref()))
+            .collect();
+        assert_eq!(failed, [(&b, Some("rendered")), (&c, None)]);
     }
 }

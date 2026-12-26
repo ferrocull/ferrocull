@@ -1294,13 +1294,15 @@ mod tests {
         ColorLabel,
         media::{CaptureTime, CullingState, Item},
     };
-    use ferrocull_devices::ScannedFile;
 
     use super::{
-        super::{Ferrocull, dispatch, tests::app},
+        super::{
+            Ferrocull, dispatch,
+            tests::{app, arrive},
+        },
         rating_desc, update,
     };
-    use crate::messages::{Message, ScanEvent, filters, grid};
+    use crate::messages::{Message, filters, grid};
 
     const REPRESENTATIVE: usize = 2;
 
@@ -1844,20 +1846,7 @@ mod tests {
 
             let when = format!("after {command:?}, arriving rated {rating}");
             send(&mut state, command);
-            let event = ScanEvent::ExifLoaded {
-                file: Box::new(ScannedFile {
-                    path: arriving.path,
-                    size: arriving.size,
-                    media_type: arriving.media_type,
-                    paired: Vec::new(),
-                    sidecars: Vec::new(),
-                    xmp_sidecar: None,
-                }),
-                capture_time: arriving.capture_time,
-                capture_settings: Box::new(arriving.capture_settings),
-                xmp: None,
-            };
-            drop(dispatch(&mut state, Message::ScanBatch(vec![event])));
+            arrive(&mut state, arriving, None);
             assert_eq!(state.media.is_visible(3), rating == 0, "shown {when}");
             assert_tagged(&state, tagged, &when);
         }

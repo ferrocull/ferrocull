@@ -2104,9 +2104,12 @@ mod tests {
         media::{CaptureSettings, CaptureTime, Item},
         metadata_store,
         persistence::MediaDatabase,
+        xmp::Metadata,
     };
+    use ferrocull_devices::ScannedFile;
 
-    use super::{ArrivalsWindow, Ferrocull};
+    use super::{ArrivalsWindow, Ferrocull, dispatch};
+    use crate::messages::{Message, ScanEvent};
 
     /// An app holding the frames `a`, `b` and `c`, in that order, with its
     /// database and caches in `dir`.
@@ -2142,6 +2145,24 @@ mod tests {
             state.media.insert(item, &state.config.params());
         }
         state
+    }
+
+    /// Delivers `item` as a scan does, with what its XMP sidecar holds.
+    pub(super) fn arrive(state: &mut Ferrocull, item: Item, xmp: Option<Metadata>) {
+        let event = ScanEvent::ExifLoaded {
+            file: Box::new(ScannedFile {
+                path: item.path,
+                size: item.size,
+                media_type: item.media_type,
+                paired: item.paired,
+                sidecars: item.sidecars,
+                xmp_sidecar: item.xmp_sidecar,
+            }),
+            capture_time: item.capture_time,
+            capture_settings: Box::new(item.capture_settings),
+            xmp,
+        };
+        drop(dispatch(state, Message::ScanBatch(vec![event])));
     }
 
     #[test]

@@ -807,6 +807,57 @@ mod tests {
         );
     }
 
+    /// Another tool can change the rating between two scans of a cached photo.
+    #[test]
+    fn an_xmp_sidecar_is_read_on_a_cache_miss_and_on_a_hit() {
+        struct WithSidecar(TestFile, PathBuf);
+
+        impl Input for WithSidecar {
+            fn path(&self) -> &Path {
+                self.0.path()
+            }
+
+            fn category(&self) -> FileCategory {
+                self.0.category()
+            }
+
+            fn xmp_sidecar(&self) -> Option<&Path> {
+                Some(&self.1)
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let cache = ThumbnailCache::open_at(dir.path().join("cache")).expect("open cache");
+        let path = dir.path().join("shot.jpg");
+        write_jpeg(&path);
+
+        for rating in [3, 5] {
+            let metadata = xmp::Metadata {
+                rating,
+                ..xmp::Metadata::default()
+            };
+            xmp::write_sidecar(&path, &metadata).expect("write sidecar");
+            let file = WithSidecar(
+                TestFile { path: path.clone() },
+                xmp::sidecar_path_for(&path),
+            );
+
+            let ratings = Mutex::new(Vec::new());
+            run(vec![file], 256, Some(&cache), |event| {
+                if let Event::ExifLoaded { xmp, .. } = event {
+                    let read = xmp.map(|found| found.rating);
+                    ratings.lock().expect("lock recorder").push(read);
+                }
+            });
+            let ratings = ratings.into_inner().expect("unwrap recorder");
+            assert_eq!(ratings, [Some(rating)]);
+
+            let key = cache::cache_key_from_disk(&path).expect("derive key");
+            let cached = cache.load(&key).expect("read cache").is_some();
+            assert!(cached, "without an entry the second scan is no hit");
+        }
+    }
+
     #[test]
     fn cache_hit_recovers_capture_settings() {
         let dir = tempfile::tempdir().expect("create tempdir");
