@@ -20,9 +20,9 @@ pub(crate) struct FileWindow<'a> {
 }
 
 impl<'a> FileWindow<'a> {
-    /// `head` is what was already read from the start of `file`. Holds at most
-    /// `limit` bytes, and always the last half of that; `limit` is at least
-    /// twice [`CHUNK_SIZE`].
+    /// `head` is what was already read from the start of `file`.
+    /// [`Self::read_chunk`] holds at most `limit` bytes, and keeps the last half
+    /// of that when it drops any; `limit` is at least twice [`CHUNK_SIZE`].
     pub(crate) const fn new(head: Vec<u8>, file: &'a mut File, limit: usize) -> Self {
         Self {
             file,
@@ -45,13 +45,21 @@ impl<'a> FileWindow<'a> {
         self.start + self.data.len()
     }
 
+    /// Take memory for all that the window may hold in one allocation. The
+    /// system backs only the pages that are written, and gets them all back
+    /// when it is freed, while the allocator keeps some of what is freed as a
+    /// buffer grows step by step.
+    pub(crate) fn reserve_all(&mut self) -> io::Result<()> {
+        self.data
+            .try_reserve_exact(self.limit.saturating_sub(self.data.len()))?;
+        Ok(())
+    }
+
     /// Add the next bytes of the file, dropping the first half if they would
     /// not fit. Returns false at the end of the file.
     pub(crate) fn read_chunk(&mut self) -> io::Result<bool> {
         if self.data.len() + CHUNK_SIZE > self.limit {
-            let dropped = self.data.len() - self.limit.div_ceil(2);
-            self.data.drain(..dropped);
-            self.start += dropped;
+            self.drop_before(self.end() - self.limit.div_ceil(2));
         }
         if self.data.capacity() - self.data.len() < CHUNK_SIZE {
             let more = self.data.len().max(CHUNK_SIZE);
@@ -87,11 +95,9 @@ impl<'a> FileWindow<'a> {
     /// place of what is, after which [`Self::read_chunk`] continues from there.
     pub(crate) fn bytes(&mut self, range: Range<usize>) -> io::Result<&[u8]> {
         if !self.holds(&range) {
-            self.data = Vec::new();
+            self.restart_at(range.start)?;
             self.data.try_reserve_exact(range.len())?;
             self.data.resize(range.len(), 0);
-            self.start = range.start;
-            self.file.seek(SeekFrom::Start(range.start as u64))?;
             self.file.read_exact(&mut self.data)?;
         }
         Ok(&self.data[range.start - self.start..range.end - self.start])
@@ -137,6 +143,18 @@ mod tests {
             assert_eq!(window.data(), &content[window.start()..window.end()]);
         }
         assert_eq!(window.end(), content.len());
+    }
+
+    #[test]
+    fn a_window_that_took_its_memory_keeps_to_it() {
+        let (_, mut file) = numbered(5 * CHUNK_SIZE);
+        let limit = 2 * CHUNK_SIZE;
+        let mut window = FileWindow::new(vec![0; 1000], &mut file, limit);
+        window.reserve_all().expect("reserve");
+        let taken = window.data.as_ptr();
+        while window.read_chunk().expect("read chunk") {}
+        assert_eq!(window.data.capacity(), limit);
+        assert_eq!(window.data.as_ptr(), taken);
     }
 
     #[test]

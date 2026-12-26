@@ -11,10 +11,10 @@ use std::sync::{Condvar, Mutex};
 pub(crate) const GIB: usize = 1024 * 1024 * 1024;
 
 /// What the thread that decodes a file holds of it: a window of a RAW file
-/// searched past its head, an embedded JPEG too large for that window, and the
-/// file or embedded JPEG that a preview is made from. Photos that a scan queues for decoding must
-/// not take from it: they would hold memory that decode threads wait for, and
-/// need those threads to release it. Fits two of the largest photos.
+/// searched past its head, an embedded JPEG that this window does not hold, and
+/// any file that a preview is made from. Photos that a scan queues for decoding
+/// must not take from it: they would hold memory that decode threads wait for,
+/// and need those threads to release it. Fits two of the largest photos.
 pub(crate) static FILE_BODIES: MemoryBudget = MemoryBudget::new(GIB);
 
 /// Pixels of images decoded at full size, with the buffers of the decoder, and
