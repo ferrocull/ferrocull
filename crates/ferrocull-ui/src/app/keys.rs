@@ -1,3 +1,10 @@
+//! Keyboard shortcuts. Each one names the exact modifiers it needs, so a chord
+//! that is not listed does nothing. Esc alone ignores them: it closes things,
+//! and must do so whatever is held.
+//!
+//! `AltGr` with an arrow, F1 or another named key still acts as the bare key:
+//! where it is not Option, the press reports no modifier that would tell.
+
 use std::path::PathBuf;
 
 use ferrocull_core::ColorLabel;
@@ -8,6 +15,19 @@ use iced::{
 
 use super::{Ferrocull, Modal, ViewMode};
 use crate::messages::{Message, compare, grid, preview, settings};
+
+const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.union(Modifiers::SHIFT);
+
+/// How `AltGr` arrives when it types a character. macOS types with Option.
+/// Windows usually reports no modifier for it, but can report Ctrl+Alt. Linux
+/// never reports one, so there is nothing to set aside.
+const ALT_GR: Modifiers = if cfg!(target_os = "macos") {
+    Modifiers::ALT
+} else if cfg!(target_os = "windows") {
+    Modifiers::CTRL.union(Modifiers::ALT)
+} else {
+    Modifiers::NONE
+};
 
 impl Ferrocull {
     pub(super) fn handle_key_press(
@@ -41,73 +61,83 @@ impl Ferrocull {
 
         match key {
             Key::Named(named) => self.handle_named_key(*named, modifiers),
-            Key::Character(c) => self.handle_character_key(c, modified_key, modifiers),
+            Key::Character(c) => self.handle_character_key(key, c, modified_key, modifiers),
             Key::Unidentified => Task::none(),
         }
     }
 
     fn handle_named_key(&mut self, key: Named, modifiers: Modifiers) -> Task<Message> {
-        let message = match (&self.view_mode, key) {
-            (ViewMode::Grid, Named::ArrowRight) if modifiers.shift() => {
+        let message = match (&self.view_mode, modifiers, key) {
+            (ViewMode::Grid, Modifiers::SHIFT, Named::ArrowRight) => {
                 Message::Grid(grid::Message::ExtendFocus(grid::Direction::Right))
             }
-            (ViewMode::Grid, Named::ArrowLeft) if modifiers.shift() => {
+            (ViewMode::Grid, Modifiers::SHIFT, Named::ArrowLeft) => {
                 Message::Grid(grid::Message::ExtendFocus(grid::Direction::Left))
             }
-            (ViewMode::Grid, Named::ArrowDown) if modifiers.shift() => {
+            (ViewMode::Grid, Modifiers::SHIFT, Named::ArrowDown) => {
                 Message::Grid(grid::Message::ExtendFocus(grid::Direction::Down))
             }
-            (ViewMode::Grid, Named::ArrowUp) if modifiers.shift() => {
+            (ViewMode::Grid, Modifiers::SHIFT, Named::ArrowUp) => {
                 Message::Grid(grid::Message::ExtendFocus(grid::Direction::Up))
             }
-            (ViewMode::Grid, Named::ArrowRight) => Message::Grid(grid::Message::FocusNext),
-            (ViewMode::Grid, Named::ArrowLeft) => Message::Grid(grid::Message::FocusPrev),
-            (ViewMode::Grid, Named::ArrowDown) => Message::Grid(grid::Message::FocusDown),
-            (ViewMode::Grid, Named::ArrowUp) => Message::Grid(grid::Message::FocusUp),
-            (ViewMode::Grid, Named::PageDown) => Message::Grid(grid::Message::FocusPageDown),
-            (ViewMode::Grid, Named::PageUp) => Message::Grid(grid::Message::FocusPageUp),
-            (ViewMode::Grid, Named::Home) => Message::Grid(grid::Message::FocusHome),
-            (ViewMode::Grid, Named::End) => Message::Grid(grid::Message::FocusEnd),
-            (ViewMode::Grid, Named::Space | Named::Enter) => {
+            (ViewMode::Grid, Modifiers::NONE, Named::ArrowRight) => {
+                Message::Grid(grid::Message::FocusNext)
+            }
+            (ViewMode::Grid, Modifiers::NONE, Named::ArrowLeft) => {
+                Message::Grid(grid::Message::FocusPrev)
+            }
+            (ViewMode::Grid, Modifiers::NONE, Named::ArrowDown) => {
+                Message::Grid(grid::Message::FocusDown)
+            }
+            (ViewMode::Grid, Modifiers::NONE, Named::ArrowUp) => {
+                Message::Grid(grid::Message::FocusUp)
+            }
+            (ViewMode::Grid, Modifiers::NONE, Named::PageDown) => {
+                Message::Grid(grid::Message::FocusPageDown)
+            }
+            (ViewMode::Grid, Modifiers::NONE, Named::PageUp) => {
+                Message::Grid(grid::Message::FocusPageUp)
+            }
+            (ViewMode::Grid, Modifiers::NONE, Named::Home) => {
+                Message::Grid(grid::Message::FocusHome)
+            }
+            (ViewMode::Grid, Modifiers::NONE, Named::End) => Message::Grid(grid::Message::FocusEnd),
+            (ViewMode::Grid, Modifiers::NONE | Modifiers::SHIFT, Named::Space)
+            | (ViewMode::Grid, Modifiers::NONE, Named::Enter) => {
                 let Some(idx) = self.focused_index else {
                     return Task::none();
                 };
                 Message::Grid(grid::Message::OpenPreview(idx))
             }
-            (ViewMode::Grid, Named::Escape) => {
+            (ViewMode::Grid, _, Named::Escape) => {
                 self.focused_index = None;
                 return Task::none();
             }
 
-            (
-                ViewMode::Preview(_) | ViewMode::Compare(_),
-                Named::ArrowRight | Named::ArrowLeft | Named::ArrowDown | Named::ArrowUp,
-            ) if modifiers.alt() => return Task::none(),
-
-            (ViewMode::Preview(_), Named::ArrowRight | Named::ArrowDown) => {
+            (ViewMode::Preview(_), Modifiers::NONE, Named::ArrowRight | Named::ArrowDown) => {
                 Message::Preview(preview::Message::Next)
             }
-            (ViewMode::Preview(_), Named::ArrowLeft | Named::ArrowUp) => {
+            (ViewMode::Preview(_), Modifiers::NONE, Named::ArrowLeft | Named::ArrowUp) => {
                 Message::Preview(preview::Message::Prev)
             }
-            (ViewMode::Preview(_), Named::Escape) => Message::Preview(preview::Message::Close),
+            (ViewMode::Preview(_), _, Named::Escape) => Message::Preview(preview::Message::Close),
 
             // Arrows always move the candidate pane; the select stays as the
             // reference.
-            (ViewMode::Compare(_), Named::ArrowRight | Named::ArrowDown) => {
+            (ViewMode::Compare(_), Modifiers::NONE, Named::ArrowRight | Named::ArrowDown) => {
                 Message::Compare(compare::Message::CandidateNext)
             }
-            (ViewMode::Compare(_), Named::ArrowLeft | Named::ArrowUp) => {
+            (ViewMode::Compare(_), Modifiers::NONE, Named::ArrowLeft | Named::ArrowUp) => {
                 Message::Compare(compare::Message::CandidatePrev)
             }
-            (ViewMode::Compare(cmp), Named::Tab) => {
+            (ViewMode::Compare(cmp), Modifiers::NONE | Modifiers::SHIFT, Named::Tab) => {
                 let other_pane = match cmp.active_pane {
                     compare::Pane::Select => compare::Pane::Candidate,
                     compare::Pane::Candidate => compare::Pane::Select,
                 };
                 Message::Compare(compare::Message::ActivePaneChanged(other_pane))
             }
-            (ViewMode::Compare(_), Named::Escape) => Message::Compare(compare::Message::Exit),
+            (ViewMode::Compare(_), _, Named::Escape) => Message::Compare(compare::Message::Exit),
 
             _ => return Task::none(),
         };
@@ -116,6 +146,7 @@ impl Ferrocull {
 
     fn handle_character_key(
         &self,
+        key: &Key,
         c: &str,
         modified_key: &Key,
         modifiers: Modifiers,
@@ -123,23 +154,33 @@ impl Ferrocull {
         let Some(letter) = c.chars().next().map(|ch| ch.to_ascii_lowercase()) else {
             return Task::none();
         };
+        let typed = match modified_key {
+            Key::Character(m) => m.chars().next(),
+            _ => None,
+        };
 
         // Digits and +/- are matched on what the press typed, not on the base
         // key: classic AZERTY puts digits behind Shift, 6 and 8 on the '-' and
         // '_' keys. On QWERTY Shift+1 types '!', which is no digit, so it falls
         // through to the letters below.
-        let typed = match modified_key {
-            Key::Character(m) => m.chars().next(),
-            _ => None,
-        };
-        match typed {
-            Some('+' | '=') => return self.action_on_target(grid::Message::FileTagged, false),
-            Some('-' | '_') => return self.action_on_target(grid::Message::FileUntagged, false),
-            // With Alt too, Photo Mechanic selects by rating, which Ferrocull
-            // cannot do yet.
-            Some('0'..='7') if modifiers.command() && modifiers.alt() => return Task::none(),
+        match (
+            chord_beyond_typing(key, modified_key, modifiers, ALT_GR),
+            typed,
+        ) {
+            // Photo Mechanic tags with and without Cmd / Ctrl.
+            (Modifiers::NONE | Modifiers::COMMAND, Some('+' | '=')) => {
+                return self.action_on_target(grid::Message::FileTagged, false);
+            }
+            (Modifiers::NONE | Modifiers::COMMAND, Some('-' | '_')) => {
+                return self.action_on_target(grid::Message::FileUntagged, false);
+            }
+            _ => {}
+        }
+        // Digits do not set AltGr aside: Ctrl+Alt+digit selects by rating in
+        // Photo Mechanic, which Ferrocull cannot do yet, so it must stay unused.
+        match (modifiers.difference(Modifiers::SHIFT), typed) {
             // Cmd+0-7 (Mac) / Ctrl+0-7 (Win/Linux): color label
-            Some(digit @ '0'..='7') if modifiers.command() => {
+            (Modifiers::COMMAND, Some(digit @ '0'..='7')) => {
                 let label = ColorLabel::try_from(digit as u8 - b'0').ok();
                 return self
                     .action_on_target(|path| grid::Message::FileColorLabelSet(path, label), false);
@@ -148,7 +189,11 @@ impl Ferrocull {
             // where unmodified digits set the color class (Ferrocull matches
             // PM shortcuts; this is one of the exceptions recorded in
             // docs/solutions/conventions/photo-mechanic-vocabulary-and-shortcuts.md).
-            Some(digit @ '0'..='5') if !modifiers.alt() => {
+            // Control+0-5 is Photo Mechanic's own star rating on a Mac.
+            (chord, Some(digit @ '0'..='5'))
+                if chord == Modifiers::NONE
+                    || (cfg!(target_os = "macos") && chord == Modifiers::CTRL) =>
+            {
                 #[expect(
                     clippy::cast_possible_wrap,
                     reason = "'0'..='5' yields 0..=5, well within i8 range"
@@ -160,12 +205,17 @@ impl Ferrocull {
             _ => {}
         }
 
-        if modifiers.command() {
-            handle_command_chord(letter, modifiers.shift())
-        } else if modifiers.alt() || modifiers.shift() || modifiers.logo() {
-            Task::none()
-        } else {
-            self.handle_unmodified_char(letter)
+        // AltGr+T is not T, nor AltGr+Ctrl+A Ctrl+A. Linux and Windows report no
+        // modifier for AltGr, so only the typed character tells. On a Mac Option
+        // is reported, and Cmd may change the letter a layout types.
+        let types_its_letter = cfg!(target_os = "macos")
+            || typed.and_then(|ch| ch.to_lowercase().next()) == Some(letter);
+        if !types_its_letter {
+            return Task::none();
+        }
+        match modifiers {
+            Modifiers::NONE => self.handle_unmodified_char(letter),
+            _ => handle_command_chord(letter, modifiers),
         }
     }
 
@@ -239,28 +289,45 @@ impl Ferrocull {
     }
 }
 
-/// Whether the press opens or closes the shortcut overlay: `?` or F1, but not
-/// Ctrl+Shift+F1, which is not bound.
+/// Whether the press opens or closes the shortcut overlay: `?`, F1 or Shift+F1.
 fn toggles_shortcuts(key: &Key, modified_key: &Key, modifiers: Modifiers) -> bool {
-    match key {
-        Key::Named(Named::F1) => !(modifiers.command() && modifiers.shift()),
+    match (key, modified_key) {
+        (Key::Named(Named::F1), _) => matches!(modifiers, Modifiers::NONE | Modifiers::SHIFT),
         // `?` is matched on the modified key: it lives on a different physical
         // key per layout (Shift+/ on QWERTY, Shift+, on AZERTY, ...), and only
         // the modified key resolves what the press actually typed.
-        _ => matches!(modified_key, Key::Character(c) if c == "?"),
+        (_, Key::Character(typed)) if typed == "?" => {
+            chord_beyond_typing(key, modified_key, modifiers, ALT_GR) == Modifiers::NONE
+        }
+        _ => false,
+    }
+}
+
+/// The modifiers held beyond those that typed the character. Shift only picks
+/// the character. `alt_gr` counts as typing when it is all that is held and the
+/// press typed something else than its base key.
+fn chord_beyond_typing(
+    key: &Key,
+    modified_key: &Key,
+    modifiers: Modifiers,
+    alt_gr: Modifiers,
+) -> Modifiers {
+    let chord = modifiers.difference(Modifiers::SHIFT);
+    if chord == alt_gr && modified_key != key {
+        Modifiers::NONE
+    } else {
+        chord
     }
 }
 
 /// Cmd (Mac) / Ctrl (Win/Linux) chords, the same in every view mode.
-fn handle_command_chord(letter: char, shift: bool) -> Task<Message> {
-    let message = match letter {
-        'a' => Message::Grid(grid::Message::TagAll),
-        'd' => Message::Grid(grid::Message::UntagAll),
-        // Ctrl+Shift+Z redoes; plain Ctrl+Z undoes.
-        'z' if shift => Message::Grid(grid::Message::Redo),
-        'z' => Message::Grid(grid::Message::Undo),
-        'y' => Message::Grid(grid::Message::Redo),
-        ',' => Message::Settings(settings::Message::Open),
+fn handle_command_chord(letter: char, modifiers: Modifiers) -> Task<Message> {
+    let message = match (modifiers, letter) {
+        (Modifiers::COMMAND, 'a') => Message::Grid(grid::Message::TagAll),
+        (Modifiers::COMMAND, 'd') => Message::Grid(grid::Message::UntagAll),
+        (Modifiers::COMMAND, 'z') => Message::Grid(grid::Message::Undo),
+        (COMMAND_SHIFT, 'z') | (Modifiers::COMMAND, 'y') => Message::Grid(grid::Message::Redo),
+        (Modifiers::COMMAND, ',') => Message::Settings(settings::Message::Open),
         _ => return Task::none(),
     };
     Task::done(message)
@@ -276,6 +343,7 @@ mod tests {
     use super::super::{
         CompareState, Ferrocull, Modal, PreviewState, SettingsState, ViewMode, tests::app,
     };
+    use super::chord_beyond_typing;
     use crate::{messages::compare, widgets::ViewState};
 
     /// A key as iced reports it: the key without modifiers, the key the
@@ -334,6 +402,10 @@ mod tests {
         })
     }
 
+    fn every_view() -> [ViewMode; 3] {
+        [ViewMode::Grid, preview(0), compare(compare::Pane::Select)]
+    }
+
     /// The messages a key press publishes, in order.
     fn press(state: &mut Ferrocull, press: &Press) -> Vec<String> {
         let task = state.handle_key_press(&press.key, &press.modified_key, press.modifiers);
@@ -364,15 +436,37 @@ mod tests {
         }
     }
 
-    /// `cases`, each pressed with `held` on top of its own modifiers.
-    fn also_holding<const N: usize>(
-        held: Modifiers,
-        cases: [(Press, &'static [&'static str]); N],
-    ) -> [(Press, &'static [&'static str]); N] {
-        cases.map(|(press, expected)| {
-            let modifiers = press.modifiers | held;
-            (press.holding(modifiers), expected)
-        })
+    /// Every set of modifiers a press can hold.
+    fn all_modifiers() -> impl Iterator<Item = Modifiers> {
+        let either = |modifier| [Modifiers::NONE, modifier];
+        either(Modifiers::SHIFT)
+            .into_iter()
+            .flat_map(move |held| either(Modifiers::CTRL).map(|m| held | m))
+            .flat_map(move |held| either(Modifiers::ALT).map(|m| held | m))
+            .flat_map(move |held| either(Modifiers::LOGO).map(|m| held | m))
+    }
+
+    /// The modifiers a key is bound with, and the messages each publishes.
+    type Bound<'a> = &'a [(Modifiers, &'a [&'a str])];
+
+    /// Each key pressed with every set of modifiers: the listed ones publish
+    /// their messages, all others publish nothing.
+    #[track_caller]
+    fn assert_bound_only<const N: usize>(state: &mut Ferrocull, keys: [(Press, Bound); N]) {
+        for (key, bound) in keys {
+            for held in all_modifiers() {
+                let expected = bound
+                    .iter()
+                    .find(|(modifiers, _)| *modifiers == held)
+                    .map_or([].as_slice(), |(_, messages)| *messages);
+                let case = Press {
+                    key: key.key.clone(),
+                    modified_key: key.modified_key.clone(),
+                    modifiers: held,
+                };
+                assert_presses(state, [(case, expected)]);
+            }
+        }
     }
 
     #[test]
@@ -385,64 +479,54 @@ mod tests {
         );
 
         state.focused_index = Some(1);
+        let plain = Modifiers::NONE;
         let shift = Modifiers::SHIFT;
-        for held in [Modifiers::empty(), Modifiers::COMMAND, Modifiers::ALT] {
-            assert_presses(
-                &mut state,
-                also_holding(
-                    held,
-                    [
-                        (named(Named::ArrowRight), &["Grid(FocusNext)"]),
-                        (named(Named::ArrowLeft), &["Grid(FocusPrev)"]),
-                        (named(Named::ArrowDown), &["Grid(FocusDown)"]),
-                        (named(Named::ArrowUp), &["Grid(FocusUp)"]),
-                        (
-                            named(Named::ArrowRight).holding(shift),
-                            &["Grid(ExtendFocus(Right))"],
-                        ),
-                        (
-                            named(Named::ArrowLeft).holding(shift),
-                            &["Grid(ExtendFocus(Left))"],
-                        ),
-                        (
-                            named(Named::ArrowDown).holding(shift),
-                            &["Grid(ExtendFocus(Down))"],
-                        ),
-                        (
-                            named(Named::ArrowUp).holding(shift),
-                            &["Grid(ExtendFocus(Up))"],
-                        ),
-                        (named(Named::PageDown), &["Grid(FocusPageDown)"]),
-                        (named(Named::PageUp), &["Grid(FocusPageUp)"]),
-                        (named(Named::Home), &["Grid(FocusHome)"]),
-                        (named(Named::End), &["Grid(FocusEnd)"]),
-                        (named(Named::Space), &["Grid(OpenPreview(1))"]),
-                        (named(Named::Enter), &["Grid(OpenPreview(1))"]),
-                        (named(Named::Tab), &[]),
-                        (named(Named::F1), &["ToggleShortcuts"]),
-                    ],
-                ),
-            );
-        }
-        assert_presses(
+        assert_bound_only(
             &mut state,
             [
                 (
-                    named(Named::Space).holding(shift),
-                    &["Grid(OpenPreview(1))"],
+                    named(Named::ArrowRight),
+                    &[
+                        (plain, &["Grid(FocusNext)"]),
+                        (shift, &["Grid(ExtendFocus(Right))"]),
+                    ],
                 ),
-                (named(Named::F1).holding(shift), &["ToggleShortcuts"]),
+                (
+                    named(Named::ArrowLeft),
+                    &[
+                        (plain, &["Grid(FocusPrev)"]),
+                        (shift, &["Grid(ExtendFocus(Left))"]),
+                    ],
+                ),
+                (
+                    named(Named::ArrowDown),
+                    &[
+                        (plain, &["Grid(FocusDown)"]),
+                        (shift, &["Grid(ExtendFocus(Down))"]),
+                    ],
+                ),
+                (
+                    named(Named::ArrowUp),
+                    &[
+                        (plain, &["Grid(FocusUp)"]),
+                        (shift, &["Grid(ExtendFocus(Up))"]),
+                    ],
+                ),
+                (named(Named::PageDown), &[(plain, &["Grid(FocusPageDown)"])]),
+                (named(Named::PageUp), &[(plain, &["Grid(FocusPageUp)"])]),
+                (named(Named::Home), &[(plain, &["Grid(FocusHome)"])]),
+                (named(Named::End), &[(plain, &["Grid(FocusEnd)"])]),
+                (
+                    named(Named::Space),
+                    &[
+                        (plain, &["Grid(OpenPreview(1))"]),
+                        (shift, &["Grid(OpenPreview(1))"]),
+                    ],
+                ),
+                (named(Named::Enter), &[(plain, &["Grid(OpenPreview(1))"])]),
+                (named(Named::Tab), &[]),
             ],
         );
-    }
-
-    #[test]
-    fn escape_clears_the_grid_focus() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app(&dir);
-        state.focused_index = Some(1);
-        assert_presses(&mut state, [(named(Named::Escape), &[])]);
-        assert_eq!(state.focused_index, None);
     }
 
     #[test]
@@ -458,14 +542,6 @@ mod tests {
                 (named(Named::ArrowDown), &["Preview(Next)"]),
                 (named(Named::ArrowLeft), &["Preview(Prev)"]),
                 (named(Named::ArrowUp), &["Preview(Prev)"]),
-                (
-                    named(Named::ArrowRight).holding(Modifiers::SHIFT),
-                    &["Preview(Next)"],
-                ),
-                (
-                    named(Named::ArrowRight).holding(Modifiers::COMMAND),
-                    &["Preview(Next)"],
-                ),
                 (named(Named::PageDown), &[]),
                 (named(Named::Home), &[]),
                 (named(Named::Space), &[]),
@@ -490,14 +566,6 @@ mod tests {
                 (named(Named::ArrowDown), &["Compare(CandidateNext)"]),
                 (named(Named::ArrowLeft), &["Compare(CandidatePrev)"]),
                 (named(Named::ArrowUp), &["Compare(CandidatePrev)"]),
-                (
-                    named(Named::ArrowUp).holding(Modifiers::SHIFT),
-                    &["Compare(CandidatePrev)"],
-                ),
-                (
-                    named(Named::ArrowUp).holding(Modifiers::COMMAND),
-                    &["Compare(CandidatePrev)"],
-                ),
                 (named(Named::PageUp), &[]),
                 (named(Named::End), &[]),
                 (named(Named::Enter), &[]),
@@ -657,11 +725,7 @@ mod tests {
                 (shifted(",", "?"), &["ToggleShortcuts"]),
                 (
                     shifted("/", "?").holding(Modifiers::COMMAND | Modifiers::SHIFT),
-                    &["ToggleShortcuts"],
-                ),
-                (
-                    shifted("/", "?").holding(Modifiers::ALT | Modifiers::SHIFT),
-                    &["ToggleShortcuts"],
+                    &[],
                 ),
             ],
         );
@@ -672,34 +736,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
         let command = Modifiers::COMMAND;
-        for view_mode in [
-            ViewMode::Grid,
-            preview(0),
-            compare(compare::Pane::Candidate),
-        ] {
+        for view_mode in every_view() {
             state.view_mode = view_mode;
             assert_presses(
                 &mut state,
                 [
-                    (character("a").holding(command), &["Grid(TagAll)"]),
-                    (character("d").holding(command), &["Grid(UntagAll)"]),
                     (character("z").holding(command), &["Grid(Undo)"]),
                     (
                         shifted("z", "Z").holding(command | Modifiers::SHIFT),
                         &["Grid(Redo)"],
                     ),
-                    (
-                        character("z").holding(command | Modifiers::ALT),
-                        &["Grid(Undo)"],
-                    ),
-                    (character("y").holding(command), &["Grid(Redo)"]),
-                    (
-                        shifted("a", "A").holding(command | Modifiers::SHIFT),
-                        &["Grid(TagAll)"],
-                    ),
-                    (character(",").holding(command), &["Settings(Open)"]),
-                    (character("t").holding(command), &[]),
-                    (character("h").holding(command), &[]),
+                ],
+            );
+            assert_bound_only(
+                &mut state,
+                [
+                    (character("a"), &[(command, &["Grid(TagAll)"])]),
+                    (character("d"), &[(command, &["Grid(UntagAll)"])]),
+                    (character("y"), &[(command, &["Grid(Redo)"])]),
+                    (character(","), &[(command, &["Settings(Open)"])]),
                 ],
             );
         }
@@ -745,94 +800,250 @@ mod tests {
     }
 
     #[test]
-    fn alt_arrows_do_nothing_in_full_screen_views() {
+    fn full_screen_views_step_on_bare_arrows_only() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
-        for view_mode in [preview(1), compare(compare::Pane::Candidate)] {
-            state.view_mode = view_mode;
-            assert_presses(
-                &mut state,
-                also_holding(
-                    Modifiers::ALT,
-                    [
-                        (named(Named::ArrowRight), &[]),
-                        (named(Named::ArrowDown), &[]),
-                        (named(Named::ArrowLeft), &[]),
-                        (named(Named::ArrowUp), &[]),
+        let plain = Modifiers::NONE;
+        state.view_mode = preview(1);
+        assert_bound_only(
+            &mut state,
+            [
+                (named(Named::ArrowRight), &[(plain, &["Preview(Next)"])]),
+                (named(Named::ArrowDown), &[(plain, &["Preview(Next)"])]),
+                (named(Named::ArrowLeft), &[(plain, &["Preview(Prev)"])]),
+                (named(Named::ArrowUp), &[(plain, &["Preview(Prev)"])]),
+            ],
+        );
+
+        state.view_mode = compare(compare::Pane::Candidate);
+        assert_bound_only(
+            &mut state,
+            [
+                (
+                    named(Named::ArrowRight),
+                    &[(plain, &["Compare(CandidateNext)"])],
+                ),
+                (
+                    named(Named::ArrowDown),
+                    &[(plain, &["Compare(CandidateNext)"])],
+                ),
+                (
+                    named(Named::ArrowLeft),
+                    &[(plain, &["Compare(CandidatePrev)"])],
+                ),
+                (
+                    named(Named::ArrowUp),
+                    &[(plain, &["Compare(CandidatePrev)"])],
+                ),
+                (
+                    named(Named::Tab),
+                    &[
+                        (plain, &["Compare(ActivePaneChanged(Select))"]),
+                        (Modifiers::SHIFT, &["Compare(ActivePaneChanged(Select))"]),
                     ],
                 ),
+            ],
+        );
+    }
+
+    #[test]
+    fn f1_opens_the_shortcuts_bare_or_with_shift() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for view_mode in every_view() {
+            state.view_mode = view_mode;
+            assert_bound_only(
+                &mut state,
+                [(
+                    named(Named::F1),
+                    &[
+                        (Modifiers::NONE, &["ToggleShortcuts"]),
+                        (Modifiers::SHIFT, &["ToggleShortcuts"]),
+                    ],
+                )],
             );
         }
     }
 
     #[test]
-    fn command_shift_f1_does_nothing_in_any_view() {
+    fn escape_closes_whatever_is_held() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
-        for view_mode in [
-            ViewMode::Grid,
-            preview(0),
-            compare(compare::Pane::Candidate),
-        ] {
+        for held in all_modifiers() {
+            state.view_mode = ViewMode::Grid;
+            state.focused_index = Some(1);
+            assert_presses(&mut state, [(named(Named::Escape).holding(held), &[])]);
+            assert_eq!(state.focused_index, None, "{held:?}");
+
+            state.view_mode = preview(0);
+            assert_presses(
+                &mut state,
+                [(named(Named::Escape).holding(held), &["Preview(Close)"])],
+            );
+            state.view_mode = compare(compare::Pane::Candidate);
+            assert_presses(
+                &mut state,
+                [(named(Named::Escape).holding(held), &["Compare(Exit)"])],
+            );
+        }
+    }
+
+    #[test]
+    fn bare_letters_act_without_modifiers_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        for view_mode in every_view() {
+            state.view_mode = view_mode;
+            for letter in ["t", "x", "h", "v", "b", "i", "o", "g", "l"] {
+                for held in all_modifiers().filter(|held| *held != Modifiers::NONE) {
+                    assert_presses(&mut state, [(character(letter).holding(held), &[])]);
+                }
+            }
+            for held in all_modifiers().filter(|held| {
+                ![
+                    Modifiers::NONE,
+                    Modifiers::COMMAND,
+                    Modifiers::COMMAND | Modifiers::SHIFT,
+                ]
+                .contains(held)
+            }) {
+                assert_presses(&mut state, [(character("z").holding(held), &[])]);
+            }
+            let caps_lock_t = shifted("t", "T").holding(Modifiers::NONE);
+            assert_presses(
+                &mut state,
+                [(caps_lock_t, &[r#"Grid(FileTagToggled("/src/a"))"#])],
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_letter_key_typing_another_character_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        for view_mode in every_view() {
             state.view_mode = view_mode;
             assert_presses(
                 &mut state,
                 [
+                    (shifted("t", "\u{167}").holding(Modifiers::NONE), &[]),
+                    (shifted("a", "\u{e6}").holding(Modifiers::COMMAND), &[]),
+                    (shifted("z", "\u{ab}").holding(Modifiers::COMMAND), &[]),
+                ],
+            );
+        }
+    }
+
+    /// The chord each platform reports for `AltGr` types `?`; the others do not.
+    #[test]
+    fn alt_gr_types_a_question_mark_on_its_own_platform_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let opens = |on_platform: bool| -> &[&str] {
+            if on_platform {
+                &["ToggleShortcuts"]
+            } else {
+                &[]
+            }
+        };
+        let option = opens(cfg!(target_os = "macos"));
+        let ctrl_alt = opens(cfg!(target_os = "windows"));
+        assert_presses(
+            &mut state,
+            [
+                (shifted("q", "?").holding(Modifiers::NONE), opens(true)),
+                (shifted("q", "?").holding(Modifiers::ALT), option),
+                (
+                    shifted("/", "?").holding(Modifiers::ALT | Modifiers::SHIFT),
+                    option,
+                ),
+                (
+                    shifted("q", "?").holding(Modifiers::CTRL | Modifiers::ALT),
+                    ctrl_alt,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn typed_characters_need_their_exact_chord_in_any_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        let shift = Modifiers::SHIFT;
+        let command = Modifiers::COMMAND;
+        let tag: &[&str] = &[r#"Grid(FileTagged("/src/a"))"#];
+        let untag: &[&str] = &[r#"Grid(FileUntagged("/src/a"))"#];
+        let unrate: &[&str] = &[r#"Grid(FileRated("/src/a", 0))"#];
+        let unlabel: &[&str] = &[r#"Grid(FileColorLabelSet("/src/a", None))"#];
+        let signs = |messages| {
+            [
+                (Modifiers::NONE, messages),
+                (shift, messages),
+                (command, messages),
+                (command | shift, messages),
+            ]
+        };
+        let mut digits = vec![
+            (Modifiers::NONE, unrate),
+            (shift, unrate),
+            (command, unlabel),
+            (command | shift, unlabel),
+        ];
+        if cfg!(target_os = "macos") {
+            digits.extend([(Modifiers::CTRL, unrate), (Modifiers::CTRL | shift, unrate)]);
+        }
+        for view_mode in every_view() {
+            state.view_mode = view_mode;
+            assert_bound_only(
+                &mut state,
+                [
+                    (character("+"), &signs(tag)),
+                    (character("="), &signs(tag)),
+                    (character("-"), &signs(untag)),
+                    (character("_"), &signs(untag)),
+                    (character("0"), &digits),
                     (
-                        named(Named::F1).holding(Modifiers::COMMAND | Modifiers::SHIFT),
-                        &[],
-                    ),
-                    (
-                        named(Named::F1).holding(Modifiers::COMMAND),
-                        &["ToggleShortcuts"],
-                    ),
-                    (
-                        named(Named::F1).holding(Modifiers::SHIFT),
-                        &["ToggleShortcuts"],
+                        character("?"),
+                        &[
+                            (Modifiers::NONE, &["ToggleShortcuts"]),
+                            (shift, &["ToggleShortcuts"]),
+                        ],
                     ),
                 ],
             );
         }
     }
 
-    /// On macOS the logo key is Cmd, so `z` is left out: Cmd+Z undoes there.
+    /// The modifiers that type a character differ by platform, so the rule is
+    /// checked with each platform's own set rather than the host's.
     #[test]
-    fn logo_letters_do_nothing_in_any_view() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app(&dir);
-        state.focused_index = Some(0);
-        for view_mode in [
-            ViewMode::Grid,
-            preview(0),
-            compare(compare::Pane::Candidate),
+    fn alt_gr_that_typed_the_character_is_not_part_of_the_chord() {
+        let none = Modifiers::NONE;
+        let shift = Modifiers::SHIFT;
+        let option = Modifiers::ALT;
+        let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+        for (press, alt_gr, chord) in [
+            (shifted("/", "?"), none, none),
+            (shifted("/", "?").holding(option | shift), none, option),
+            (shifted("q", "?").holding(option), option, none),
+            (shifted("q", "?").holding(option | shift), option, none),
+            (shifted("q", "?").holding(ctrl_alt), option, ctrl_alt),
+            (shifted("q", "?").holding(ctrl_alt), ctrl_alt, none),
+            (shifted("q", "?").holding(option), ctrl_alt, option),
+            (character("+").holding(option), option, option),
+            (character("+").holding(ctrl_alt), ctrl_alt, ctrl_alt),
         ] {
-            state.view_mode = view_mode;
-            assert_presses(
-                &mut state,
-                ["t", "x", "h", "v", "b", "i", "o", "g", "l"]
-                    .map(|letter| (character(letter).holding(Modifiers::LOGO), [].as_slice())),
-            );
-        }
-    }
-
-    #[test]
-    fn signs_tag_whatever_is_held() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app(&dir);
-        state.focused_index = Some(0);
-        for held in [Modifiers::COMMAND, Modifiers::ALT] {
-            assert_presses(
-                &mut state,
-                [
-                    (
-                        character("=").holding(held),
-                        &[r#"Grid(FileTagged("/src/a"))"#],
-                    ),
-                    (
-                        character("-").holding(held),
-                        &[r#"Grid(FileUntagged("/src/a"))"#],
-                    ),
-                ],
+            assert_eq!(
+                chord_beyond_typing(&press.key, &press.modified_key, press.modifiers, alt_gr),
+                chord,
+                "{:?} typing {:?} with {:?}, AltGr as {alt_gr:?}",
+                press.key,
+                press.modified_key,
+                press.modifiers
             );
         }
     }
@@ -906,6 +1117,11 @@ mod tests {
             (
                 Modal::Shortcuts,
                 named(Named::F1).holding(Modifiers::COMMAND | Modifiers::SHIFT),
+                false,
+            ),
+            (
+                Modal::Shortcuts,
+                named(Named::F1).holding(Modifiers::COMMAND),
                 false,
             ),
             (Modal::Shortcuts, shifted("/", "?"), true),
