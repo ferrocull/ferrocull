@@ -392,6 +392,17 @@ mod tests {
         }
     }
 
+    /// `cases`, each pressed with `held` on top of its own modifiers.
+    fn also_holding<const N: usize>(
+        held: Modifiers,
+        cases: [(Press, &'static [&'static str]); N],
+    ) -> [(Press, &'static [&'static str]); N] {
+        cases.map(|(press, expected)| {
+            let modifiers = press.modifiers | held;
+            (press.holding(modifiers), expected)
+        })
+    }
+
     #[test]
     fn named_keys_move_focus_in_the_grid() {
         let dir = tempfile::tempdir().unwrap();
@@ -403,37 +414,52 @@ mod tests {
 
         state.focused_index = Some(1);
         let shift = Modifiers::SHIFT;
+        for held in [Modifiers::empty(), Modifiers::COMMAND, Modifiers::ALT] {
+            assert_presses(
+                &mut state,
+                also_holding(
+                    held,
+                    [
+                        (named(Named::ArrowRight), &["Grid(FocusNext)"]),
+                        (named(Named::ArrowLeft), &["Grid(FocusPrev)"]),
+                        (named(Named::ArrowDown), &["Grid(FocusDown)"]),
+                        (named(Named::ArrowUp), &["Grid(FocusUp)"]),
+                        (
+                            named(Named::ArrowRight).holding(shift),
+                            &["Grid(ExtendFocus(Right))"],
+                        ),
+                        (
+                            named(Named::ArrowLeft).holding(shift),
+                            &["Grid(ExtendFocus(Left))"],
+                        ),
+                        (
+                            named(Named::ArrowDown).holding(shift),
+                            &["Grid(ExtendFocus(Down))"],
+                        ),
+                        (
+                            named(Named::ArrowUp).holding(shift),
+                            &["Grid(ExtendFocus(Up))"],
+                        ),
+                        (named(Named::PageDown), &["Grid(FocusPageDown)"]),
+                        (named(Named::PageUp), &["Grid(FocusPageUp)"]),
+                        (named(Named::Home), &["Grid(FocusHome)"]),
+                        (named(Named::End), &["Grid(FocusEnd)"]),
+                        (named(Named::Space), &["Grid(OpenPreview(1))"]),
+                        (named(Named::Enter), &["Grid(OpenPreview(1))"]),
+                        (named(Named::Tab), &[]),
+                        (named(Named::F1), &["ToggleShortcuts"]),
+                    ],
+                ),
+            );
+        }
         assert_presses(
             &mut state,
             [
-                (named(Named::ArrowRight), &["Grid(FocusNext)"]),
-                (named(Named::ArrowLeft), &["Grid(FocusPrev)"]),
-                (named(Named::ArrowDown), &["Grid(FocusDown)"]),
-                (named(Named::ArrowUp), &["Grid(FocusUp)"]),
                 (
-                    named(Named::ArrowRight).holding(shift),
-                    &["Grid(ExtendFocus(Right))"],
+                    named(Named::Space).holding(shift),
+                    &["Grid(OpenPreview(1))"],
                 ),
-                (
-                    named(Named::ArrowLeft).holding(shift),
-                    &["Grid(ExtendFocus(Left))"],
-                ),
-                (
-                    named(Named::ArrowDown).holding(shift),
-                    &["Grid(ExtendFocus(Down))"],
-                ),
-                (
-                    named(Named::ArrowUp).holding(shift),
-                    &["Grid(ExtendFocus(Up))"],
-                ),
-                (named(Named::PageDown), &["Grid(FocusPageDown)"]),
-                (named(Named::PageUp), &["Grid(FocusPageUp)"]),
-                (named(Named::Home), &["Grid(FocusHome)"]),
-                (named(Named::End), &["Grid(FocusEnd)"]),
-                (named(Named::Space), &["Grid(OpenPreview(1))"]),
-                (named(Named::Enter), &["Grid(OpenPreview(1))"]),
-                (named(Named::Tab), &[]),
-                (named(Named::F1), &["ToggleShortcuts"]),
+                (named(Named::F1).holding(shift), &["ToggleShortcuts"]),
             ],
         );
     }
@@ -464,6 +490,10 @@ mod tests {
                     named(Named::ArrowRight).holding(Modifiers::SHIFT),
                     &["Preview(Next)"],
                 ),
+                (
+                    named(Named::ArrowRight).holding(Modifiers::COMMAND),
+                    &["Preview(Next)"],
+                ),
                 (named(Named::PageDown), &[]),
                 (named(Named::Home), &[]),
                 (named(Named::Space), &[]),
@@ -490,6 +520,10 @@ mod tests {
                 (named(Named::ArrowUp), &["Compare(CandidatePrev)"]),
                 (
                     named(Named::ArrowUp).holding(Modifiers::SHIFT),
+                    &["Compare(CandidatePrev)"],
+                ),
+                (
+                    named(Named::ArrowUp).holding(Modifiers::COMMAND),
                     &["Compare(CandidatePrev)"],
                 ),
                 (named(Named::PageUp), &[]),
@@ -649,6 +683,14 @@ mod tests {
                 (shifted("3", "#"), &[]),
                 (shifted("/", "?"), &["ToggleShortcuts"]),
                 (shifted(",", "?"), &["ToggleShortcuts"]),
+                (
+                    shifted("/", "?").holding(Modifiers::COMMAND | Modifiers::SHIFT),
+                    &["ToggleShortcuts"],
+                ),
+                (
+                    shifted("/", "?").holding(Modifiers::ALT | Modifiers::SHIFT),
+                    &["ToggleShortcuts"],
+                ),
             ],
         );
     }
@@ -674,7 +716,15 @@ mod tests {
                         shifted("z", "Z").holding(command | Modifiers::SHIFT),
                         &["Grid(Redo)"],
                     ),
+                    (
+                        character("z").holding(command | Modifiers::ALT),
+                        &["Grid(Undo)"],
+                    ),
                     (character("y").holding(command), &["Grid(Redo)"]),
+                    (
+                        shifted("a", "A").holding(command | Modifiers::SHIFT),
+                        &["Grid(TagAll)"],
+                    ),
                     (character(",").holding(command), &["Settings(Open)"]),
                     (character("t").holding(command), &[]),
                     (character("h").holding(command), &[]),
@@ -695,12 +745,30 @@ mod tests {
                 (shifted("x", "X"), &[]),
                 (character("t").holding(Modifiers::ALT), &[]),
                 (character("3").holding(Modifiers::ALT), &[]),
-                (
-                    character("-").holding(Modifiers::ALT),
-                    &[r#"Grid(FileUntagged("/src/a"))"#],
-                ),
             ],
         );
+    }
+
+    #[test]
+    fn signs_tag_whatever_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        for held in [Modifiers::COMMAND, Modifiers::ALT] {
+            assert_presses(
+                &mut state,
+                [
+                    (
+                        character("=").holding(held),
+                        &[r#"Grid(FileTagged("/src/a"))"#],
+                    ),
+                    (
+                        character("-").holding(held),
+                        &[r#"Grid(FileUntagged("/src/a"))"#],
+                    ),
+                ],
+            );
+        }
     }
 
     #[test]
@@ -766,7 +834,17 @@ mod tests {
             (Modal::Shortcuts, named(Named::F1), true),
             (Modal::Shortcuts, shifted("/", "?"), true),
             (Modal::Shortcuts, character("3"), false),
+            (
+                Modal::Shortcuts,
+                named(Named::Escape).holding(Modifiers::COMMAND),
+                true,
+            ),
             (settings(), named(Named::Escape), true),
+            (
+                settings(),
+                named(Named::Escape).holding(Modifiers::ALT),
+                true,
+            ),
             (settings(), named(Named::F1), false),
             (settings(), shifted("/", "?"), false),
             (settings(), named(Named::ArrowRight), false),
@@ -775,8 +853,9 @@ mod tests {
             (Modal::IngestFailures, character("x"), false),
         ] {
             state.modal = Some(modal);
-            assert_eq!(press(&mut state, &key), [""; 0], "{:?}", key.key);
-            assert_eq!(state.modal.is_none(), closes, "{:?}", key.key);
+            let name = format!("{:?} with {:?}", key.key, key.modifiers);
+            assert_eq!(press(&mut state, &key), [""; 0], "{name}");
+            assert_eq!(state.modal.is_none(), closes, "{name}");
         }
         assert_eq!(state.focused_index, Some(1));
     }
