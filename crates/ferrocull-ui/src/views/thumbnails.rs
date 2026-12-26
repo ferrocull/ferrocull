@@ -65,8 +65,7 @@ pub(crate) enum Event {
     /// The grid's laid-out content width, exactly the width the `responsive`
     /// closure lays the columns out against. A zero-height sensor carries it,
     /// so it arrives on the first layout and then only when the width itself
-    /// moved; the scrollbar gutter appearing or disappearing is one of the
-    /// changes that moves it.
+    /// moved.
     Resized(f32),
 }
 
@@ -86,9 +85,9 @@ pub(crate) const THUMBNAIL_SIZE_MIN: u32 = 150;
 pub(crate) const THUMBNAIL_SIZE_MAX: u32 = 448;
 /// Widget ID for the thumbnail scrollable — used by `snap_to` to scroll to items.
 pub(crate) const GRID_SCROLLABLE_ID: &str = "thumbnail-grid";
-/// Width of the embedded scrollbar rail. With its margin and its spacing to the
-/// content both at zero, it is also the content inset the rail takes while the
-/// content overflows: iced pads by width plus twice the margin plus the spacing.
+/// Width of the scrollbar rail, and of the strip kept free for it at the right
+/// edge of the grid. The strip is there even while the content fits and no rail
+/// shows, so the grid's width never depends on its height.
 pub(crate) const SCROLLBAR_GUTTER: f32 = 10.0;
 
 /// Rendered geometry of one grid cell: its width and the gap to the next cell,
@@ -172,16 +171,9 @@ pub(crate) fn column_range(width: f32, scale: f32) -> RangeInclusive<usize> {
 /// The nominal size that lays a grid of `width` out in `cols` columns: the
 /// first whole logical pixel strictly above the cell width that count renders
 /// at, so the ceil-fit in [`grid_metrics`] cannot read it as one column more.
-///
-/// The extra [`SCROLLBAR_GUTTER`] share per column keeps the count stable when
-/// the gutter appears or disappears, which it does at the exact-fit height where
-/// one more row of thumbnails starts or stops overflowing. Strictly above
-/// matters there: a whole-number cell-plus-share sum sits exactly on the
-/// boundary, and the f32 remainder a fractional window scale leaves in `width`
-/// tips the ceil-fit over to one column more. The test
-/// `a_nominal_holds_its_column_count_across_the_scrollbar_gutter` sweeps the
-/// widths and scale factors a real window reports and checks the count holds on
-/// both sides of that flip.
+/// Strictly above, so that a cell width that is itself a whole number does not
+/// leave the size on that boundary, where the smallest widening of the grid
+/// would add a column.
 ///
 /// The clamp only bites at the ends of [`column_range`], where the limit itself
 /// is the size that selects the count, so the result always selects `cols`.
@@ -196,7 +188,7 @@ pub(crate) fn column_range(width: f32, scale: f32) -> RangeInclusive<usize> {
 )]
 pub(crate) fn nominal_for_columns(width: f32, cols: usize) -> u32 {
     let exact = (width - spacing::SM * (cols - 1) as f32) / cols as f32;
-    clamp_thumbnail_size((exact + SCROLLBAR_GUTTER / cols as f32).floor() as u32 + 1)
+    clamp_thumbnail_size(exact.floor() as u32 + 1)
 }
 
 /// The nominal size `notches` column counts away from `current` on a grid of
@@ -770,8 +762,8 @@ pub(crate) fn thumbnail_grid<'a>(
     let group_by_date = sort_order == SortOrder::Time;
 
     // `responsive` runs at layout time, so `size.width` is the true grid area:
-    // iced has already subtracted the container's `MD` padding and, when the
-    // content overflows, the embedded scrollbar's gutter.
+    // iced has already subtracted the container's padding, which includes the
+    // scrollbar's gutter.
     let grid = responsive(move |size| {
         let (cols, cell) = grid_metrics(size.width, thumbnail_size, window_scale);
 
@@ -862,12 +854,12 @@ pub(crate) fn thumbnail_grid<'a>(
     })
     .height(Shrink);
 
-    // Setting the scrollbar's `spacing` picks the embedded rail, which insets
-    // the content by `SCROLLBAR_GUTTER`, so the `responsive` above measures
-    // the true grid width. Zero spacing keeps the gutter to the rail itself,
-    // giving cards the same `MD` gap to the rail as to the left edge. The gutter
-    // exists only while the content overflows, so at an exact-fit height the
-    // measured width can flip between passes.
+    // The container's right padding reserves `SCROLLBAR_GUTTER` on top of the
+    // `MD` gap, and the rail floats over that strip. iced's embedded rail
+    // (`Scrollbar::spacing`) insets the content only while it overflows, which
+    // never settles here: cells scale with the width, so near an exact fit the
+    // wide cells overflow, the rail's inset shrinks them until they fit, and
+    // the rail leaves again, on every frame.
     //
     // The wheel area wrapping the scrollable owns every wheel over the panel,
     // rail included, so row snapping and `Ctrl+Wheel` sizing are the only
@@ -895,7 +887,7 @@ pub(crate) fn thumbnail_grid<'a>(
                 ]
                 .width(Fill),
             )
-            .padding(spacing::MD)
+            .padding(iced::Padding::new(spacing::MD).right(spacing::MD + SCROLLBAR_GUTTER))
             .width(Fill),
         )
         .id(GRID_SCROLLABLE_ID)
@@ -907,8 +899,7 @@ pub(crate) fn thumbnail_grid<'a>(
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new()
                 .width(SCROLLBAR_GUTTER)
-                .scroller_width(SCROLLBAR_GUTTER)
-                .spacing(0),
+                .scroller_width(SCROLLBAR_GUTTER),
         ))
         .width(Fill)
         .height(Fill),
@@ -1273,13 +1264,28 @@ fn preview_icon() -> Element<'static, CellEvent> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CellGeometry, DATE_HEADER_HEIGHT, Point, RowStart, SCROLLBAR_GUTTER, THUMBNAIL_SIZE_MAX,
-        THUMBNAIL_SIZE_MIN, anchor_row, anchor_row_showing, column_range, columns_for,
-        content_height, grid_metrics, grid_width, header_block, item_at, keep_row_in_view,
-        nominal_for_columns, row_bounds, row_for_ordinal, row_in_view, row_run_spacers, row_starts,
-        step_columns, step_row, take_whole_notches, visible_row_window,
+        CellGeometry, DATE_HEADER_HEIGHT, Point, RowStart, THUMBNAIL_SIZE_MAX, THUMBNAIL_SIZE_MIN,
+        anchor_row, anchor_row_showing, column_range, columns_for, content_height, grid_metrics,
+        grid_width, header_block, item_at, keep_row_in_view, nominal_for_columns, row_bounds,
+        row_for_ordinal, row_in_view, row_run_spacers, row_starts, step_columns, step_row,
+        take_whole_notches, thumbnail_grid, visible_row_window,
     };
-    use crate::theme::spacing;
+    use std::{
+        collections::{BTreeMap, HashMap},
+        path::PathBuf,
+    };
+
+    use ferrocull_core::{
+        FileCategory,
+        media::{CaptureSettings, CaptureTime, Item, SortKey, SortOrder},
+    };
+    use iced::{
+        Font, Pixels, Renderer, Size,
+        advanced::{layout, renderer::Headless, widget::Tree},
+    };
+    use jiff::{Timestamp, civil::Date};
+
+    use crate::{media_view::TagState, theme::spacing};
 
     /// Logical grid widths and scale factors the column tests sweep. `w` is a
     /// physical width, so the logical widths handed to the layout are
@@ -1746,10 +1752,6 @@ mod tests {
 
     #[test]
     fn date_sections_split_into_contiguous_same_day_runs() {
-        use ferrocull_core::{
-            FileCategory,
-            media::{CaptureSettings, CaptureTime, Item},
-        };
         use jiff::{civil, tz::TimeZone};
 
         // 24h apart at the same UTC time-of-day → distinct Local dates in any
@@ -1878,31 +1880,6 @@ mod tests {
                 assert!(
                     (THUMBNAIL_SIZE_MIN..=THUMBNAIL_SIZE_MAX).contains(&nominal),
                     "width {width} ×{scale}: nominal {nominal} outside the preference range"
-                );
-            }
-        }
-    }
-
-    /// The gutter appears and disappears with the content overflowing, moving
-    /// the laid-out width by [`SCROLLBAR_GUTTER`]. A nominal must select the
-    /// same count on both sides of that flip, or one step at an exact-fit
-    /// height lands two counts away. The ends of the range are excluded: there
-    /// the clamp picks the nominal, not the cell width.
-    #[test]
-    fn a_nominal_holds_its_column_count_across_the_scrollbar_gutter() {
-        for (width, scale) in width_sweep() {
-            let range = column_range(width, scale);
-            for cols in (*range.start() + 1)..*range.end() {
-                let nominal = nominal_for_columns(width, cols);
-                assert_eq!(
-                    columns_for(width + SCROLLBAR_GUTTER, nominal, scale),
-                    cols,
-                    "width {width} ×{scale}: nominal {nominal} loses {cols} columns without the gutter"
-                );
-                assert_eq!(
-                    columns_for(width - SCROLLBAR_GUTTER, nominal, scale),
-                    cols,
-                    "width {width} ×{scale}: nominal {nominal} loses {cols} columns with the gutter"
                 );
             }
         }
@@ -2162,5 +2139,129 @@ mod tests {
         // The first notch of the new direction must not pay off the old carry.
         assert_eq!(take_whole_notches(&mut carry, -1.0), -1);
         assert!(carry.abs() < 1e-5, "carry discarded: {carry}");
+    }
+
+    /// `count` frames of one capture date, in the display order the grid takes.
+    fn frames(count: usize) -> (Vec<Item>, BTreeMap<SortKey, usize>) {
+        let second = "2024-01-01T12:00:00Z"
+            .parse::<Timestamp>()
+            .expect("bad timestamp");
+        let items: Vec<Item> = (0..count)
+            .map(|n| Item {
+                path: PathBuf::from(format!("/cards/A/DSC_{n:04}.JPG")),
+                size: 0,
+                media_type: FileCategory::Photo,
+                capture_time: CaptureTime::new(second, 0),
+                capture_settings: CaptureSettings::default(),
+                is_ingested: false,
+                jpeg_pair: None,
+                paired: Vec::new(),
+                sidecars: Vec::new(),
+                xmp_sidecar: None,
+                rating: 0,
+                color_label: None,
+            })
+            .collect();
+        let view = items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| (SortKey::from_item(item, SortOrder::Time), idx))
+            .collect();
+        (items, view)
+    }
+
+    /// Lays the real grid out in each of `panels` in turn, one frame per entry,
+    /// and returns the width and content height every frame ended up with. The
+    /// widget tree lives through all of them, as it does in the app, so state
+    /// the scrollable carries from one frame to the next is in play.
+    fn laid_out(
+        renderer: &Renderer,
+        (items, view): &(Vec<Item>, BTreeMap<SortKey, usize>),
+        nominal: u32,
+        scale: f32,
+        panels: &[Size],
+    ) -> Vec<Size> {
+        let thumbs = HashMap::new();
+        let mut tree = Tree::empty();
+        panels
+            .iter()
+            .map(|&panel| {
+                let mut grid = thumbnail_grid(
+                    items,
+                    view,
+                    |_| TagState::Untagged,
+                    |_| None,
+                    &thumbs,
+                    Date::constant(2024, 1, 2),
+                    nominal,
+                    scale,
+                    SortOrder::Time,
+                    true,
+                    false,
+                    None,
+                    None,
+                    None,
+                    0.0,
+                    panel.height,
+                );
+                tree.diff(&grid);
+                let node = grid.as_widget_mut().layout(
+                    &mut tree,
+                    renderer,
+                    &layout::Limits::new(Size::ZERO, panel),
+                );
+                // Scrollable, padded container, then the column holding the
+                // width sensor and the grid.
+                let content = &node.children()[0];
+                let sensor = &content.children()[0].children()[0];
+                Size::new(sensor.size().width, content.size().height)
+            })
+            .collect()
+    }
+
+    /// The layout is a function of the panel alone: however tall the panel was
+    /// before, and however many frames pass, one panel size gives one geometry.
+    /// A width that depends on whether the content overflows breaks this at the
+    /// heights where the wider cells overflow and the narrower ones fit, so the
+    /// sweep takes the heights around the one the content exactly fills.
+    #[test]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "sweep bounds are far below f32's exact-integer range"
+    )]
+    fn one_panel_size_settles_on_one_grid_geometry() {
+        let renderer = iced::futures::executor::block_on(<Renderer as Headless>::new(
+            Font::DEFAULT,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("no software renderer");
+        let burst = frames(3);
+
+        for scale in [1.0_f32, 1.25, 1.3, 1.5, 2.0] {
+            for nominal in [THUMBNAIL_SIZE_MIN, 224, THUMBNAIL_SIZE_MAX] {
+                for physical_width in (260..=1100).step_by(60) {
+                    let width = physical_width as f32 / scale;
+                    let tall = Size::new(width, 1.0e5);
+                    let flat = Size::new(width, 1.0);
+                    let exact_fit = laid_out(&renderer, &burst, nominal, scale, &[tall])[0].height;
+                    for offset in (-12..=12).step_by(3) {
+                        let panel = Size::new(width, exact_fit + offset as f32);
+                        let geometry = laid_out(
+                            &renderer,
+                            &burst,
+                            nominal,
+                            scale,
+                            &[tall, panel, panel, flat, panel, panel],
+                        );
+                        let settled = [geometry[1], geometry[2], geometry[4], geometry[5]];
+                        assert!(
+                            settled.iter().all(|g| *g == settled[0]),
+                            "panel {panel:?} ×{scale}, nominal {nominal}: {settled:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
