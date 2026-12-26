@@ -274,9 +274,9 @@ fn check_tiff_lists(source: &mut (impl BufRead + Seek)) -> io::Result<Result<Vec
     Ok(Ok(source.read.expect("table not kept")))
 }
 
-/// Fail if the strips or tiles of the TIFF in `source` overlap so much that the
-/// decoder would read the file over and over, or if they unpack to much more
-/// than the image.
+/// Fail if the TIFF in `source` is a fax, if its strips or tiles overlap so much
+/// that the decoder would read the file over and over, or if they unpack to much
+/// more than the image.
 fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
     let table = check_tiff_lists(source).map_err(ImageError::from)??;
     let length = source
@@ -338,13 +338,18 @@ fn check_tiff(source: &mut (impl BufRead + Seek)) -> Result<Checked, Error> {
             .map(Option::unwrap_or_default)
             .map_err(tiff_error)
     };
-    // Fax, LZW, JPEG and PackBits, and uncompressed, which is read up to the size
-    // of the image. The others are read to where the compressed data ends,
-    // whatever size the strip is said to have.
     let compression = values(Tag::Compression)?;
+    // Group 4 fax is for scanned documents, not photos, and the checks here do not
+    // cover its decoder.
+    if compression == [4] {
+        return Err(Error::FaxTiff);
+    }
+    // LZW, JPEG and PackBits, and uncompressed, which is read up to the size of
+    // the image. The others are read to where the compressed data ends, whatever
+    // size the strip is said to have.
     let is_size_kept = compression
         .iter()
-        .all(|method| matches!(method, 1 | 4 | 5 | 7 | 32_773));
+        .all(|method| matches!(method, 1 | 5 | 7 | 32_773));
     let offsets = [values(Tag::StripOffsets)?, values(Tag::TileOffsets)?].concat();
     let sizes = [values(Tag::StripByteCounts)?, values(Tag::TileByteCounts)?].concat();
 

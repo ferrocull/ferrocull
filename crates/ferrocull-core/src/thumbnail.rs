@@ -126,6 +126,8 @@ pub enum Error {
     TiffStripsTooLarge { read: u64, length: u64 },
     #[error("a photo cannot be in the {0:?} format")]
     NotAPhotoFormat(ImageFormat),
+    #[error("a photo cannot be a TIFF in Group 4 fax compression")]
+    FaxTiff,
     #[error("image takes over {limit} bytes besides its pixels")]
     ImageBuffersTooLarge { limit: u64 },
     #[error("the file changed while it was read")]
@@ -1058,6 +1060,64 @@ mod tests {
             ] {
                 let error = result.expect_err("accept another format");
                 assert_eq!(error.to_string(), expected);
+            }
+        }
+    }
+
+    /// A white TIFF of 8x3 pixels in Group 4 fax compression, which is given by
+    /// `compression`: entries of the table, as for [`tiff_header`].
+    fn fax_tiff(compression: &[(u16, u16, u32, u32)]) -> Vec<u8> {
+        let entries = 8 + u32::try_from(compression.len()).expect("too many entries");
+        let mut tiff = tiff_header(
+            &[
+                &[(256, 4, 1, 8), (257, 4, 1, 3), (258, 3, 1, 1)],
+                compression,
+                &[
+                    (262, 3, 1, 0),
+                    (273, 4, 1, tiff_data_offset(entries)),
+                    (277, 3, 1, 1),
+                    (278, 4, 1, 3),
+                    (279, 4, 1, 4),
+                ],
+            ]
+            .concat(),
+        );
+        // A bit for each row, the same as the one above, and the end of the data.
+        tiff.extend([0xE0, 0x02, 0x00, 0x20]);
+        tiff
+    }
+
+    #[test]
+    fn a_fax_tiff_is_refused_by_name() {
+        // The type of the tag can be any whole number, and the last of several
+        // tags counts.
+        let valid = [
+            fax_tiff(&[(259, 3, 1, 4)]),
+            fax_tiff(&[(259, 1, 1, 4)]),
+            fax_tiff(&[(259, 4, 1, 4)]),
+            fax_tiff(&[(259, 3, 1, 1), (259, 3, 1, 4)]),
+        ];
+        for tiff in &valid {
+            image::load_from_memory(tiff).expect("decode fax with image");
+        }
+        // The fourth tag is the compression, and the last the size of the strip,
+        // here far past the end of the file.
+        let mut rgb = tiff_with_depth_without_pixels(8, 3, 3, 1);
+        rgb[10 + 3 * 12 + 8] = 4;
+        rgb[10 + 8 * 12 + 8..][..4].fill(0xFF);
+
+        for tiff in valid.into_iter().chain([rgb]) {
+            for result in [
+                generate_photo_thumbnail(&tiff, Orientation::Normal, 32),
+                preview_of("IMG_0001.TIF", &tiff),
+                preview_of_bytes(tiff.clone()),
+                FullSize::of(&mut io::Cursor::new(&tiff)).map(|_| Vec::new()),
+            ] {
+                let error = result.expect_err("accept a fax");
+                assert_eq!(
+                    error.to_string(),
+                    "a photo cannot be a TIFF in Group 4 fax compression"
+                );
             }
         }
     }
