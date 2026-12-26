@@ -91,6 +91,8 @@ impl MemoryBudget {
         drop(state);
         // The next request may fit as well.
         self.changed.notify_all();
+        #[cfg(test)]
+        tests::count_held(self, bytes.cast_signed());
         Reservation {
             budget: self,
             bytes,
@@ -98,6 +100,8 @@ impl MemoryBudget {
     }
 
     fn release(&self, bytes: usize) {
+        #[cfg(test)]
+        tests::count_held(self, -bytes.cast_signed());
         self.state.lock().expect("memory budget lock poisoned").free += bytes;
         self.changed.notify_all();
     }
@@ -131,6 +135,7 @@ impl Drop for Reservation<'_> {
 pub(crate) mod tests {
     use std::{
         cell::RefCell,
+        collections::HashMap,
         sync::atomic::{AtomicUsize, Ordering},
         thread,
         time::Duration,
@@ -147,6 +152,22 @@ pub(crate) mod tests {
     thread_local! {
         /// What this thread reserved: the address of the budget, and the bytes.
         static RESERVED: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    thread_local! {
+        /// What this thread reserved less what it gave back, by the address of
+        /// the budget. Negative for a reservation made on another thread.
+        static HELD: RefCell<HashMap<usize, isize>> = RefCell::default();
+    }
+
+    pub(super) fn count_held(budget: &MemoryBudget, bytes: isize) {
+        HELD.with_borrow_mut(|held| *held.entry(address(budget)).or_default() += bytes);
+    }
+
+    /// The bytes of `budget` that this thread holds. Unlike the free bytes of a
+    /// shared budget, they do not depend on the tests running next to it.
+    pub(crate) fn held_by_this_thread(budget: &MemoryBudget) -> isize {
+        HELD.with_borrow(|held| held.get(&address(budget)).copied().unwrap_or(0))
     }
 
     type OnReserve = (usize, Box<dyn FnOnce()>);

@@ -45,19 +45,15 @@ pub(crate) fn read_rest_within<'a>(
     let size = size_within(file, limit)?;
     let reservation = budget.reserve(size);
     let rest = size.saturating_sub(data.len());
-    let bytes_after = data
-        .try_reserve_exact(rest)
-        .map_err(io::Error::from)
-        .and_then(|()| file.take(rest as u64).read_to_end(data))
-        .and_then(|_| io::copy(&mut file.take(1), &mut io::sink()));
-    if matches!(bytes_after, Ok(0)) {
+    let goes_on = goes_on_after(file, data, rest);
+    if matches!(goes_on, Ok(false)) {
         return Ok(reservation);
     }
 
     // Nothing is held after an error, or while waiting for more memory.
     *data = Vec::new();
     drop(reservation);
-    bytes_after?;
+    goes_on?;
     let limit_size = usize::try_from(limit).map_err(io::Error::other)?;
     let mut larger = budget.reserve(limit_size);
     // On an error, freed before the reservation is given back.
@@ -67,6 +63,14 @@ pub(crate) fn read_rest_within<'a>(
     larger.shrink_to(whole.capacity());
     *data = whole;
     Ok(larger)
+}
+
+/// Append the next `count` bytes of `file` to `data`, and return whether there
+/// are more after them.
+fn goes_on_after(file: &mut File, data: &mut Vec<u8>, count: usize) -> io::Result<bool> {
+    data.try_reserve_exact(count)?;
+    file.take(count as u64).read_to_end(data)?;
+    Ok(io::copy(&mut file.take(1), &mut io::sink())? > 0)
 }
 
 /// Read `file` from its start into the empty `data`, which never grows past

@@ -674,7 +674,7 @@ mod tests {
     use super::{decode::PNG_METADATA_MEMORY, raw_preview::tests::displayable_dimensions, *};
     use crate::memory_budget::{
         COEFFICIENTS, PIXELS,
-        tests::{on_next_reserve, reservations_of, reserved_by},
+        tests::{held_by_this_thread, on_next_reserve, reservations_of, reserved_by},
     };
 
     #[test]
@@ -1948,13 +1948,10 @@ mod tests {
 
     #[test]
     fn a_photo_stays_reserved_while_it_is_encoded_again() {
-        let mut jpeg = rotated(&real_jpeg(64, 48));
-        // More than most tests running next to this one hold.
-        jpeg.resize(16 * 1024 * 1024, 0);
-        let size = jpeg.len();
+        let jpeg = rotated(&real_jpeg(64, 48));
+        let size = jpeg.len().cast_signed();
         on_next_reserve(&PIXELS, move || {
-            let held = FILE_BODIES.total() - FILE_BODIES.free();
-            assert!(held >= size, "{held} bytes reserved for {size}");
+            assert_eq!(held_by_this_thread(&FILE_BODIES), size);
         });
         preview_of("IMG_0001.JPG", &jpeg).expect("rotate preview");
     }
