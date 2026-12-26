@@ -1438,7 +1438,7 @@ mod tests {
 
     /// An uncompressed TIFF of `side` pixels squared, RGB with `extra` more
     /// samples, in one tile of `tile_width` pixels. The file ends with a row.
-    fn tiff_with_tile(side: u32, extra: u32, tile_width: u32) -> Vec<u8> {
+    pub(super) fn tiff_with_tile(side: u32, extra: u32, tile_width: u32) -> Vec<u8> {
         let row = (3 + extra) * side;
         let entries = 11;
         let mut tiff = tiff_header(&[
