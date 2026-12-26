@@ -136,8 +136,9 @@ impl Ferrocull {
         match typed {
             Some('+' | '=') => return self.action_on_target(grid::Message::FileTagged, false),
             Some('-' | '_') => return self.action_on_target(grid::Message::FileUntagged, false),
-            // Cmd+0-7 (Mac) / Ctrl+0-7 (Win/Linux): color label
-            Some(digit @ '0'..='7') if modifiers.command() => {
+            // Cmd+0-7 (Mac) / Ctrl+0-7 (Win/Linux): color label. With Alt too,
+            // Photo Mechanic selects by rating, which Ferrocull cannot do yet.
+            Some(digit @ '0'..='7') if modifiers.command() && !modifiers.alt() => {
                 let label = ColorLabel::try_from(digit as u8 - b'0').ok();
                 return self
                     .action_on_target(|path| grid::Message::FileColorLabelSet(path, label), false);
@@ -734,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn letters_and_ratings_need_no_other_modifier() {
+    fn letters_and_digits_ignore_unbound_modifiers() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
         state.focused_index = Some(0);
@@ -745,6 +746,23 @@ mod tests {
                 (shifted("x", "X"), &[]),
                 (character("t").holding(Modifiers::ALT), &[]),
                 (character("3").holding(Modifiers::ALT), &[]),
+                (
+                    character("0").holding(Modifiers::COMMAND | Modifiers::ALT),
+                    &[],
+                ),
+                (
+                    character("3").holding(Modifiers::COMMAND | Modifiers::ALT),
+                    &[],
+                ),
+                (
+                    character("7").holding(Modifiers::COMMAND | Modifiers::ALT),
+                    &[],
+                ),
+                (
+                    shifted("\"", "3")
+                        .holding(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT),
+                    &[],
+                ),
             ],
         );
     }
