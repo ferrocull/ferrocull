@@ -1,0 +1,9 @@
+[advisories]
+ignore = [
+    # zbus 5, through dark-light and mundy (iced), has no fixed release. Both
+    # use it only on the user's own session bus, to follow the desktop's light
+    # or dark setting, so the worst case is a theme that stops following. Our
+    # own zbus is held at 6.9 or later, which has the fix. Drop this entry when
+    # zbus 5 leaves Cargo.lock.
+    "RUSTSEC-2026-0724",
+]
