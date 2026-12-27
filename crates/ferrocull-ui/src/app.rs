@@ -1180,7 +1180,7 @@ fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
             .file_name()
             .expect("item path has no filename")
             .to_string_lossy();
-        column![text(name).size(12), kit::error(&failure.error)]
+        column![text(name).size(kit::TEXT), kit::error(&failure.error)]
             .spacing(2)
             .into()
     });
@@ -1224,6 +1224,9 @@ fn map_item_event(path: PathBuf, event: views::rating::ItemEvent) -> Message {
         views::rating::ItemEvent::ColorLabelToggled(label) => {
             Message::Grid(grid_msg::Message::ColorLabelToggled(path, label))
         }
+        views::rating::ItemEvent::TagToggled => {
+            Message::Grid(grid_msg::Message::FileTagToggled(path))
+        }
         views::rating::ItemEvent::RejectToggled => {
             Message::Grid(grid_msg::Message::RejectFile(path))
         }
@@ -1246,6 +1249,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
     let item_ctrl = views::rating::item_controls(
         active_item.rating,
         active_item.color_label,
+        state.selected.contains(&active_index),
         state.hovered_star,
         state.group_has_rating(active_index, -1),
     )
@@ -1309,6 +1313,7 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
     let item_ctrl = views::rating::item_controls(
         item.rating,
         item.color_label,
+        state.selected.contains(&p.index),
         state.hovered_star,
         state.group_has_rating(p.index, -1),
     )
@@ -1525,7 +1530,7 @@ fn thumbnails_panel(state: &Ferrocull) -> Element<'_, Message> {
         && state.config.has_active_filters()
     {
         let empty_state = column![
-            text("No photos match current filters").size(14),
+            text("No photos match current filters").size(kit::TEXT),
             kit::button("Clear Filters", Surface::Sheet)
                 .on_press(Message::Filters(filters_msg::Message::ClearAll)),
         ]
@@ -1685,7 +1690,7 @@ fn progress_indicator<'a>(
         |l| format!("{l}: {completed}/{total}"),
     );
     row![
-        text(label_text).size(11).wrapping(Wrapping::None),
+        text(label_text).size(kit::SMALL).wrapping(Wrapping::None),
         kit::progress(fraction, kind).length(120),
     ]
     .spacing(spacing::SM)
@@ -1697,7 +1702,7 @@ fn progress_indicator<'a>(
 fn tally_pair(icon: iced::widget::Text<'_>, count: usize) -> Row<'_, Message> {
     row![
         icon.size(10).color(tokens().ink_secondary),
-        text(count.to_string()).size(12),
+        text(count.to_string()).size(kit::TEXT),
     ]
     // Tighter than the layout scale: the glyph and its number read as one mark.
     .spacing(3)
@@ -1737,9 +1742,9 @@ fn status_readout(state: &Ferrocull) -> Element<'_, Message> {
 
     let amber = tokens().amber_ink;
     let tagged = row![
-        crate::icons::tag_check().size(11).color(amber),
+        crate::icons::tag_check().size(kit::SMALL).color(amber),
         text(format!("Tagged {}", state.selected.len()))
-            .size(12)
+            .size(kit::TEXT)
             .font(crate::fonts::SANS_SEMIBOLD)
             .color(amber),
     ]
@@ -1747,7 +1752,7 @@ fn status_readout(state: &Ferrocull) -> Element<'_, Message> {
     .align_y(iced::Alignment::Center);
 
     let mut readout = row![
-        text(files_shown(state.media.visible_len(), total)).size(12),
+        text(files_shown(state.media.visible_len(), total)).size(kit::TEXT),
         tagged,
         tally_pair(crate::icons::star_filled(), state.media.rated_count()),
         tally_pair(crate::icons::reject(), state.media.rejected_count()),
@@ -1791,7 +1796,7 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
         let label = format!("{failed} failed to ingest, show details");
         items = items.push(
             kit::quiet_in(
-                text(label).size(11).wrapping(Wrapping::None),
+                text(label).size(kit::SMALL).wrapping(Wrapping::None),
                 tokens().error,
             )
             .on_press(Message::Destination(
@@ -1803,7 +1808,7 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
     if let Some(ref msg) = state.status_message {
         let message = match msg {
             StatusMessage::Error(m) => kit::error(m.as_str()),
-            StatusMessage::Echo(m) => text(m.as_str()).size(11),
+            StatusMessage::Echo(m) => text(m.as_str()).size(kit::SMALL),
         };
         items = items.push(message.wrapping(Wrapping::None));
     }

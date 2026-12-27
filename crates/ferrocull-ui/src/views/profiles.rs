@@ -21,7 +21,7 @@ pub(crate) fn profiles_panel(
         let rows = profiles.iter().map(|named| {
             let name = named.name.clone();
             let label = if current == Some(name.as_str()) {
-                kit::success(format!("{name} (active)"))
+                kit::body(format!("{name} (active)")).font(crate::fonts::SANS_SEMIBOLD)
             } else {
                 kit::body(name.clone())
             };

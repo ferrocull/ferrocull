@@ -62,7 +62,7 @@ pub(crate) fn sources_panel(
     let actions = row![
         kit::button("Add Directory\u{2026}", Surface::Sheet).on_press(Message::AddDirectoryClicked),
         Space::new().width(Fill),
-        kit::quiet(text("Refresh").size(12)).on_press(Message::RefreshSources),
+        kit::quiet(text("Refresh").size(kit::TEXT)).on_press(Message::RefreshSources),
     ];
 
     column![source_list, kit::inset(actions)]
@@ -105,7 +105,7 @@ fn source_row(
 
     let label = row![
         icon.size(14),
-        text(name).size(12).wrapping(text::Wrapping::None)
+        text(name).size(kit::TEXT).wrapping(text::Wrapping::None)
     ]
     .spacing(spacing::SM)
     .align_y(Center);

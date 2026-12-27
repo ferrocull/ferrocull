@@ -14,7 +14,10 @@ use iced::{
 };
 use jiff::tz::TimeZone;
 
-use crate::theme::{spacing, tokens};
+use crate::{
+    kit,
+    theme::{spacing, tokens},
+};
 
 /// Fields in display order: shutter, aperture, ISO, focal length, capture time.
 pub(crate) const FIELD_COUNT: usize = 5;
@@ -85,7 +88,7 @@ pub(crate) fn strip<Message: 'static>(
 ) -> Element<'static, Message> {
     let fields = values.iter().zip(differing).map(|(value, differs)| {
         text(value.clone())
-            .size(12)
+            .size(kit::TEXT)
             .color(if differs {
                 tokens().ink_on_table
             } else {

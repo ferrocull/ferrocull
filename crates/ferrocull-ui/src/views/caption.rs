@@ -7,6 +7,7 @@
 use ferrocull_core::{ColorLabel, media::Item};
 use iced::{
     Color, Element, Fill,
+    border::Radius,
     widget::{Row, Space, container, row, text},
 };
 use jiff::Timestamp;
@@ -20,7 +21,7 @@ use crate::{
     fonts, icons, kit,
     media_view::{BurstStatus, TagState},
     styles,
-    theme::tokens,
+    theme::{radius, tokens},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +36,7 @@ pub(crate) enum Event {
 }
 
 /// Space between the caption's edge and its content.
-const PADDING: f32 = 6.0;
+pub(super) const PADDING: f32 = 6.0;
 const GAP: f32 = 6.0;
 /// Text and glyph size of everything in a caption.
 const TEXT: f32 = 11.0;
@@ -274,7 +275,7 @@ pub(crate) fn caption(
         .width(Fill)
         .center_y(Fill)
         .clip(true)
-        .style(move |_| styles::state_fill(paint))
+        .style(move |_| styles::state_fill(paint, Radius::default().bottom(radius::MOUNT)))
         .into()
 }
 
@@ -363,10 +364,7 @@ mod tests {
         Part::{self, Burst, Label, Pair, Rating, Stars},
         TagState, caption, fit,
     };
-    use crate::{
-        headless,
-        theme::{colors, tokens},
-    };
+    use crate::{headless, theme::tokens};
 
     const REJECTED: Part = Part::Mark(Mark::Rejected);
     const TAGGED: Part = Part::Mark(Mark::Tagged);
@@ -619,10 +617,10 @@ mod tests {
         let t = tokens();
         let table = [
             (0, TagState::Untagged, t.mount, t.mount),
-            (0, TagState::Tagged, colors::ACCENT, colors::ACCENT),
+            (0, TagState::Tagged, t.tagged, t.tagged),
             (0, TagState::Partial, t.amber_ink, t.mount),
-            (-1, TagState::Untagged, colors::REJECTED, colors::REJECTED),
-            (-1, TagState::Partial, colors::ACCENT, colors::REJECTED),
+            (-1, TagState::Untagged, t.mount, t.mount),
+            (-1, TagState::Tagged, t.tagged, t.tagged),
         ];
         for (rating, tag, edge, inside) in table {
             let element = caption(&frame(rating), tag, None, false, false, None, size.width);

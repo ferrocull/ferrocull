@@ -50,9 +50,15 @@ pub(crate) fn table(t: &Tokens) -> container::Style {
     surface(t.table, 0.0).color(t.ink_on_table)
 }
 
-/// The board a grid photograph and its caption lie on.
-pub(crate) fn mount(t: &Tokens) -> container::Style {
-    surface(t.mount, radius::INNER)
+/// The board a grid photograph and its caption lie on. It lifts under the
+/// pointer, and further for the focused frame.
+pub(crate) fn mount(t: &Tokens, is_hovered: bool, is_focused: bool) -> container::Style {
+    let fill = match (is_focused, is_hovered) {
+        (true, _) => t.mount_focus,
+        (false, true) => t.mount_hover,
+        (false, false) => t.mount,
+    };
+    surface(fill, radius::MOUNT)
 }
 
 /// A panel or bar on the table: told apart by its tone and the gap around it,
@@ -129,14 +135,56 @@ pub(crate) fn primary(t: &Tokens, status: button::Status) -> button::Style {
     filled(fill, colors::ON_ACCENT, radius::CONTROL)
 }
 
-pub(crate) fn danger(t: &Tokens, status: button::Status) -> button::Style {
-    let fill = match status {
-        button::Status::Active => colors::DANGER_REST,
-        button::Status::Hovered => colors::DANGER_HOVER,
-        button::Status::Pressed => colors::DANGER_PRESSED,
-        button::Status::Disabled => return disabled(t),
+/// The two marks a full-screen view sets with a labelled toggle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkKind {
+    Tag,
+    Reject,
+}
+
+/// A toggle that marks a frame. Tagged takes the caption's amber; rejected stays
+/// neutral, and its red cross says it.
+pub(crate) fn mark(
+    t: &Tokens,
+    kind: MarkKind,
+    is_on: bool,
+    status: button::Status,
+) -> button::Style {
+    let mut style = standard(t, status);
+    if !is_on {
+        return style;
+    }
+    let fill = match kind {
+        MarkKind::Tag => t.tagged,
+        MarkKind::Reject => t.selected_row,
     };
-    filled(fill, Color::WHITE, radius::CONTROL)
+    let step = match status {
+        button::Status::Active => 0.0,
+        button::Status::Hovered => 0.08,
+        button::Status::Pressed => 0.14,
+        button::Status::Disabled => return style,
+    };
+    style.background = Some(mix(fill, t.ink, step).into());
+    style
+}
+
+/// The glyph of a [`mark`] toggle, which shows the state.
+pub(crate) fn mark_glyph(t: &Tokens, kind: MarkKind, is_on: bool) -> Color {
+    match (kind, is_on) {
+        (_, false) => t.ink_secondary,
+        (MarkKind::Tag, true) => t.amber_ink,
+        (MarkKind::Reject, true) => t.error,
+    }
+}
+
+/// `from` moved `step` of the way to `to`.
+fn mix(from: Color, to: Color, step: f32) -> Color {
+    let channel = |start: f32, end: f32| start + (end - start) * step;
+    Color::from_rgb(
+        channel(from.r, to.r),
+        channel(from.g, to.g),
+        channel(from.b, to.b),
+    )
 }
 
 /// The fill and ink every control without a fill at rest shares. `selected`
@@ -290,7 +338,7 @@ pub(crate) fn menu(t: &Tokens) -> menu::Style {
     }
 }
 
-/// A text field. Its border turns to the focus blue while it takes the keys.
+/// A text field. Its border turns to the focus color while it takes the keys.
 pub(crate) fn field(t: &Tokens, radius: Radius, status: text_input::Status) -> text_input::Style {
     let (line, alpha) = match status {
         text_input::Status::Active => (t.line, 1.0),
@@ -308,7 +356,7 @@ pub(crate) fn field(t: &Tokens, radius: Radius, status: text_input::Status) -> t
         icon: t.ink_secondary,
         placeholder: t.ink_secondary.scale_alpha(alpha),
         value: t.ink.scale_alpha(alpha),
-        selection: t.focus.scale_alpha(0.4),
+        selection: t.focus.scale_alpha(0.25),
     }
 }
 
@@ -387,22 +435,22 @@ pub(crate) fn scrollbar(t: &Tokens, status: scrollable::Status) -> scrollable::S
     }
 }
 
-/// Full-screen dimming scrim behind the Settings popup. A warm near-black at
+/// Full-screen dimming scrim behind the Settings popup. Black at
 /// partial opacity so the grid reads as pushed back, not hidden.
 #[must_use]
 pub(crate) fn scrim(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Color::from_rgba(0.06, 0.05, 0.05, 0.62).into()),
+        background: Some(Color::BLACK.scale_alpha(0.35).into()),
         ..Default::default()
     }
 }
 
 /// The surface behind a frame's file name and marks, as its state paints it.
-pub(crate) fn state_fill(paint: Paint) -> container::Style {
+pub(crate) fn state_fill(paint: Paint, radius: Radius) -> container::Style {
     container::Style {
         background: paint.fill.map(Into::into),
         border: Border {
-            radius: radius::INNER.into(),
+            radius,
             width: if paint.outline.is_some() { 1.0 } else { 0.0 },
             color: paint.outline.unwrap_or(Color::TRANSPARENT),
         },
@@ -410,9 +458,9 @@ pub(crate) fn state_fill(paint: Paint) -> container::Style {
     }
 }
 
-/// The burst control in a caption. The caption under it may be amber, red or
-/// nothing, so its states are steps of the caption's own ink. They are small
-/// because on amber each step toward the ink takes contrast from the label.
+/// The burst control in a caption. The caption under it may have a fill or
+/// not, so its states are steps of the caption's own ink. They are small
+/// because each step toward the ink takes contrast from the label.
 pub(crate) fn caption_button(ink: Color, status: button::Status) -> button::Style {
     let step = match status {
         button::Status::Active | button::Status::Disabled => None,
@@ -434,11 +482,15 @@ pub(crate) fn label_mark(label: ColorLabel, ring: Color) -> container::Style {
     style
 }
 
+/// The distance from the outside of a frame's ring to its mount, which keeps
+/// the two corners concentric.
+pub(crate) const RING_GAP: f32 = 4.0;
+
 /// The keyboard cursor: a ring drawn in the inset around a card.
 pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
     container::Style {
         border: Border {
-            radius: radius::INNER.into(),
+            radius: (radius::MOUNT + RING_GAP).into(),
             width: 2.0,
             color: if is_focused {
                 t.focus
@@ -454,10 +506,10 @@ pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
 pub(crate) fn pane(t: &Tokens, is_active: bool) -> container::Style {
     container::Style {
         border: Border {
-            radius: radius::CONTROL.into(),
+            radius: radius::SHEET.into(),
             width: 2.0,
             color: if is_active {
-                t.ink_on_table
+                t.focus
             } else {
                 Color::TRANSPARENT
             },
@@ -468,16 +520,13 @@ pub(crate) fn pane(t: &Tokens, is_active: bool) -> container::Style {
 
 /// Where a photograph will be once it is decoded.
 pub(crate) fn skeleton(t: &Tokens) -> container::Style {
-    surface(t.sheet, radius::INNER)
+    surface(t.mount_hover, radius::MARK)
 }
 
 /// A key cap in the keyboard shortcut overlay.
 #[must_use]
 pub(crate) fn keycap(t: &Tokens) -> container::Style {
-    let mut style = surface(t.well, radius::INNER).color(t.ink);
-    style.border.width = 1.0;
-    style.border.color = t.line;
-    style
+    surface(t.floating_hover, radius::INNER).color(t.ink)
 }
 
 #[cfg(test)]
@@ -488,8 +537,8 @@ mod tests {
     };
 
     use super::{
-        caption_button, choice, danger, field, list_row, on_off, primary, quiet, quiet_in, remove,
-        standard,
+        MarkKind, caption_button, choice, field, list_row, mark, on_off, primary, quiet, quiet_in,
+        remove, standard,
     };
     use crate::theme::{Tokens, colors, contrast, radius, themes};
 
@@ -507,10 +556,11 @@ mod tests {
     /// not: a control that ignores the pointer reads as broken.
     #[test]
     fn every_button_answers_every_state() {
-        let buttons: [(&str, ButtonStyle); 11] = [
+        let buttons: [(&str, ButtonStyle); 12] = [
             ("standard", standard),
             ("primary", primary),
-            ("danger", danger),
+            ("tag on", |t, s| mark(t, MarkKind::Tag, true, s)),
+            ("reject on", |t, s| mark(t, MarkKind::Reject, true, s)),
             ("remove", remove),
             ("quiet", |t, s| quiet(t, false, s)),
             ("selected quiet", |t, s| quiet(t, true, s)),
@@ -534,10 +584,11 @@ mod tests {
     /// A label must stay readable while the pointer is on it, not only at rest.
     #[test]
     fn button_text_reads_on_every_fill() {
-        let buttons: [(&str, ButtonStyle); 12] = [
+        let buttons: [(&str, ButtonStyle); 13] = [
             ("standard", standard),
             ("primary", primary),
-            ("danger", danger),
+            ("tag on", |t, s| mark(t, MarkKind::Tag, true, s)),
+            ("reject on", |t, s| mark(t, MarkKind::Reject, true, s)),
             ("quiet", |t, s| quiet(t, false, s)),
             ("selected quiet", |t, s| quiet(t, true, s)),
             ("failure link", |t, s| quiet_in(t, t.error, s)),
@@ -578,9 +629,10 @@ mod tests {
         };
         for (theme, t) in themes() {
             for (ink, caption) in [
-                (colors::ON_ACCENT, colors::ACCENT),
-                (colors::ON_REJECTED, colors::REJECTED),
+                (t.ink, t.tagged),
                 (t.ink_on_table, t.mount),
+                (t.ink_on_table, t.mount_focus),
+                (t.ink_secondary_on_table, t.mount),
             ] {
                 for status in [Status::Hovered, Status::Pressed] {
                     let Some(Background::Color(step)) = caption_button(ink, status).background

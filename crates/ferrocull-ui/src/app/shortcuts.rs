@@ -24,7 +24,7 @@ fn shortcut_row(keys: &[&'static str], desc: &'static str) -> Element<'static, M
     let caps = row(keys.iter().map(|k| keycap(k))).spacing(spacing::XS);
     row![
         container(caps).width(Length::Fixed(120.0)),
-        text(desc).size(12),
+        text(desc).size(kit::TEXT),
     ]
     .spacing(spacing::SM)
     .align_y(iced::Alignment::Center)

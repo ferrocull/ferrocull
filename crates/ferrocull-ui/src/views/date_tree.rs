@@ -208,9 +208,9 @@ fn date_row(
     let fold = fold.map_or_else(|| Space::new().width(kit::FOLD).into(), Element::from);
     let content = row![
         fold,
-        text(label).size(12),
+        text(label).size(kit::TEXT),
         Space::new().width(Fill),
-        text(count.to_string()).size(11),
+        text(count.to_string()).size(kit::SMALL),
     ]
     .spacing(spacing::XS)
     .align_y(iced::Alignment::Center);

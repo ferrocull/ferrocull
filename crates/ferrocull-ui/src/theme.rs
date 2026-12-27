@@ -1,7 +1,7 @@
 //! Theme system with Light/Dark mode and OS preference detection.
 //!
-//! Warm sheets on a neutral table, so nothing tints the photographs, with amber
-//! kept for tagged frames and ingest.
+//! Every surface is a true grey, so nothing tints the photographs, and amber is
+//! the only color the interface has of its own: tagged frames and ingest.
 
 use std::cell::Cell;
 
@@ -66,6 +66,10 @@ pub(crate) struct Tokens {
     /// The board behind a grid photograph and its caption, a faint neutral step
     /// from the table that holds a portrait frame and its file name together.
     pub(crate) mount: Color,
+    /// The mount under the pointer.
+    pub(crate) mount_hover: Color,
+    /// The mount of the focused frame, inside its ring.
+    pub(crate) mount_focus: Color,
     /// Panels and bars lying on the table.
     pub(crate) sheet: Color,
     /// Recessed track and inset areas.
@@ -91,67 +95,71 @@ pub(crate) struct Tokens {
     pub(crate) ink_secondary: Color,
     pub(crate) ink_on_table: Color,
     pub(crate) ink_secondary_on_table: Color,
-    /// The keyboard cursor: the focused frame and the focused text field.
+    /// The keyboard cursor: the focused frame, the active compare pane and the
+    /// focused text field. Neutral, because blue is a color label.
     pub(crate) focus: Color,
     /// Amber as a mark on a sheet or the table: the partial tag, the tagged
     /// count.
     pub(crate) amber_ink: Color,
+    /// The caption of a tagged frame: amber mixed down so that it does not
+    /// outshine the photograph above it.
+    pub(crate) tagged: Color,
     pub(crate) error: Color,
-    pub(crate) warning: Color,
-    pub(crate) success: Color,
 }
 
 static DARK: Tokens = Tokens {
     is_light: false,
-    table: rgb(0x17, 0x17, 0x17),
-    mount: rgb(0x1E, 0x1E, 0x1E),
-    sheet: rgb(0x2B, 0x28, 0x26),
-    well: rgb(0x1D, 0x1B, 0x19),
-    control: rgb(0x3B, 0x37, 0x33),
-    hover: rgb(0x48, 0x43, 0x3E),
-    pressed: rgb(0x19, 0x17, 0x15),
-    selected: rgb(0x54, 0x4E, 0x48),
-    selected_row: rgb(0x54, 0x4E, 0x48),
-    floating: rgb(0x36, 0x32, 0x2E),
-    floating_hover: rgb(0x57, 0x51, 0x4B),
-    line: rgb(0x80, 0x75, 0x6A),
-    field: rgb(0x1D, 0x1B, 0x19),
-    ink: rgb(0xF0, 0xEB, 0xE5),
-    ink_secondary: rgb(0xB3, 0xA2, 0x8F),
-    ink_on_table: rgb(0xD6, 0xD1, 0xCB),
-    ink_secondary_on_table: rgb(0xB3, 0xA2, 0x8F),
-    focus: rgb(0x5A, 0x9B, 0xD9),
+    table: rgb(0x16, 0x16, 0x16),
+    mount: rgb(0x20, 0x20, 0x20),
+    mount_hover: rgb(0x27, 0x27, 0x27),
+    mount_focus: rgb(0x34, 0x34, 0x34),
+    sheet: rgb(0x26, 0x26, 0x26),
+    well: rgb(0x1A, 0x1A, 0x1A),
+    control: rgb(0x37, 0x37, 0x37),
+    hover: rgb(0x43, 0x43, 0x43),
+    pressed: rgb(0x12, 0x12, 0x12),
+    selected: rgb(0x52, 0x52, 0x52),
+    selected_row: rgb(0x46, 0x46, 0x46),
+    floating: rgb(0x30, 0x30, 0x30),
+    floating_hover: rgb(0x4A, 0x4A, 0x4A),
+    line: rgb(0x76, 0x76, 0x76),
+    field: rgb(0x1A, 0x1A, 0x1A),
+    ink: rgb(0xED, 0xED, 0xED),
+    ink_secondary: rgb(0xB0, 0xB0, 0xB0),
+    ink_on_table: rgb(0xD6, 0xD6, 0xD6),
+    ink_secondary_on_table: rgb(0xA6, 0xA6, 0xA6),
+    focus: rgb(0xF2, 0xF2, 0xF2),
     amber_ink: rgb(0xD9, 0x8E, 0x48),
+    tagged: rgb(0x4B, 0x36, 0x21),
     error: rgb(0xF0, 0x80, 0x80),
-    warning: rgb(0xE5, 0xA8, 0x53),
-    success: rgb(0x5C, 0xB8, 0x7A),
 };
 
 static LIGHT: Tokens = Tokens {
     is_light: true,
-    table: rgb(0xCF, 0xCF, 0xCF),
-    mount: rgb(0xD9, 0xD9, 0xD9),
-    sheet: rgb(0xFA, 0xF8, 0xF5),
-    well: rgb(0xE9, 0xE4, 0xDD),
-    control: rgb(0xEE, 0xEA, 0xE4),
-    hover: rgb(0xE0, 0xDA, 0xD2),
-    pressed: rgb(0xCF, 0xC7, 0xBD),
+    table: rgb(0xC8, 0xC8, 0xC8),
+    mount: rgb(0xD6, 0xD6, 0xD6),
+    mount_hover: rgb(0xDF, 0xDF, 0xDF),
+    mount_focus: rgb(0xEF, 0xEF, 0xEF),
+    sheet: rgb(0xF2, 0xF2, 0xF2),
+    well: rgb(0xE2, 0xE2, 0xE2),
+    control: rgb(0xDF, 0xDF, 0xDF),
+    hover: rgb(0xD2, 0xD2, 0xD2),
+    pressed: rgb(0xC2, 0xC2, 0xC2),
     selected: Color::WHITE,
     // White does not show on the sheet, so a row takes the hover step.
-    selected_row: rgb(0xE0, 0xDA, 0xD2),
-    floating: Color::WHITE,
-    floating_hover: rgb(0xE0, 0xDA, 0xD2),
-    line: rgb(0x95, 0x87, 0x77),
+    selected_row: rgb(0xD2, 0xD2, 0xD2),
+    floating: rgb(0xFA, 0xFA, 0xFA),
+    floating_hover: rgb(0xDC, 0xDC, 0xDC),
+    line: rgb(0x7E, 0x7E, 0x7E),
     field: Color::WHITE,
-    ink: rgb(0x2A, 0x26, 0x22),
-    ink_secondary: rgb(0x6B, 0x5D, 0x4E),
-    ink_on_table: rgb(0x33, 0x2D, 0x28),
-    ink_secondary_on_table: rgb(0x5C, 0x4F, 0x42),
-    focus: rgb(0x2C, 0x5F, 0x98),
-    amber_ink: rgb(0x8A, 0x49, 0x0C),
+    ink: rgb(0x1D, 0x1D, 0x1D),
+    ink_secondary: rgb(0x55, 0x55, 0x55),
+    ink_on_table: rgb(0x26, 0x26, 0x26),
+    ink_secondary_on_table: rgb(0x48, 0x48, 0x48),
+    focus: rgb(0x1A, 0x1A, 0x1A),
+    amber_ink: rgb(0x7D, 0x40, 0x08),
+    tagged: rgb(0xED, 0xC7, 0x9B),
     error: rgb(0xA6, 0x2C, 0x2C),
-    warning: rgb(0x7A, 0x52, 0x00),
-    success: rgb(0x3F, 0x6B, 0x3A),
 };
 
 /// What a control lies on. A dark dialog card is lighter than a sheet, so the
@@ -222,22 +230,14 @@ pub(crate) mod colors {
 
     pub(crate) const ON_ACCENT: Color = rgb(0x2A, 0x26, 0x22); // Warm-black ink on amber button fills (both themes)
 
-    // Fills of the danger button; white ink clears 4.5:1 on each.
-    pub(crate) const DANGER_REST: Color = rgb(0xCB, 0x47, 0x47);
-    pub(crate) const DANGER_HOVER: Color = rgb(0xB9, 0x3C, 0x3C);
-    pub(crate) const DANGER_PRESSED: Color = rgb(0x9E, 0x30, 0x30);
-
-    pub(crate) const REJECTED: Color = rgb(0x7A, 0x2B, 0x2B); // Fill behind a rejected frame's name
-    pub(crate) const ON_REJECTED: Color = Color::WHITE;
-
     // Indexed to match ColorLabel discriminants 1-7
-    pub(crate) const COLOR_LABEL_1: Color = rgb(0xD9, 0x4F, 0x4F); // Warm red
-    pub(crate) const COLOR_LABEL_2: Color = rgb(0xE5, 0xC0, 0x4D); // Gold
+    pub(crate) const COLOR_LABEL_1: Color = rgb(0xE8, 0x50, 0x5B); // Red, toward pink and away from orange
+    pub(crate) const COLOR_LABEL_2: Color = rgb(0xF0, 0xCC, 0x3E); // Gold
     pub(crate) const COLOR_LABEL_3: Color = rgb(0x5C, 0xB8, 0x7A); // Sage green
     pub(crate) const COLOR_LABEL_4: Color = rgb(0x5A, 0x9B, 0xD9); // Sky blue
-    pub(crate) const COLOR_LABEL_5: Color = rgb(0x9B, 0x6B, 0xC9); // Lavender
-    pub(crate) const COLOR_LABEL_6: Color = rgb(0xE5, 0x6A, 0x2E); // Orange (hue ~20°, redder than gold/amber)
-    pub(crate) const COLOR_LABEL_7: Color = rgb(0xAD, 0xA6, 0x9C); // Warm gray (low-saturation neutral)
+    pub(crate) const COLOR_LABEL_5: Color = rgb(0xA8, 0x7C, 0xD6); // Lavender
+    pub(crate) const COLOR_LABEL_6: Color = rgb(0xEB, 0x64, 0x20); // Orange (hue ~20°, redder than gold/amber)
+    pub(crate) const COLOR_LABEL_7: Color = rgb(0x9C, 0x9C, 0x9C); // Gray
 }
 
 /// Color label colors indexed by `ColorLabel` discriminant (1-7). Index 0 unused (transparent).
@@ -260,25 +260,27 @@ pub(crate) mod spacing {
 }
 
 pub(crate) mod radius {
-    /// Panels, bars and dialog cards.
-    pub(crate) const SHEET: f32 = 10.0;
+    /// Panels, bars, popovers and dialog cards.
+    pub(crate) const SHEET: f32 = 14.0;
+    /// Mounts and compare panes.
+    pub(crate) const MOUNT: f32 = 8.0;
     /// Buttons, fields, menus and tracks.
-    pub(crate) const CONTROL: f32 = 6.0;
-    /// Items inside a track, captions and photographs.
-    pub(crate) const INNER: f32 = 4.0;
+    pub(crate) const CONTROL: f32 = 7.0;
+    /// Items inside a track and list rows: what leaves an even rim around
+    /// them inside a control's corner.
+    pub(crate) const INNER: f32 = 5.0;
     /// Check boxes, color label squares and other small marks.
-    pub(crate) const MARK: f32 = 3.0;
+    pub(crate) const MARK: f32 = 4.0;
 }
 
 /// Control heights, in logical pixels.
 pub(crate) mod height {
     /// Status bar, and the bars of preview and compare.
-    pub(crate) const BAR: f32 = 40.0;
-    pub(crate) const CONTROL: f32 = 26.0;
-    pub(crate) const PRIMARY: f32 = 28.0;
+    pub(crate) const BAR: f32 = 44.0;
+    pub(crate) const CONTROL: f32 = 28.0;
     /// A choice inside its track.
-    pub(crate) const CHOICE: f32 = 22.0;
-    pub(crate) const ROW: f32 = 24.0;
+    pub(crate) const CHOICE: f32 = 24.0;
+    pub(crate) const ROW: f32 = 28.0;
 }
 
 /// What iced draws with where no style of ours reaches. Its primary is plain
@@ -288,8 +290,8 @@ fn iced_theme(name: &'static str, t: &Tokens) -> Theme {
         background: t.sheet,
         text: t.ink,
         primary: t.ink,
-        success: t.success,
-        warning: t.warning,
+        success: t.ink,
+        warning: t.ink,
         danger: t.error,
     };
     Theme::custom(name, palette)
@@ -399,9 +401,25 @@ mod tests {
                     ("amber ink on sheet", t.amber_ink, t.sheet),
                     ("error on sheet", t.error, t.sheet),
                     ("error on a card", t.error, t.floating),
-                    ("warning on sheet", t.warning, t.sheet),
-                    ("warning on well", t.warning, t.well),
-                    ("success on sheet", t.success, t.sheet),
+                    ("error on well", t.error, t.well),
+                    ("ink on a tagged caption", t.ink, t.tagged),
+                    ("ink on a hovered mount", t.ink_on_table, t.mount_hover),
+                    ("ink on a focused mount", t.ink_on_table, t.mount_focus),
+                    (
+                        "a rejected name on mount",
+                        t.ink_secondary_on_table,
+                        t.mount,
+                    ),
+                    (
+                        "a rejected name on a hovered mount",
+                        t.ink_secondary_on_table,
+                        t.mount_hover,
+                    ),
+                    (
+                        "a rejected name on a focused mount",
+                        t.ink_secondary_on_table,
+                        t.mount_focus,
+                    ),
                 ],
             );
         }
@@ -419,22 +437,6 @@ mod tests {
                     "ink on pressed amber",
                     colors::ON_ACCENT,
                     colors::ACCENT_PRESSED,
-                ),
-                (
-                    "ink on a rejected caption",
-                    colors::ON_REJECTED,
-                    colors::REJECTED,
-                ),
-                ("white on danger", Color::WHITE, colors::DANGER_REST),
-                (
-                    "white on hovered danger",
-                    Color::WHITE,
-                    colors::DANGER_HOVER,
-                ),
-                (
-                    "white on pressed danger",
-                    Color::WHITE,
-                    colors::DANGER_PRESSED,
                 ),
             ],
         );
@@ -454,6 +456,10 @@ mod tests {
                     ("line on sheet", t.line, t.sheet),
                     ("amber ink on table", t.amber_ink, t.table),
                     ("amber ink on mount", t.amber_ink, t.mount),
+                    ("amber ink on a tagged caption", t.amber_ink, t.tagged),
+                    ("error on mount", t.error, t.mount),
+                    ("error on a focused mount", t.error, t.mount_focus),
+                    ("error on a tagged caption", t.error, t.tagged),
                     ("error on hover", t.error, t.hover),
                     ("error on pressed", t.error, t.pressed),
                 ],

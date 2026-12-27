@@ -1,12 +1,13 @@
 use ferrocull_core::ColorLabel;
 use iced::{
     Alignment, Color, Element,
-    widget::{container, mouse_area, row},
+    widget::{mouse_area, row, tooltip},
 };
 
 use crate::{
-    kit,
-    theme::{Surface, spacing, tokens},
+    icons, kit,
+    styles::MarkKind,
+    theme::{spacing, tokens},
 };
 
 /// Events emitted by star rating interactions.
@@ -39,9 +40,9 @@ pub(crate) fn star_rating_row(
 
     let stars = row((1..=5i8).map(|i| {
         let (symbol, color) = if i <= display_rating {
-            (crate::icons::star_filled(), filled_color)
+            (icons::star_filled(), filled_color)
         } else {
-            (crate::icons::star_outline(), empty_color)
+            (icons::star_outline(), empty_color)
         };
 
         let star_text = symbol.size(font_size).color(color);
@@ -60,46 +61,51 @@ pub(crate) fn star_rating_row(
 pub(crate) enum ItemEvent {
     RatingToggled(i8),
     ColorLabelToggled(ColorLabel),
+    TagToggled,
     RejectToggled,
     StarHover(Option<i8>),
 }
 
-/// Room for either label of the reject button, so rejecting never moves the stars.
-const REJECT_WIDTH: f32 = 76.0;
-
-/// Reusable item editing controls: star rating, color label swatches, reject button.
-/// Returns a row element. The parent adds the item's path via `.map()`.
+/// The marks of the frame a full-screen view shows, to set by pointer: tag,
+/// stars, color label and reject. Each toggle keeps its width in both states, so
+/// nothing beside it moves.
 pub(crate) fn item_controls(
     rating: i8,
     color_label: Option<ColorLabel>,
+    is_tagged: bool,
     hovered_star: Option<i8>,
     group_rejected: bool,
 ) -> Element<'static, ItemEvent> {
-    let stars = star_rating_row(
-        rating,
-        hovered_star,
-        18.0,
-        tokens().ink,
-        tokens().ink_secondary,
-    )
-    .map(|e| match e {
-        StarEvent::Toggled(r) => ItemEvent::RatingToggled(r),
-        StarEvent::Hover(s) => ItemEvent::StarHover(s),
-    });
+    let t = tokens();
+    let stars =
+        star_rating_row(rating, hovered_star, 18.0, t.ink, t.ink_secondary).map(|e| match e {
+            StarEvent::Toggled(r) => ItemEvent::RatingToggled(r),
+            StarEvent::Hover(s) => ItemEvent::StarHover(s),
+        });
     let labels = row(ColorLabel::ALL.map(|label| {
         kit::swatch(Some(label), color_label == Some(label))
             .on_press(ItemEvent::ColorLabelToggled(label))
             .into()
     }));
-    let reject = if group_rejected {
-        kit::danger("Unmark")
-    } else {
-        kit::button("Reject (X)", Surface::Sheet)
-    }
-    .on_press(ItemEvent::RejectToggled);
+    let tag = kit::tip(
+        kit::mark(icons::tag_check(), "Tag", MarkKind::Tag, is_tagged)
+            .on_press(ItemEvent::TagToggled),
+        if is_tagged { "Untag (T)" } else { "Tag (T)" },
+        tooltip::Position::Top,
+    );
+    let reject = kit::tip(
+        kit::mark(icons::reject(), "Reject", MarkKind::Reject, group_rejected)
+            .on_press(ItemEvent::RejectToggled),
+        if group_rejected {
+            "Un-reject (X)"
+        } else {
+            "Reject (X)"
+        },
+        tooltip::Position::Top,
+    );
 
-    row![stars, labels, container(reject).width(REJECT_WIDTH)]
-        .spacing(spacing::MD)
+    row![tag, stars, labels, reject]
+        .spacing(spacing::LG)
         .align_y(Alignment::Center)
         .into()
 }

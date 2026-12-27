@@ -84,12 +84,15 @@ pub(crate) const SCROLLBAR_GUTTER: f32 = 10.0;
 
 /// Gap between two cells, across and down alike, before it is floored to the
 /// physical pixel grid. Small, because each cell also keeps an inset of its own.
-const CELL_GAP: f32 = 4.0;
+const CELL_GAP: f32 = 2.0;
 /// Space between a cell's edge and its content. Holds the focus ring.
-const CELL_INSET: f32 = 4.0;
+const CELL_INSET: f32 = styles::RING_GAP;
+/// Space between the mount's edge and the photograph, beside and above it. A
+/// caption starts its text on the same line.
+const MAT: f32 = caption::PADDING;
 /// Space between a photograph and its caption.
 const CAPTION_GAP: f32 = 3.0;
-const CAPTION_HEIGHT: f32 = 22.0;
+const CAPTION_HEIGHT: f32 = 24.0;
 
 /// Rendered geometry of one grid cell: its size and the gap to the next cell,
 /// across and down alike. All three are whole physical pixels at the window
@@ -131,13 +134,15 @@ fn span(length: f32, gap: f32, count: usize) -> f32 {
     length * count as f32 + gap * count.saturating_sub(1) as f32
 }
 
-/// What a cell is made of, top to bottom: an inset, the area the photograph is
-/// fitted in, a space, the caption and an inset again. The area is square, so a
-/// portrait and a landscape frame show at one size. Whole physical pixels like
-/// the [`CellGeometry`] they add up to.
+/// What a cell is made of, top to bottom: an inset, a mat, the area the
+/// photograph is fitted in, a space, the caption and an inset again. The mat runs
+/// beside the photograph too, while the caption takes the mount's whole width.
+/// The area is square, so a portrait and a landscape frame show at one size.
+/// Whole physical pixels like the [`CellGeometry`] they add up to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CellParts {
     inset: f32,
+    mat: f32,
     image: Size,
     caption_gap: f32,
     caption_height: f32,
@@ -185,10 +190,11 @@ fn grid_layout(available: f32, nominal: u32, scale: f32) -> (usize, CellGeometry
     let floored = |logical: f32| (logical * scale).floor();
     let width = floored(exact);
     let inset = floored(CELL_INSET);
-    let image_side = (width - 2.0 * inset).max(0.0);
+    let mat = floored(MAT);
+    let image_side = (width - 2.0 * (inset + mat)).max(0.0);
     let caption_gap = floored(CAPTION_GAP);
     let caption_height = floored(CAPTION_HEIGHT);
-    let height = 2.0 * inset + image_side + caption_gap + caption_height;
+    let height = 2.0 * inset + mat + image_side + caption_gap + caption_height;
 
     let cell = CellGeometry {
         width: width / scale,
@@ -197,6 +203,7 @@ fn grid_layout(available: f32, nominal: u32, scale: f32) -> (usize, CellGeometry
     };
     let parts = CellParts {
         inset: inset / scale,
+        mat: mat / scale,
         image: Size::new(image_side / scale, image_side / scale),
         caption_gap: caption_gap / scale,
         caption_height: caption_height / scale,
@@ -803,7 +810,7 @@ pub(crate) fn thumbnail_grid<'a>(
                 "Insert a memory card — sources appear automatically.\n\
                  Or add a folder with \u{201c}Add Directory\u{2026}\u{201d} in the Sources panel.",
             )
-            .size(14)
+            .size(kit::TEXT)
             .align_x(iced::Alignment::Center),
         )
         .width(Fill)
@@ -1056,13 +1063,13 @@ fn build_sections<'a>(
                 row![
                     kit::heading(format_date_header(date, today)).color(tokens().ink_on_table),
                     text(file_count(files))
-                        .size(12)
+                        .size(kit::SMALL)
                         .color(tokens().ink_secondary_on_table),
                 ]
                 .spacing(spacing::SM)
                 .align_y(iced::Alignment::Center),
             )
-            .padding(iced::padding::horizontal(CELL_INSET))
+            .padding(iced::padding::horizontal(CELL_INSET + MAT))
             .center_y(DATE_HEADER_HEIGHT);
             section_els.push(column![header, body].spacing(spacing::XS).into());
         } else {
@@ -1103,18 +1110,25 @@ fn thumbnail_card(
         show_pair,
         state.is_hovered,
         hovered_star,
-        parts.image.width,
+        parts.image.width + 2.0 * parts.mat,
     )
     .map(CellEvent::Caption);
 
     let content = column![
         container(photograph)
-            .width(parts.image.width)
-            .height(parts.image.height),
+            .width(parts.image.width + 2.0 * parts.mat)
+            .height(parts.image.height + parts.mat)
+            .padding(iced::Padding {
+                top: parts.mat,
+                right: parts.mat,
+                bottom: 0.0,
+                left: parts.mat,
+            }),
         Space::new().height(parts.caption_gap),
         container(caption).height(parts.caption_height),
     ];
-    let mount = container(content).style(|_| styles::mount(tokens()));
+    let mount = container(content)
+        .style(move |_| styles::mount(tokens(), state.is_hovered, state.is_focused));
     let card = container(mount)
         .padding(parts.inset)
         .width(Fill)
@@ -1773,29 +1787,29 @@ mod tests {
     }
 
     /// The parts at four scales, worked out by hand, in physical pixels: cell
-    /// width and height, gap, inset, image width and height, space, caption.
+    /// width and height, gap, inset, mat, image width and height, space, caption.
     #[test]
     fn cell_parts_are_a_square_image_over_a_caption() {
         let worked = [
             (
                 1.0_f32,
                 200.0,
-                [200.0, 225.0, 4.0, 4.0, 192.0, 192.0, 3.0, 22.0],
+                [200.0, 221.0, 2.0, 4.0, 6.0, 180.0, 180.0, 3.0, 24.0],
             ),
             (
                 1.25,
                 200.0,
-                [250.0, 280.0, 5.0, 5.0, 240.0, 240.0, 3.0, 27.0],
+                [250.0, 276.0, 2.0, 5.0, 7.0, 226.0, 226.0, 3.0, 30.0],
             ),
             (
                 1.3,
                 259.5 / 1.3,
-                [259.0, 290.0, 5.0, 5.0, 249.0, 249.0, 3.0, 28.0],
+                [259.0, 286.0, 2.0, 5.0, 7.0, 235.0, 235.0, 3.0, 31.0],
             ),
             (
                 2.0,
                 200.0,
-                [400.0, 450.0, 8.0, 8.0, 384.0, 384.0, 6.0, 44.0],
+                [400.0, 442.0, 4.0, 8.0, 12.0, 360.0, 360.0, 6.0, 48.0],
             ),
         ];
         for (scale, available, expected) in worked {
@@ -1806,6 +1820,7 @@ mod tests {
                 cell.height,
                 cell.gap,
                 parts.inset,
+                parts.mat,
                 parts.image.width,
                 parts.image.height,
                 parts.caption_gap,
@@ -1821,9 +1836,9 @@ mod tests {
     #[test]
     fn cells_narrower_than_the_smallest_size_keep_their_shape() {
         let sizes = [
-            (140.0, 1, 140.0, 165.0),
-            (432.0, 3, 141.0, 166.0),
-            (151.0, 2, 73.0, 98.0),
+            (140.0, 1, 140.0, 161.0),
+            (432.0, 3, 142.0, 163.0),
+            (151.0, 2, 74.0, 95.0),
         ];
         for (available, columns, width, height) in sizes {
             let (cols, cell) = grid_metrics(available, THUMBNAIL_SIZE_MIN, 1.0);
@@ -2220,7 +2235,7 @@ mod tests {
         let (items, _) = frames(1);
         // As large as it is drawn: the software renderer places an image on a
         // multiple of its scale.
-        let white = iced::widget::image::Handle::from_rgba(128, 192, vec![255; 128 * 192 * 4]);
+        let white = iced::widget::image::Handle::from_rgba(120, 180, vec![255; 120 * 180 * 4]);
         let state = CellState {
             tag: TagState::Untagged,
             is_hovered: false,
@@ -2240,11 +2255,11 @@ mod tests {
         let pixel = headless::pixels(&mut renderer, card, size, tokens().table);
 
         let mount = tokens().mount.into_rgba8();
-        assert_eq!(size, Size::new(200.0, 225.0));
+        assert_eq!(size, Size::new(200.0, 221.0));
         assert_eq!(pixel(100, 60), [255; 4], "the photograph");
-        assert_eq!(pixel(10, 60), mount, "beside the photograph");
-        assert_eq!(pixel(100, 197), mount, "between photograph and caption");
-        assert_eq!(pixel(190, 210), mount, "behind the caption");
+        assert_eq!(pixel(20, 60), mount, "beside the photograph");
+        assert_eq!(pixel(100, 191), mount, "between photograph and caption");
+        assert_eq!(pixel(190, 205), mount, "behind the caption");
         assert_eq!(
             pixel(2, 60),
             tokens().table.into_rgba8(),
@@ -2268,7 +2283,8 @@ mod tests {
         let count = header.children()[0].children()[1].size().width;
 
         let words = |content| {
-            let words = iced::widget::text::<iced::Theme, Renderer>(content).size(12);
+            let words =
+                iced::widget::text::<iced::Theme, Renderer>(content).size(crate::kit::SMALL);
             headless::lay_out::<Event>(&renderer, words, panel)
                 .size()
                 .width

@@ -18,7 +18,9 @@ pub(crate) fn jobcode_panel<'a>(current_code: &str, history: &'a [String]) -> El
 
     let recent = (!history.is_empty()).then(|| {
         let codes = column(history.iter().map(|code| {
-            let label = text(code).size(12).wrapping(text::Wrapping::WordOrGlyph);
+            let label = text(code)
+                .size(kit::TEXT)
+                .wrapping(text::Wrapping::WordOrGlyph);
             kit::list_row(label, false, Surface::Sheet)
                 .on_press(Message::JobCodeSelected(code.clone()))
                 .into()

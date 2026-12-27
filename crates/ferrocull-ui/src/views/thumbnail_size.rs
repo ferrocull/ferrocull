@@ -33,9 +33,9 @@ pub(crate) fn control(size: u32, grid_width: Option<f32>, scale: f32) -> Element
     let track = keyboard_shield(track);
 
     let control = row![
-        crate::icons::thumbnails_small().size(12),
+        crate::icons::thumbnails_small().size(kit::TEXT),
         track,
-        crate::icons::thumbnails_large().size(12),
+        crate::icons::thumbnails_large().size(kit::TEXT),
     ]
     .spacing(spacing::XS)
     .align_y(iced::Alignment::Center);

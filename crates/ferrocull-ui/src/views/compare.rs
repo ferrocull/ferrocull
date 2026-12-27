@@ -75,7 +75,7 @@ pub(crate) fn image_pane(
         tokens().ink_secondary_on_table
     };
     let heading = row![
-        kit::quiet_in(text(label).size(12), label_ink).on_press(PaneEvent::Clicked),
+        kit::quiet_in(text(label).size(kit::TEXT), label_ink).on_press(PaneEvent::Clicked),
         status::chip(item, is_tagged, tokens().ink_on_table),
     ]
     .spacing(spacing::XS)
@@ -97,7 +97,7 @@ pub(crate) fn bottom_bar(
     let promote = kit::button("Promote (G)", Surface::Sheet)
         .on_press(Message::Compare(compare::Message::Promote));
     let choice = |label, is_active, message| {
-        kit::choice(text(label).size(12), is_active)
+        kit::choice(text(label).size(kit::TEXT), is_active)
             .on_press(Message::Compare(message))
             .into()
     };

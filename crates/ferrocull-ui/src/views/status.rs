@@ -12,7 +12,7 @@ use crate::{
     fonts, icons,
     media_view::TagState,
     styles,
-    theme::{Tokens, colors, tokens},
+    theme::{Tokens, radius, tokens},
 };
 
 /// A status mark applicable to a frame, in the order marks are laid out.
@@ -54,7 +54,9 @@ pub(crate) fn marks(item: &Item, tag: TagState) -> Vec<Mark> {
 pub(crate) struct Paint {
     pub fill: Option<Color>,
     pub ink: Color,
-    /// Ink of the tag check, which stays amber where the fill is not.
+    /// Ink of the reject cross.
+    pub cross: Color,
+    /// Ink of the tag check.
     pub check: Color,
     pub outline: Option<Color>,
 }
@@ -62,39 +64,33 @@ pub(crate) struct Paint {
 /// The paint for `marks`. `plain` is the ink of a surface no mark fills, which
 /// depends on what lies behind it.
 ///
-/// Rejection outranks tagging in the fill, and the tag check beside it still
-/// says the frame is tagged. A group tagged only in part never takes the amber
-/// fill, which would claim the whole of it.
+/// The fill says one thing, that the frame will be ingested, so a rejected frame
+/// that is still tagged keeps it beside its cross. A group tagged only in part
+/// never takes the fill, which would claim the whole of it. Rejection steps the
+/// name back.
 pub(crate) fn paint(t: &Tokens, marks: &[Mark], plain: Color) -> Paint {
+    let is_tagged = marks.contains(&Mark::Tagged);
     let is_partial = marks.contains(&Mark::PartiallyTagged);
-    if marks.contains(&Mark::Rejected) {
-        Paint {
-            fill: Some(colors::REJECTED),
-            ink: colors::ON_REJECTED,
-            check: colors::ON_REJECTED,
-            outline: is_partial.then_some(colors::ACCENT),
-        }
-    } else if marks.contains(&Mark::Tagged) {
-        Paint {
-            fill: Some(colors::ACCENT),
-            ink: colors::ON_ACCENT,
-            check: colors::ON_ACCENT,
-            outline: None,
-        }
+    let ink = if is_tagged {
+        t.ink
+    } else if marks.contains(&Mark::Rejected) {
+        t.ink_secondary_on_table
     } else {
-        Paint {
-            fill: None,
-            ink: plain,
-            check: t.amber_ink,
-            outline: is_partial.then_some(t.amber_ink),
-        }
+        plain
+    };
+    Paint {
+        fill: is_tagged.then_some(t.tagged),
+        ink,
+        cross: t.error,
+        check: t.amber_ink,
+        outline: is_partial.then_some(t.amber_ink),
     }
 }
 
 /// The glyph of `mark` in its ink. The caller sets the size.
 pub(crate) fn icon(mark: Mark, paint: Paint) -> Text<'static> {
     match mark {
-        Mark::Rejected => icons::reject().color(paint.ink),
+        Mark::Rejected => icons::reject().color(paint.cross),
         Mark::Tagged | Mark::PartiallyTagged => icons::tag_check().color(paint.check),
         Mark::Ingested => icons::ingested().color(paint.ink),
     }
@@ -112,7 +108,7 @@ pub(crate) fn chip<Message: 'static>(
     plain: Color,
 ) -> Element<'static, Message> {
     const TEXT: f32 = 12.0;
-    const HEIGHT: f32 = 22.0;
+    const HEIGHT: f32 = 24.0;
 
     let marks = marks(item, TagState::of_frame(is_tagged));
     let paint = paint(tokens(), &marks, plain);
@@ -139,7 +135,7 @@ pub(crate) fn chip<Message: 'static>(
         .padding([0.0, 6.0])
         .center_y(HEIGHT)
         .clip(true)
-        .style(move |_| styles::state_fill(paint))
+        .style(move |_| styles::state_fill(paint, radius::CONTROL.into()))
         .into()
 }
 
@@ -154,7 +150,7 @@ pub(crate) mod tests {
     use jiff::Timestamp;
 
     use super::{Mark, Paint, TagState, marks, paint};
-    use crate::theme::{colors, themes};
+    use crate::theme::themes;
 
     pub(crate) fn item(rating: i8, is_ingested: bool) -> Item {
         let second = "2024-01-01T12:00:00Z".parse::<Timestamp>().unwrap();
@@ -244,7 +240,7 @@ pub(crate) mod tests {
 
     /// The rows of the design's caption table, in both themes.
     #[test]
-    fn rejection_outranks_tagging_and_a_partial_tag_only_outlines() {
+    fn the_fill_says_tagged_and_a_partial_tag_only_outlines() {
         for (theme, t) in themes() {
             let plain = t.ink_on_table;
             let painted =
@@ -252,32 +248,30 @@ pub(crate) mod tests {
             let unfilled = Paint {
                 fill: None,
                 ink: plain,
+                cross: t.error,
                 check: t.amber_ink,
                 outline: None,
             };
             let rejected = Paint {
-                fill: Some(colors::REJECTED),
-                ink: colors::ON_REJECTED,
-                check: colors::ON_REJECTED,
-                outline: None,
+                ink: t.ink_secondary_on_table,
+                ..unfilled
             };
             let tagged = Paint {
-                fill: Some(colors::ACCENT),
-                ink: colors::ON_ACCENT,
-                check: colors::ON_ACCENT,
-                outline: None,
+                fill: Some(t.tagged),
+                ink: t.ink,
+                ..unfilled
             };
-            let outlined = |paint: Paint, outline| Paint {
-                outline: Some(outline),
+            let outlined = |paint: Paint| Paint {
+                outline: Some(t.amber_ink),
                 ..paint
             };
             let table = [
                 (0, TagState::Untagged, unfilled),
                 (0, TagState::Tagged, tagged),
-                (0, TagState::Partial, outlined(unfilled, t.amber_ink)),
+                (0, TagState::Partial, outlined(unfilled)),
                 (-1, TagState::Untagged, rejected),
-                (-1, TagState::Tagged, rejected),
-                (-1, TagState::Partial, outlined(rejected, colors::ACCENT)),
+                (-1, TagState::Tagged, tagged),
+                (-1, TagState::Partial, outlined(rejected)),
             ];
             for (rating, tag, expected) in table {
                 assert_eq!(painted(rating, tag), expected, "{theme}: {rating} {tag:?}");

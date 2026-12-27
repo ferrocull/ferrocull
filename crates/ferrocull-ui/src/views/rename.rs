@@ -73,7 +73,7 @@ fn pattern_field(
         Space::new().into()
     } else {
         let saved = saved_patterns.iter().any(|p| p == value);
-        kit::quiet(text(if saved { "Forget" } else { "Save" }).size(12))
+        kit::quiet(text(if saved { "Forget" } else { "Save" }).size(kit::TEXT))
             .on_press(Message::PatternSaveToggled(value.to_owned()))
             .into()
     };

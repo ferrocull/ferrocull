@@ -24,8 +24,10 @@ use crate::{
     theme::{Surface, height, radius, spacing, tokens, tokens_on},
 };
 
-/// Text size of a control's label.
-const LABEL: f32 = 12.0;
+/// Size of body text and of a control's label.
+pub(crate) const TEXT: f32 = 13.0;
+/// Size of supporting text: notes, counts, status messages, tooltips.
+pub(crate) const SMALL: f32 = 12.0;
 /// Glyph size in an icon button.
 const GLYPH: f32 = 14.0;
 /// Side of an on/off control's check box.
@@ -36,7 +38,7 @@ const SWATCH: f32 = 14.0;
 pub(crate) const FOLD: f32 = 20.0;
 /// Room above and below one line of label text that brings a field to
 /// [`height::CONTROL`]. iced lays a line out at 1.3 times its size.
-const FIELD_PADDING: f32 = (height::CONTROL - LABEL * 1.3) / 2.0;
+const FIELD_PADDING: f32 = (height::CONTROL - TEXT * 1.3) / 2.0;
 
 /// A panel, bar or other area lying on the table.
 pub(crate) fn sheet<'a, Message: 'a>(
@@ -101,47 +103,35 @@ pub(crate) fn title<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
 /// The heading over a group of controls.
 pub(crate) fn heading<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
     text(label)
-        .size(13)
+        .size(TEXT)
         .font(fonts::SANS_SEMIBOLD)
         .style(|_| styles::ink(tokens().ink))
 }
 
 /// The name of a list entry, or a line that reads at full strength.
 pub(crate) fn body<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
-    text(label).size(LABEL).style(|_| styles::ink(tokens().ink))
+    text(label).size(TEXT).style(|_| styles::ink(tokens().ink))
 }
 
 /// The name of the field under it.
 pub(crate) fn label<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
     text(label)
-        .size(LABEL)
+        .size(TEXT)
         .style(|_| styles::ink(tokens().ink_secondary))
 }
 
 /// Supporting text: hints, paths, counts.
 pub(crate) fn note<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
     text(label)
-        .size(11)
+        .size(SMALL)
         .style(|_| styles::ink(tokens().ink_secondary))
 }
 
 /// Text that reports a failure.
 pub(crate) fn error<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
-    text(label).size(11).style(|_| styles::ink(tokens().error))
-}
-
-/// Text that warns about what a setting does.
-pub(crate) fn warning<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
     text(label)
-        .size(11)
-        .style(|_| styles::ink(tokens().warning))
-}
-
-/// Text that says a setting is in force.
-pub(crate) fn success<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
-    text(label)
-        .size(LABEL)
-        .style(|_| styles::ink(tokens().success))
+        .size(SMALL)
+        .style(|_| styles::ink(tokens().error))
 }
 
 /// Panel content that has no fill of its own, moved in to where the text of the
@@ -162,7 +152,7 @@ pub(crate) fn button<'a, Message: 'a>(
     label: impl IntoFragment<'a>,
     surface: Surface,
 ) -> Button<'a, Message> {
-    standard(text(label).size(LABEL), surface)
+    standard(text(label).size(TEXT), surface)
 }
 
 /// A standard button that leads its label with a glyph.
@@ -171,7 +161,7 @@ pub(crate) fn button_with_glyph<'a, Message: 'a>(
     label: impl IntoFragment<'a>,
     surface: Surface,
 ) -> Button<'a, Message> {
-    let content = row![glyph.size(LABEL), text(label).size(LABEL)]
+    let content = row![glyph.size(TEXT), text(label).size(TEXT)]
         .spacing(spacing::XS)
         .align_y(Center);
     standard(content, surface)
@@ -189,18 +179,28 @@ fn standard<'a, Message: 'a>(
 
 /// The one amber button of a view: it ingests.
 pub(crate) fn primary<'a, Message: 'a>(label: impl IntoFragment<'a>) -> Button<'a, Message> {
-    iced_button(centered(text(label).size(LABEL).font(fonts::SANS_SEMIBOLD)))
-        .height(height::PRIMARY)
+    iced_button(centered(text(label).size(TEXT).font(fonts::SANS_SEMIBOLD)))
+        .height(height::CONTROL)
         .padding([0.0, 14.0])
         .style(|_, status| styles::primary(tokens(), status))
 }
 
-/// A button whose state or effect is a rejection.
-pub(crate) fn danger<'a, Message: 'a>(label: impl IntoFragment<'a>) -> Button<'a, Message> {
-    iced_button(centered(text(label).size(LABEL)))
-        .height(height::CONTROL)
-        .padding([0.0, 12.0])
-        .style(|_, status| styles::danger(tokens(), status))
+/// A toggle that marks a frame: its glyph and fill take the mark's color while
+/// the frame has it.
+pub(crate) fn mark<'a, Message: 'a>(
+    glyph: Text<'a>,
+    label: &'a str,
+    kind: styles::MarkKind,
+    is_on: bool,
+) -> Button<'a, Message> {
+    let glyph = glyph
+        .size(SMALL)
+        .style(move |_| styles::ink(styles::mark_glyph(tokens(), kind, is_on)));
+    let content = row![glyph, text(label).size(TEXT)]
+        .spacing(6)
+        .align_y(Center);
+    standard(content, Surface::Sheet)
+        .style(move |_, status| styles::mark(tokens(), kind, is_on, status))
 }
 
 /// A button with no fill at rest, for an action that supports another.
@@ -302,7 +302,7 @@ pub(crate) fn on_off<'a, Message: Clone + 'a>(
         row![check_box, label.into()].spacing(5).align_y(Center),
     ))
     .height(height::CONTROL)
-    .padding([0.0, 7.0])
+    .padding([0.0, 6.0])
     .style(move |_, status| styles::on_off(tokens(), is_on, status))
     .on_press_maybe(on_toggle)
 }
@@ -318,7 +318,7 @@ where
     Message: Clone + 'a,
 {
     pick_list(options, Some(selected), on_select)
-        .text_size(LABEL)
+        .text_size(TEXT)
         .padding(Padding::from([FIELD_PADDING, 8.0]))
         .handle(pick_list::Handle::Static(pick_list::Icon {
             font: iced_fonts::BOOTSTRAP_FONT,
@@ -337,7 +337,7 @@ pub(crate) fn field<'a, Message: Clone + 'a>(
     value: &str,
 ) -> TextInput<'a, Message> {
     text_input(placeholder, value)
-        .size(LABEL)
+        .size(TEXT)
         .padding(Padding::from([FIELD_PADDING, 8.0]))
         .style(|_, status| styles::field(tokens(), radius::CONTROL.into(), status))
 }
@@ -359,7 +359,7 @@ pub(crate) fn field_with_menu<'a, Message: Clone + 'a>(
         .placeholder("")
         .handle(pick_list::Handle::None)
         .font(fonts::MONO)
-        .text_size(LABEL)
+        .text_size(TEXT)
         .padding(Padding::from([FIELD_PADDING, 8.0]))
         .style(|_, status| styles::drop_down(tokens(), status))
         .menu_style(|_| styles::menu(tokens()))
@@ -427,7 +427,7 @@ pub(crate) fn swatch<'a, Message: 'a>(
     let square = container(Space::new().width(SWATCH).height(SWATCH))
         .style(move |_| styles::swatch(tokens(), label, selected));
     iced_button(container(square).center(Fill))
-        .width(19)
+        .width(20)
         .height(height::CONTROL)
         .padding(0)
         .style(|_, status| styles::quiet(tokens(), false, status))
@@ -476,7 +476,7 @@ pub(crate) fn tip<'a, Message: 'a>(
     label: impl IntoFragment<'a>,
     position: tooltip::Position,
 ) -> Tooltip<'a, Message> {
-    let bubble = container(text(label).size(11))
+    let bubble = container(text(label).size(SMALL))
         .padding([4.0, spacing::SM])
         .style(|_| styles::tooltip(tokens()));
     tooltip(content, bubble, position)

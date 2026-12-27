@@ -22,7 +22,7 @@ const THUMBNAIL_RESOLUTIONS: [u32; 2] = [256, 512];
 pub(crate) fn rail(selected: Category) -> Element<'static, Message> {
     let items = Category::ALL.into_iter().map(|category| {
         kit::list_row(
-            text(category.label()).size(12),
+            text(category.label()).size(kit::TEXT),
             category == selected,
             Surface::Card,
         )
@@ -145,8 +145,8 @@ fn confirm_callout(
 ) -> Element<'static, Message> {
     let apply =
         kit::button(apply_label, Surface::Well).on_press_maybe((!disabled).then_some(apply_msg));
-    let cancel = kit::quiet(text("Cancel").size(12)).on_press(cancel_msg);
-    let note = disabled.then(|| kit::warning(disabled_note));
+    let cancel = kit::quiet(text("Cancel").size(kit::TEXT)).on_press(cancel_msg);
+    let note = disabled.then(|| kit::note(disabled_note));
 
     kit::well(
         column![

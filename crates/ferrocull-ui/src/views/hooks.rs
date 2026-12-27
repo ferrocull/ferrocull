@@ -16,7 +16,7 @@ pub(crate) fn hooks_panel(hooks: &[Hook]) -> Element<'static, Message> {
     } else {
         let rows = hooks.iter().enumerate().map(|(idx, hook)| {
             let name = text(hook.name.clone())
-                .size(12)
+                .size(kit::TEXT)
                 .wrapping(text::Wrapping::None);
             let toggle = kit::on_off(name, hook.enabled, Some(Message::HookToggled(idx)))
                 .width(96)
