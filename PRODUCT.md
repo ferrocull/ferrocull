@@ -22,19 +22,19 @@ Photo Mechanic muscle memory, open source — zero relearning. Shortcuts, vocabu
 
 ## Brand Personality
 
-Warm, professional, invisible. The "Darkroom Editorial" aesthetic (warm neutrals, amber accents, dark-first) gives the tool a photographic warmth, but the tool's job is to disappear into the culling task — the photographs are the interface, and the chrome recedes behind them.
+Calm, professional, invisible. The darkroom look (true neutral greys, one amber safelight, dark-first) leaves color to the photographs. The tool's job is to disappear into the culling task: the photographs are the interface, and the controls float quietly above them.
 
 ## Anti-references
 
 - Legacy desktop chrome: keep PM's speed and shortcuts, not a cluttered, dialog-heavy interface.
-- Trendy web-app gloss — no glassmorphism, gradient branding, or marketing-page polish inside a working tool.
+- Effects as decoration: blur, shadow and motion show what floats and where it came from, and nothing else. No gradient branding or marketing-page polish inside a working tool.
 - The bare GTK/Qt utility look — the generic unstyled Linux-utility aesthetic; the darkroom theme is deliberate.
 
 ## Design Principles
 
 1. **Muscle memory is sacred.** Photo Mechanic shortcuts and vocabulary are matched verbatim; never invent a novel affordance where a PM convention exists.
 2. **Optimize time-to-decision.** Every screen exists to shorten the gap between seeing a frame and rating, labeling, tagging, or rejecting it.
-3. **The photograph is the interface.** Chrome stays quiet and warm-neutral so the image dominates; UI color (amber accent, label colors) marks state, never decoration.
+3. **The photograph is the interface.** Chrome stays quiet and truly neutral so the image dominates; UI color (amber accent, label colors) marks state, never decoration.
 4. **Keyboard-first, always.** The mouse is optional; a design that requires pointing has failed the primary user.
 5. **Professional, not glossy.** Density, consistency, and restraint over novelty — familiarity a pro can trust.
 6. **Nothing implicit.** A normal action does exactly what the current visible settings say. State the photographer did not just enter (persisted records, remembered decisions, fallbacks) gets its own named action (a separate "Complete backups", not an Ingest that reuses a stored destination), or the divergence shows before acting.
