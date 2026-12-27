@@ -10,10 +10,11 @@ use ferrocull_core::{
     hooks::{Context, Spec, run_hooks},
     ingest::{self, FileResult, execute_ingest},
     media::Item,
+    xmp::sidecar_path_for,
 };
 use iced::{Task, task::sipper};
 
-use super::{Ferrocull, Modal, StatusMessage, file_count, pick_folder};
+use super::{Ferrocull, Modal, file_count, pick_folder};
 use crate::messages::{
     FailureInfo, IngestResult, IngestSnapshot, Message, SuccessInfo, destination,
 };
@@ -122,16 +123,22 @@ fn results_to_ingest_result(results: Vec<FileResult>) -> IngestResult {
             // by matching the intact primary copy. The retry reuses the
             // rendering so it finds that copy even under a per-run token
             // like {sequence}.
-            Ok(s) if !s.backup_failures.is_empty() => failures.push(FailureInfo {
-                source: s.source,
-                error: s
+            Ok(s) if !s.backup_failures.is_empty() => {
+                // Not all of them are backups: a paired file that missed the
+                // primary destination is here too, so each names its own path.
+                let mut reasons: Vec<_> = s
                     .backup_failures
                     .iter()
-                    .map(|(_, e)| format!("Backup: {}", failure_reason(e)))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                rendered_dest: s.rendered_dest,
-            }),
+                    .map(|(_, e)| failure_reason(e))
+                    .collect();
+                // An unreadable source fails every destination the same way.
+                reasons.dedup();
+                failures.push(FailureInfo {
+                    source: s.source,
+                    error: reasons.join("\n"),
+                    rendered_dest: s.rendered_dest,
+                });
+            }
             Ok(s) => successes.push(SuccessInfo {
                 source: s.source,
                 destination: s.destination,
@@ -175,7 +182,7 @@ fn failure_reason(error: &ingest::Error) -> String {
         ingest::Error::Xmp { dest, source } => {
             format!(
                 "Could not write its XMP sidecar {}: {}",
-                dest.display(),
+                sidecar_path_for(dest).display(),
                 cause(source)
             )
         }
@@ -422,16 +429,14 @@ impl Ferrocull {
             // and keyed the same way the ingest itself was recorded. Frames
             // whose ingest failed keep their tag and stay in the working set.
             self.apply_tags(&ingested, false);
-            self.status_message = Some(StatusMessage::Echo(format!(
-                "Ingested {}",
-                file_count(ingested.len())
-            )));
             // Recorded undo/redo entries reference pre-ingest tag state that no
             // longer holds — a stale undo would re-tag already-ingested files.
             self.undo_stack = crate::undo::Stack::default();
             // Reconcile focus: a now-ingested file may leave a "new only"
-            // filter.
+            // filter. The count comes after, since it matters more than the
+            // notice this leaves.
             self.reconcile_focus();
+            self.echo(format!("Ingested {}", file_count(ingested.len())));
         }
 
         if result.successes.is_empty() || self.hooks.is_empty() {
@@ -490,11 +495,11 @@ mod tests {
     use jiff::Timestamp;
 
     use super::{
-        super::{dispatch, tests::app},
+        super::{StatusMessage, dispatch, tests::app},
         Cell, FileCategory, Item, Message, PathBuf, Pattern, failure_reason, item_to_media_file,
         results_to_ingest_result,
     };
-    use crate::messages::grid;
+    use crate::messages::{filters, grid};
 
     /// The reason names the side that failed: a pulled card and a full disk are
     /// fixed in different places.
@@ -518,10 +523,57 @@ mod tests {
         assert!(copy.contains("/photos/IMG_1234.CR3: "), "{copy}");
         assert!(read.contains("/cards/A/IMG_1234.CR3: "), "{read}");
         assert!(!read.contains("/photos"), "{read}");
-        assert!(sidecar.contains("/photos/IMG_1234.CR3: "), "{sidecar}");
+        assert!(sidecar.contains("/photos/IMG_1234.CR3.xmp: "), "{sidecar}");
         for reason in [copy, read, sidecar] {
             assert!(!reason.contains("os error"), "{reason}");
         }
+    }
+
+    #[test]
+    fn a_paired_file_that_missed_the_primary_destination_is_no_backup() {
+        let unreadable = || {
+            let error = Error::Copy(CopyError::Read {
+                src: PathBuf::from("/cards/A/IMG_1234.JPG"),
+                source: std::io::Error::from_raw_os_error(5),
+            });
+            (PathBuf::from("/photos/IMG_1234.JPG"), error)
+        };
+        let result = results_to_ingest_result(vec![Ok(Success {
+            source: PathBuf::from("/cards/A/IMG_1234.CR3"),
+            destination: PathBuf::from("/photos/IMG_1234.CR3"),
+            rendered_dest: None,
+            checksum: String::from("checksum"),
+            source_deleted: false,
+            backup_failures: vec![unreadable(), unreadable()],
+        })]);
+        let reason = &result.failures[0].error;
+        assert!(!reason.contains("Backup"), "{reason}");
+        assert_eq!(reason.lines().count(), 1, "{reason}");
+    }
+
+    #[test]
+    fn the_count_shows_when_new_only_hides_the_ingested_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        drop(dispatch(
+            &mut state,
+            Message::Filters(filters::Message::NewOnlyToggled),
+        ));
+        state.focused_index = Some(0);
+        let result = results_to_ingest_result(vec![Ok(Success {
+            source: PathBuf::from("/src/a"),
+            destination: PathBuf::from("/dest/a"),
+            rendered_dest: None,
+            checksum: String::from("checksum"),
+            source_deleted: false,
+            backup_failures: Vec::new(),
+        })]);
+        drop(dispatch(&mut state, Message::IngestComplete(result)));
+
+        assert_eq!(state.focused_index, None);
+        assert!(
+            matches!(&state.status_message, Some(StatusMessage::Echo(text)) if text == "Ingested 1 file"),
+        );
     }
 
     fn item(capture_settings: CaptureSettings) -> Item {
