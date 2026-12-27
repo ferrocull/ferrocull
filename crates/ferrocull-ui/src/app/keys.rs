@@ -62,8 +62,14 @@ impl Ferrocull {
             return Task::none();
         }
 
-        if self.popover.is_some() && matches!(key, Key::Named(Named::Escape)) {
-            return Task::done(Message::PopoverDismissed);
+        // An open menu holds the keyboard too: it covers cards, and a mark must
+        // not land on a frame it hides.
+        if self.popover.is_some() {
+            return if matches!(key, Key::Named(Named::Escape)) {
+                Task::done(Message::PopoverDismissed)
+            } else {
+                Task::none()
+            };
         }
 
         if toggles_shortcuts(key, modified_key, modifiers, SYSTEM_HELP) {
@@ -391,7 +397,10 @@ mod tests {
         CompareState, Ferrocull, Modal, PreviewState, SettingsState, ViewMode, tests::app,
     };
     use super::{chord_beyond_typing, toggles_shortcuts};
-    use crate::{messages::compare, widgets::ViewState};
+    use crate::{
+        messages::{Popover, compare},
+        widgets::ViewState,
+    };
 
     /// A key as iced reports it: the key without modifiers, the key the
     /// modifiers turned it into, and the modifiers held.
@@ -1279,6 +1288,27 @@ mod tests {
                 (character("z"), &["Compare(ResetZoom)"]),
                 (character("i"), &["ToggleInfoStrip"]),
                 (character("b"), &[]),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_open_menu_swallows_every_key_but_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(1);
+        state.popover = Some(Popover::View);
+        assert_presses(
+            &mut state,
+            [
+                (character("3"), &[]),
+                (character("t"), &[]),
+                (character("x"), &[]),
+                (character("z").holding(Modifiers::COMMAND), &[]),
+                (named(Named::ArrowRight), &[]),
+                (named(Named::Enter), &[]),
+                (named(Named::F1), &[]),
+                (named(Named::Escape), &["PopoverDismissed"]),
             ],
         );
     }

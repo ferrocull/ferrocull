@@ -288,7 +288,7 @@ Keyboard focus shows on text fields only, as a border in the focus color: iced 0
 ### Toolbar
 One line, always. From the left: the Sources panel, the filters, then *View*, the settings and Ingest. *View* holds what is chosen once and left alone: the sort order, how bursts and RAW with JPEG are shown, and hiding rejects. When the line is too short, the filters move into a *Filter* menu that counts the ones in force, first the ratings and labels, then the file types. A test lays the toolbar out at every width from the narrowest one possible to 1400px and fails if a control is cut off.
 
-A press outside an open menu only closes it: it never tags or focuses the photograph under it. Escape closes it too.
+A press outside an open menu only closes it: it never tags or focuses the photograph under it. It holds the keyboard as well: Escape closes it, and no other key reaches the photographs, since a mark must not land on one the menu hides.
 
 ### Ingest panel
 Its sections fold, in the order an ingest runs. The footer stays in view: the backups made, the switch that deletes originals, and the button, which says how many files it takes and whether it deletes them.
