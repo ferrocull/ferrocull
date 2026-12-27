@@ -124,8 +124,8 @@ pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message>
         grid::Message::ThumbnailHover(idx) => {
             if idx != state.hovered_thumbnail {
                 state.hovered_thumbnail = idx;
-                // The star row lives in the hovered cell's overlay alone: when
-                // the overlay moves to another cell the old row goes away
+                // The star row lives in the hovered cell's caption alone: when
+                // the hover moves to another cell the old row goes away
                 // without ever reporting that the cursor left it.
                 state.hovered_star = None;
             }

@@ -104,7 +104,7 @@ pub(crate) fn tag_check<'a>() -> Text<'a> {
     bootstrap::check_lg()
 }
 
-/// The already-ingested mark: captions and the status bar.
+/// The already-ingested mark: captions, and the file name chip.
 pub(crate) fn ingested<'a>() -> Text<'a> {
     bootstrap::download()
 }

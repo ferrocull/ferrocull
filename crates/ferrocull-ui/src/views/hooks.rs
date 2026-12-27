@@ -1,7 +1,7 @@
 use ferrocull_core::Hook;
 use iced::{
-    Element, Fill,
-    widget::{column, container, row, text},
+    Element,
+    widget::{column, row, text},
 };
 
 use crate::{
@@ -31,10 +31,8 @@ pub(crate) fn hooks_panel(hooks: &[Hook]) -> Element<'static, Message> {
             .into()
         });
         // The check boxes start where the panel's text does by their own padding.
-        container(kit::scroll(column(rows).spacing(spacing::XS)).spacing(spacing::XS))
+        kit::capped_scroll(column(rows).spacing(spacing::XS), 150.0)
             .padding(iced::padding::right(spacing::SM))
-            .max_height(150)
-            .width(Fill)
             .into()
     };
 

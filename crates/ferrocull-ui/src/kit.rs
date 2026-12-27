@@ -162,10 +162,7 @@ pub(crate) fn button<'a, Message: 'a>(
     label: impl IntoFragment<'a>,
     surface: Surface,
 ) -> Button<'a, Message> {
-    iced_button(centered(text(label).size(LABEL)))
-        .height(height::CONTROL)
-        .padding([0.0, 10.0])
-        .style(move |_, status| styles::standard(tokens_on(surface), status))
+    standard(text(label).size(LABEL), surface)
 }
 
 /// A standard button that leads its label with a glyph.
@@ -177,6 +174,13 @@ pub(crate) fn button_with_glyph<'a, Message: 'a>(
     let content = row![glyph.size(LABEL), text(label).size(LABEL)]
         .spacing(spacing::XS)
         .align_y(Center);
+    standard(content, surface)
+}
+
+fn standard<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    surface: Surface,
+) -> Button<'a, Message> {
     iced_button(centered(content))
         .height(height::CONTROL)
         .padding([0.0, 10.0])
@@ -212,11 +216,16 @@ pub(crate) fn quiet<'a, Message: 'a>(
 /// A square button carrying one glyph. `selected` marks the state it switches
 /// as on.
 pub(crate) fn icon<'a, Message: 'a>(glyph: Text<'a>, selected: bool) -> Button<'a, Message> {
-    iced_button(container(glyph.size(GLYPH)).center(Fill))
-        .width(height::CONTROL)
-        .height(height::CONTROL)
-        .padding(0)
+    square(glyph.size(GLYPH), height::CONTROL)
         .style(move |_, status| styles::quiet(tokens(), selected, status))
+}
+
+/// A square button `side` wide around one glyph, still without a style.
+fn square<'a, Message: 'a>(glyph: Text<'a>, side: f32) -> Button<'a, Message> {
+    iced_button(container(glyph).center(Fill))
+        .width(side)
+        .height(side)
+        .padding(0)
 }
 
 /// A control inside a caption, in the caption's own ink.
@@ -231,11 +240,7 @@ pub(crate) fn caption_button<'a, Message: 'a>(
 
 /// Takes one entry off a list. Turns red under the pointer.
 pub(crate) fn remove<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
-    let glyph = container(icons::remove().size(10)).center(Fill);
-    let button = iced_button(glyph)
-        .width(height::CONTROL)
-        .height(height::CONTROL)
-        .padding(0)
+    let button = square(icons::remove().size(10), height::CONTROL)
         .style(|_, status| styles::remove(tokens(), status))
         .on_press(on_press);
     tip(button, "Remove", tooltip::Position::Top).into()
@@ -356,11 +361,9 @@ pub(crate) fn field_with_menu<'a, Message: Clone + 'a>(
     )
     .center_x(STRIP)
     .center_y(height::CONTROL);
-    let input = text_input(placeholder, value)
+    let input = field(placeholder, value)
         .on_input(on_input)
         .font(fonts::MONO)
-        .size(LABEL)
-        .padding(Padding::from([FIELD_PADDING, 8.0]))
         .style(move |_, status| styles::field(tokens(), right, status));
 
     iced::widget::stack![picker, chevron, row![Space::new().width(STRIP), input]].into()
@@ -381,10 +384,7 @@ pub(crate) fn list_row<'a, Message: 'a>(
 
 /// The small button that folds and unfolds an entry of a tree.
 pub(crate) fn fold<'a, Message: 'a>(expanded: bool) -> Button<'a, Message> {
-    iced_button(container(chevron(expanded).size(10)).center(Fill))
-        .width(FOLD)
-        .height(FOLD)
-        .padding(0)
+    square(chevron(expanded).size(10), FOLD)
         .style(|_, status| styles::quiet(tokens(), false, status))
 }
 
@@ -410,11 +410,7 @@ pub(crate) fn section_header<'a, Message: 'a>(
     .spacing(spacing::SM)
     .align_y(Center);
 
-    iced_button(centered(content))
-        .width(Fill)
-        .height(height::CONTROL)
-        .padding([0.0, spacing::SM])
-        .style(|_, status| styles::quiet(tokens(), false, status))
+    quiet(content).width(Fill)
 }
 
 /// A color label to pick: `None` stands for "no label".
@@ -456,6 +452,16 @@ pub(crate) fn scroll<'a, Message: 'a>(
             scrollable::Scrollbar::new().width(6).scroller_width(6),
         ))
         .style(|_, status| styles::scrollbar(tokens(), status))
+}
+
+/// A list inside a panel, which scrolls on its own past `max_height`.
+pub(crate) fn capped_scroll<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    max_height: f32,
+) -> Container<'a, Message> {
+    container(scroll(content).spacing(spacing::XS))
+        .max_height(max_height)
+        .width(Fill)
 }
 
 /// `content` with a tooltip that says what it does.

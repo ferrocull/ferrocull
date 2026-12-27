@@ -123,7 +123,7 @@ pub(crate) struct MediaView {
     /// rebuild would produce.
     burst_order: BTreeSet<(CaptureTime, usize)>,
     /// Burst key (first member's second) → members, in capture-time order.
-    /// The burst count is `members.len()` — never duplicated per member.
+    /// The burst count is `members.len()`, never duplicated per member.
     burst_map: HashMap<Timestamp, Vec<usize>>,
     /// Item index → its burst key, for every burst member.
     burst_of: HashMap<usize, Timestamp>,
@@ -2418,7 +2418,7 @@ mod tests {
     }
 
     /// A filter that drops a burst member must drop it from the reported state
-    /// too — the count may only speak for frames still in the working set.
+    /// too: the count may only speak for frames still in the working set.
     #[test]
     fn filtered_out_member_no_longer_counts_toward_the_state() {
         let params = Params::new();

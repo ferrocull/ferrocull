@@ -60,6 +60,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 /// a role reads the same everywhere and both themes stay complete.
 #[derive(Debug)]
 pub(crate) struct Tokens {
+    pub(crate) is_light: bool,
     /// The neutral ground behind sheets and photographs.
     pub(crate) table: Color,
     /// Panels and bars lying on the table.
@@ -100,6 +101,7 @@ pub(crate) struct Tokens {
 }
 
 static DARK: Tokens = Tokens {
+    is_light: false,
     table: rgb(0x17, 0x17, 0x17),
     sheet: rgb(0x2B, 0x28, 0x26),
     well: rgb(0x1D, 0x1B, 0x19),
@@ -125,6 +127,7 @@ static DARK: Tokens = Tokens {
 };
 
 static LIGHT: Tokens = Tokens {
+    is_light: true,
     table: rgb(0xCF, 0xCF, 0xCF),
     sheet: rgb(0xFA, 0xF8, 0xF5),
     well: rgb(0xE9, 0xE4, 0xDD),

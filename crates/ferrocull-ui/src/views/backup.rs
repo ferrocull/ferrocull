@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use iced::{
     Element, Fill,
-    widget::{column, container, row, text},
+    widget::{column, row, text},
 };
 
 use crate::{
@@ -26,10 +26,7 @@ pub(crate) fn backup_panel(destinations: &[PathBuf]) -> Element<'static, Message
             .align_y(iced::Alignment::Center)
             .into()
         });
-        container(kit::scroll(column(rows).spacing(spacing::XS)).spacing(spacing::XS))
-            .max_height(120)
-            .width(Fill)
-            .into()
+        kit::capped_scroll(column(rows).spacing(spacing::XS), 120.0).into()
     };
 
     let add = kit::button("Add Backup\u{2026}", Surface::Sheet).on_press(Message::AddBackupClicked);

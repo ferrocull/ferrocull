@@ -1,6 +1,4 @@
 //! Reusable, theme-aware widget styles.
-//!
-//! **Darkroom Editorial** aesthetic: refined shadows, warm tones, subtle depth.
 
 use ferrocull_core::ColorLabel;
 use iced::{
@@ -159,10 +157,10 @@ fn unfilled(
 /// sheet. The light theme's holds the hover step, so its own hover goes one
 /// further.
 fn selected_on_sheet(t: &Tokens) -> (Color, Color) {
-    let hovered = if t.selected_row == t.selected {
-        t.selected_hover()
-    } else {
+    let hovered = if t.is_light {
         t.pressed
+    } else {
+        t.selected_hover()
     };
     (t.selected_row, hovered)
 }
@@ -176,7 +174,7 @@ pub(crate) fn quiet(t: &Tokens, selected: bool, status: button::Status) -> butto
 /// One choice in its recessed track. The selected one is raised: in the light
 /// theme, where white on the well is a faint step, a small shadow lifts it.
 pub(crate) fn choice(t: &Tokens, selected: bool, status: button::Status) -> button::Style {
-    let raised = selected && t.selected == Color::WHITE && status != button::Status::Pressed;
+    let raised = selected && t.is_light && status != button::Status::Pressed;
     let selected = selected.then(|| (t.selected, t.selected_hover()));
     let shadow = if raised {
         Shadow {
@@ -406,10 +404,7 @@ pub(crate) fn caption_button(ink: Color, status: button::Status) -> button::Styl
     button::Style {
         background: step.map(|alpha| ink.scale_alpha(alpha).into()),
         text_color: ink,
-        border: Border {
-            radius: radius::MARK.into(),
-            ..Default::default()
-        },
+        border: rounded(radius::MARK),
         ..Default::default()
     }
 }
@@ -421,8 +416,7 @@ pub(crate) fn label_mark(label: ColorLabel, ring: Color) -> container::Style {
     style
 }
 
-/// The keyboard cursor: a ring in the inset around a card. Always as wide, so
-/// a card keeps its content in place when the cursor reaches it.
+/// The keyboard cursor: a ring drawn in the inset around a card.
 pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
     container::Style {
         border: Border {
@@ -438,8 +432,7 @@ pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
     }
 }
 
-/// A compare pane. The outline of the active one is as wide on both, so neither
-/// photograph moves when the active pane changes.
+/// A compare pane, outlined while it is the active one.
 pub(crate) fn pane(t: &Tokens, is_active: bool) -> container::Style {
     container::Style {
         border: Border {
@@ -457,14 +450,7 @@ pub(crate) fn pane(t: &Tokens, is_active: bool) -> container::Style {
 
 /// Where a photograph will be once it is decoded.
 pub(crate) fn skeleton(t: &Tokens) -> container::Style {
-    container::Style {
-        background: Some(t.sheet.into()),
-        border: Border {
-            radius: radius::INNER.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
+    surface(t.sheet, radius::INNER)
 }
 
 /// A key cap in the keyboard shortcut overlay.

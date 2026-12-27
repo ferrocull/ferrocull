@@ -1,7 +1,7 @@
 use ferrocull_core::NamedProfile;
 use iced::{
     Element, Fill,
-    widget::{column, container, row, text},
+    widget::{column, row, text},
 };
 
 use crate::{
@@ -35,10 +35,7 @@ pub(crate) fn profiles_panel(
             .align_y(iced::Alignment::Center)
             .into()
         });
-        container(kit::scroll(column(rows).spacing(spacing::XS)).spacing(spacing::XS))
-            .max_height(120)
-            .width(Fill)
-            .into()
+        kit::capped_scroll(column(rows).spacing(spacing::XS), 120.0).into()
     };
 
     let save = row![

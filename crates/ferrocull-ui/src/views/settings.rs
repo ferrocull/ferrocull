@@ -19,7 +19,6 @@ use crate::{
 /// Selectable grid thumbnail resolutions (longest edge, in pixels).
 const THUMBNAIL_RESOLUTIONS: [u32; 2] = [256, 512];
 
-/// The left category rail.
 pub(crate) fn rail(selected: Category) -> Element<'static, Message> {
     let items = Category::ALL.into_iter().map(|category| {
         kit::list_row(

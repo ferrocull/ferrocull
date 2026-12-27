@@ -23,7 +23,6 @@ use crate::{
     theme::tokens,
 };
 
-/// What happened inside a caption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     variant_size_differences,
@@ -51,8 +50,9 @@ mod width {
     pub(super) const GAP: u32 = 60;
     pub(super) const ICON: u32 = 110;
     pub(super) const CHARACTER: u32 = 66;
-    /// Padding, glyph and the gap after it; the label comes on top.
-    pub(super) const BURST: u32 = 190;
+    /// Padding on both sides, glyph and the gap after it; the label comes on
+    /// top.
+    pub(super) const BURST: u32 = 60 + ICON + 20;
     pub(super) const PAIR: u32 = 198;
     pub(super) const LABEL: u32 = 100;
     pub(super) const RATING: u32 = 196;
@@ -63,7 +63,6 @@ mod width {
     }
 }
 
-/// Everything a caption could show for one frame.
 #[derive(Clone, Copy)]
 struct Content<'a> {
     marks: &'a [Mark],
@@ -108,6 +107,16 @@ impl Room {
         }
         fits
     }
+
+    /// How many characters of text still fit.
+    #[expect(
+        clippy::integer_division,
+        reason = "a character that fits only in part does not fit"
+    )]
+    fn characters(&self) -> u32 {
+        let gap = if self.is_empty { 0 } else { width::GAP };
+        self.left.saturating_sub(gap) / width::CHARACTER
+    }
 }
 
 /// Picks what a caption `inner` tenths of a pixel wide shows.
@@ -141,13 +150,6 @@ fn fit(content: Content<'_>, inner: u32) -> Vec<Part> {
     };
 
     let mut shown: Vec<Part> = has_stars.then_some(Part::Stars).into_iter().collect();
-    let mut offer = |part: Part, width: u32| {
-        let fits = room.admit(width);
-        if fits {
-            shown.push(part);
-        }
-        fits
-    };
     for (part, width) in culling
         .map(state)
         .chain(third)
@@ -155,40 +157,43 @@ fn fit(content: Content<'_>, inner: u32) -> Vec<Part> {
         .chain(rating)
         .chain(label)
     {
-        offer(part, width);
-    }
-    for form in name_forms(content.file_name) {
-        let width = width::text(&form);
-        if offer(Part::FileName(form), width) {
-            break;
+        if room.admit(width) {
+            shown.push(part);
         }
     }
-    if content.is_pair {
-        offer(Part::Pair, width::PAIR);
+    if let Some(name) = shorten(content.file_name, room.characters()) {
+        room.admit(width::text(&name));
+        shown.push(Part::FileName(name));
+    }
+    if content.is_pair && room.admit(width::PAIR) {
+        shown.push(Part::Pair);
     }
 
     shown.sort_unstable();
     shown
 }
 
-/// The ways to write `file_name`, longest first: whole, without its extension,
-/// then its last characters behind an ellipsis, down to four. The end is what
+/// `file_name` in at most `most` characters: whole, else without its extension,
+/// else its last characters behind an ellipsis, down to four. The end is what
 /// tells two frames of one card apart.
-fn name_forms(file_name: &str) -> impl Iterator<Item = String> {
+fn shorten(file_name: &str, most: u32) -> Option<String> {
     const SHORTEST_TAIL: usize = 4;
 
+    let most = usize::try_from(most).unwrap_or(usize::MAX);
+    if file_name.chars().count() <= most {
+        return Some(file_name.to_owned());
+    }
     let stem = match file_name.rsplit_once('.') {
         Some((stem, _)) if !stem.is_empty() => stem,
         _ => file_name,
     };
     let length = stem.chars().count();
-    let tails = (SHORTEST_TAIL..length).rev().map(move |kept| {
-        let tail: String = stem.chars().skip(length - kept).collect();
-        format!("\u{2026}{tail}")
-    });
-    [file_name.to_owned(), stem.to_owned()]
-        .into_iter()
-        .chain(tails)
+    if length <= most {
+        return Some(stem.to_owned());
+    }
+    let kept = most.checked_sub(1).filter(|&kept| kept >= SHORTEST_TAIL)?;
+    let tail: String = stem.chars().skip(length - kept).collect();
+    Some(format!("\u{2026}{tail}"))
 }
 
 /// The caption of `item` in a cell whose photograph area is `cell_width` wide.
@@ -207,7 +212,7 @@ pub(crate) fn caption(
         .expect("item path has no filename")
         .to_string_lossy();
     let marks = status::marks(item, tag);
-    let burst_label = burst.map(burst::cell_label);
+    let mut burst_label = burst.map(burst::cell_label);
     let parts = fit(
         Content {
             marks: &marks,
@@ -231,17 +236,15 @@ pub(crate) fn caption(
             Part::Mark(mark) => left = left.push(status::icon(mark, paint).size(TEXT)),
             Part::FileName(name) => left = left.push(file_name_text(name, ink)),
             Part::Burst => {
-                right = right.push(burst.map(|status| {
-                    burst_control(
-                        burst::cell_label(status),
-                        ink,
-                        Event::BurstToggle(status.key()),
-                    )
-                }));
+                let (status, label) = burst
+                    .zip(burst_label.take())
+                    .expect("burst part without a burst");
+                right = right.push(burst_control(label, ink, Event::BurstToggle(status.key())));
             }
             Part::Pair => right = right.push(mono("R+J", ink)),
             Part::Label => {
-                right = right.push(item.color_label.map(|label| label_square(label, ink)));
+                let label = item.color_label.expect("label part without a color label");
+                right = right.push(label_square(label, ink));
             }
             Part::Rating => right = right.push(rating_mark(item.rating, ink)),
             Part::Stars => right = right.push(stars(item.rating, hovered_star, ink)),

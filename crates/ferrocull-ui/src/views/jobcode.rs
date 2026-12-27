@@ -1,7 +1,4 @@
-use iced::{
-    Element, Fill,
-    widget::{column, container},
-};
+use iced::{Element, widget::column};
 
 use crate::{
     kit,
@@ -24,9 +21,7 @@ pub(crate) fn jobcode_panel<'a>(current_code: &str, history: &'a [String]) -> El
         }));
         column![
             kit::inset(kit::label("Recent")),
-            container(kit::scroll(codes).spacing(spacing::XS))
-                .max_height(150)
-                .width(Fill),
+            kit::capped_scroll(codes, 150.0),
         ]
         .spacing(2)
     });

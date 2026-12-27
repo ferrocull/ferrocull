@@ -21,14 +21,18 @@ pub(crate) mod thumbnail_size;
 pub(crate) mod thumbnails;
 
 use iced::{
-    Element,
-    widget::{center, container, tooltip},
+    Element, Fill,
+    widget::{center, container, image, tooltip},
 };
 use iced_aw::Spinner;
 pub(crate) use section::collapsible_section;
 pub(crate) use thumbnails::{GRID_SCROLLABLE_ID, thumbnail_grid};
 
-use crate::{icons, kit, theme::spacing};
+use crate::{
+    icons, kit,
+    theme::spacing,
+    widgets::{self, ViewState, Viewer},
+};
 
 /// Where the shown frame stands among the frames in view. The frame itself may
 /// not be in view, for one just rejected with Hide on, and then has no position.
@@ -50,7 +54,22 @@ fn next<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
     kit::tip(button, "Next", tooltip::Position::Top).into()
 }
 
-/// Stands in for a photograph that is not decoded yet.
-fn loading<'a, Message: 'a>() -> Element<'a, Message> {
-    center(Spinner::new().width(40.0).height(40.0).circle_radius(3.0)).into()
+/// A photograph to zoom and pan, or a spinner until it is decoded.
+fn photograph<Message: 'static>(
+    preview: Option<&image::Handle>,
+    view_state: ViewState,
+    on_change: impl Fn(widgets::Event) -> Message + 'static,
+) -> Element<'static, Message> {
+    preview.map_or_else(
+        || center(Spinner::new().width(40.0).height(40.0).circle_radius(3.0)).into(),
+        |handle| {
+            Viewer::new(handle.clone(), view_state, on_change)
+                .min_scale(0.25)
+                .max_scale(8.0)
+                .scale_step(0.25)
+                .width(Fill)
+                .height(Fill)
+                .into()
+        },
+    )
 }

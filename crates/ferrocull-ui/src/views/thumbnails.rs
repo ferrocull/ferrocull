@@ -17,7 +17,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use crate::{
     app::file_count,
-    fonts, kit,
+    kit,
     media_view::{BurstStatus, TagState},
     styles,
     theme::{spacing, tokens},
@@ -102,12 +102,10 @@ pub(crate) struct CellGeometry {
 }
 
 impl CellGeometry {
-    /// Distance from one card's left edge to the next.
     fn col_pitch(self) -> f32 {
         self.width + self.gap
     }
 
-    /// Distance from one card's top edge to the one below.
     fn row_pitch(self) -> f32 {
         self.height + self.gap
     }
@@ -1048,10 +1046,7 @@ fn build_sections<'a>(
             let date = capture_date(&items[order[start]]);
             let header = container(
                 row![
-                    text(format_date_header(date, today))
-                        .size(13)
-                        .font(fonts::SANS_SEMIBOLD)
-                        .color(tokens().ink_on_table),
+                    kit::heading(format_date_header(date, today)).color(tokens().ink_on_table),
                     text(file_count(count))
                         .size(12)
                         .color(tokens().ink_secondary_on_table),

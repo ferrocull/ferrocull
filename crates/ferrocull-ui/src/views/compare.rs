@@ -17,7 +17,7 @@ use crate::{
     styles,
     theme::{Surface, spacing, tokens},
     views::{self, status},
-    widgets::{self, ViewState, Viewer},
+    widgets::{self, ViewState},
 };
 
 /// What happened in an image pane (no pane identity: the parent knows which pane).
@@ -67,15 +67,7 @@ pub(crate) fn image_pane(
     is_tagged: bool,
     info: Option<Element<'static, PaneEvent>>,
 ) -> Element<'static, PaneEvent> {
-    let photograph = preview.map_or_else(views::loading, |handle| {
-        Viewer::new(handle.clone(), view_state, PaneEvent::ViewStateChanged)
-            .min_scale(0.25)
-            .max_scale(8.0)
-            .scale_step(0.25)
-            .width(Fill)
-            .height(Fill)
-            .into()
-    });
+    let photograph = views::photograph(preview, view_state, PaneEvent::ViewStateChanged);
 
     let label = text(label).size(12).color(if is_active {
         tokens().ink_on_table
@@ -182,8 +174,7 @@ mod tests {
     use super::{PaneEvent, ViewState, image_pane};
     use crate::{headless, styles, theme::themes, views::status::tests::item};
 
-    /// The outline marks the active pane by colour alone: a wider one would
-    /// move the photograph each time Tab switches panes.
+    /// The outline marks the active pane by colour alone.
     #[test]
     fn only_the_colour_of_the_outline_says_which_pane_is_active() {
         for (theme, t) in themes() {

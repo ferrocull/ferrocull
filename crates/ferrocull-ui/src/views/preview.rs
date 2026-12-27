@@ -1,7 +1,7 @@
 //! Full-screen preview mode for culling workflow.
 
 use ferrocull_core::media::Item;
-use iced::{Element, Fill, widget::column};
+use iced::{Element, widget::column};
 
 use crate::{
     icons, kit,
@@ -9,7 +9,7 @@ use crate::{
     messages::{Message, preview},
     theme::tokens,
     views::{self, status},
-    widgets::{ViewState, Viewer},
+    widgets::ViewState,
 };
 
 /// Renders the top bar with position, file name and close button.
@@ -33,16 +33,8 @@ pub(crate) fn image_area(
     preview_image: Option<&iced::widget::image::Handle>,
     view_state: ViewState,
 ) -> Element<'static, Message> {
-    preview_image.map_or_else(views::loading, |handle| {
-        Viewer::new(handle.clone(), view_state, |e| {
-            Message::Preview(preview::Message::ViewStateChanged(e))
-        })
-        .min_scale(0.25)
-        .max_scale(8.0)
-        .scale_step(0.25)
-        .width(Fill)
-        .height(Fill)
-        .into()
+    views::photograph(preview_image, view_state, |event| {
+        Message::Preview(preview::Message::ViewStateChanged(event))
     })
 }
 

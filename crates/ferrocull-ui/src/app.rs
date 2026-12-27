@@ -46,13 +46,13 @@ use crate::{
         filters as filters_msg, grid as grid_msg, settings as settings_msg,
     },
     styles,
-    theme::{Surface, radius, spacing, tokens},
+    theme::{Surface, height, radius, spacing, tokens},
     undo,
     views::{self, collapsible_section},
     widgets::{Splitter, splitter},
 };
 
-/// Transient status-bar message. Errors render in the danger color; action
+/// Transient status-bar message. Errors render in the error ink; action
 /// echoes (rating/label/tag/undo feedback) render in the normal text color.
 enum StatusMessage {
     Error(String),
@@ -1118,9 +1118,7 @@ fn view(state: &Ferrocull) -> Element<'_, Message> {
             .push(config_panel(state));
     }
 
-    let main_content = container(column![main_row, status_bar(state)].spacing(spacing::SM))
-        .padding(spacing::SM)
-        .style(|_| styles::table(tokens()));
+    let main_content = kit::table(column![main_row, status_bar(state)]);
 
     // Always root the tree in a stack! so the root widget type stays consistent
     // across all modes. Without this, switching between stack![main, overlay]
@@ -1188,9 +1186,9 @@ fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
         destination_msg::Message::ToggleIngestFailures,
     ));
 
-    let n = state.last_ingest_failures.len();
+    let failed = file_count(state.last_ingest_failures.len());
     let interior = column![
-        kit::title(format!("{n} file{} failed to ingest", plural(n))),
+        kit::title(format!("{failed} failed to ingest")),
         list,
         row![retry_btn, close_btn]
             .spacing(spacing::SM)
@@ -1406,26 +1404,21 @@ fn panel_gap(state: &Ferrocull, panel: Panel) -> Element<'_, Message> {
 
 /// The button in the filter bar that shows and hides a side panel.
 fn panel_button(state: &Ferrocull, panel: Panel) -> Element<'_, Message> {
-    let (glyph, visible, label) = match panel {
+    let (glyph, visible, hide, show) = match panel {
         Panel::Left => (
             crate::icons::sources_panel(),
             state.left_panel_visible,
-            if state.left_panel_visible {
-                "Hide sources"
-            } else {
-                "Show sources"
-            },
+            "Hide sources",
+            "Show sources",
         ),
         Panel::Right => (
             crate::icons::config_panel(),
             state.right_panel_visible,
-            if state.right_panel_visible {
-                "Hide config"
-            } else {
-                "Show config"
-            },
+            "Hide config",
+            "Show config",
         ),
     };
+    let label = if visible { hide } else { show };
     let button = kit::icon(glyph, visible).on_press(Message::TogglePanel(panel));
     kit::tip(button, label, tooltip::Position::Bottom).into()
 }
@@ -1701,7 +1694,6 @@ fn tally_pair(icon: iced::widget::Text<'_>, count: usize) -> Row<'_, Message> {
     .align_y(iced::Alignment::Center)
 }
 
-/// How much of the scan the grid shows.
 fn files_shown(visible: usize, total: usize) -> String {
     if visible < total {
         format!("Showing {visible} of {total}")
@@ -1715,7 +1707,6 @@ pub(crate) fn file_count(n: usize) -> String {
     format!("{n} file{}", plural(n))
 }
 
-/// The Ingest button says how many frames it will copy.
 fn ingest_label(tagged: usize) -> String {
     if tagged == 0 {
         String::from("Ingest")
@@ -1731,10 +1722,7 @@ fn ingest_label(tagged: usize) -> String {
 fn status_readout(state: &Ferrocull) -> Element<'_, Message> {
     let total = state.media.len();
     if total == 0 {
-        return text("No files scanned")
-            .size(12)
-            .color(tokens().ink_secondary)
-            .into();
+        return kit::label("No files scanned").into();
     }
 
     let amber = tokens().amber_ink;
@@ -1789,8 +1777,8 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
     }
 
     if !state.last_ingest_failures.is_empty() && state.ingest_progress.is_none() {
-        let n = state.last_ingest_failures.len();
-        let label = format!("{n} file{} failed to ingest, show details", plural(n));
+        let failed = file_count(state.last_ingest_failures.len());
+        let label = format!("{failed} failed to ingest, show details");
         items = items.push(
             kit::quiet(kit::error(label).wrapping(Wrapping::None)).on_press(Message::Destination(
                 destination_msg::Message::ToggleIngestFailures,
@@ -1798,8 +1786,6 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
         );
     }
 
-    // Transient status message: errors in the error ink, action echoes in
-    // normal ink.
     if let Some(ref msg) = state.status_message {
         let message = match msg {
             StatusMessage::Error(m) => kit::error(m.as_str()),
@@ -1856,7 +1842,7 @@ fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
         .align_y(iced::Alignment::Center),
     )
     .width(Fill)
-    .height(Length::Fixed(40.0))
+    .height(height::BAR)
     .padding(iced::Padding {
         top: 6.0,
         right: spacing::SM,
