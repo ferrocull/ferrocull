@@ -167,12 +167,16 @@ impl<'a> Toolbar<'a> {
         .into()
     }
 
+    /// How many filters are in force that a line with this `fit` does not show.
+    fn hidden_filters(self, fit: Fit) -> usize {
+        let file_type =
+            usize::from(fit == Fit::Nothing && self.view.filter_mode != FilterMode::All);
+        file_type + usize::from(self.view.new_only) + self.ratings.len() + self.labels.len()
+    }
+
     /// The filters the line has no room for.
     fn filter_menu(self, fit: Fit) -> Element<'a, Message> {
-        let hidden_type =
-            usize::from(fit == Fit::Nothing && self.view.filter_mode != FilterMode::All);
-        let active =
-            hidden_type + usize::from(self.view.new_only) + self.ratings.len() + self.labels.len();
+        let active = self.hidden_filters(fit);
         let label = if active == 0 {
             String::from("Filter")
         } else {
@@ -331,7 +335,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use ferrocull_core::{ColorLabel, ViewPrefs, media::FilterMode};
-    use iced::{Element, Size, advanced::layout::Node};
+    use iced::{Size, advanced::layout::Node};
 
     use super::{ALL_FILTERS, FILE_TYPES, Fit, Toolbar};
     use crate::{
@@ -412,15 +416,9 @@ mod tests {
     #[test]
     fn a_narrow_toolbar_counts_the_filters_it_hides() {
         let session = session();
-        let menu = |fit| {
-            let renderer = renderer();
-            let button: Element<'_, Message> = toolbar(&session).filter_menu(fit);
-            lay_out(&renderer, button, Size::new(400.0, 28.0))
-                .size()
-                .width
-        };
-        // The file type counts once it is hidden too: "(15)" to "(16)".
-        assert!(menu(Fit::Nothing) >= menu(Fit::Types));
+        // New only, six ratings and eight labels, then the file type too.
+        assert_eq!(toolbar(&session).hidden_filters(Fit::Types), 15);
+        assert_eq!(toolbar(&session).hidden_filters(Fit::Nothing), 16);
         assert_eq!(Fit::of(ALL_FILTERS), Fit::All);
         assert_eq!(Fit::of(FILE_TYPES), Fit::Types);
         assert_eq!(Fit::of(FILE_TYPES - 1.0), Fit::Nothing);

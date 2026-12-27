@@ -601,6 +601,30 @@ impl Ferrocull {
         )
     }
 
+    /// Drag the edge of `panel` to `width`, as far as the grid's room allows.
+    fn resize_panel(&mut self, panel: Panel, width: f32) {
+        // In a narrow window the panels show narrower than they were set to be.
+        // The drag starts from what shows, or the edge would leave the pointer.
+        let (left, right) = window::open_panel_widths(self);
+        if self.sources_panel.is_shown() {
+            self.panel_widths.left = left;
+        }
+        if self.ingest_panel.is_shown() {
+            self.panel_widths.right = right;
+        }
+        let beside = match panel {
+            Panel::Left => right,
+            Panel::Right => left,
+        };
+        let room = window::panel_room(self.window_size.width, beside);
+        let widest = room.clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH);
+        let dragged = width.clamp(PANEL_MIN_WIDTH, widest);
+        match panel {
+            Panel::Left => self.panel_widths.left = dragged,
+            Panel::Right => self.panel_widths.right = dragged,
+        }
+    }
+
     fn float_shown(&self) -> f32 {
         self.float.amount(self.now)
     }
@@ -947,8 +971,8 @@ fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
     state.now = Instant::now();
     let floating = state.floating();
     let task = dispatch(state, message);
-    // A dialog covers the toolbar, so nothing stays open behind it.
-    if state.modal.is_some() {
+    // Preview, compare and dialogs cover the toolbar, so nothing it opened stays.
+    if state.modal.is_some() || !matches!(state.view_mode, ViewMode::Grid) {
         state.popover = None;
     }
     if state.floating() != floating {
@@ -1018,11 +1042,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::PanelResized(panel, width) => {
-            let clamped = width.clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH);
-            match panel {
-                Panel::Left => state.panel_widths.left = clamped,
-                Panel::Right => state.panel_widths.right = clamped,
-            }
+            state.resize_panel(panel, width);
             Task::none()
         }
         Message::PanelResizeEnd => {
@@ -1164,6 +1184,8 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
         }
         Message::WindowResized(size) => {
             state.window_size = size;
+            // The toolbar may no longer have the button this opened from.
+            state.popover = None;
             Task::none()
         }
         Message::HooksComplete | Message::Frame | Message::Noop => Task::none(),
@@ -1195,8 +1217,8 @@ mod tests {
     };
     use ferrocull_devices::ScannedFile;
 
-    use super::{ArrivalsWindow, Ferrocull, dispatch};
-    use crate::messages::{Message, ScanEvent};
+    use super::{ArrivalsWindow, Ferrocull, dispatch, update};
+    use crate::messages::{Message, Popover, ScanEvent, grid, settings};
 
     /// An app holding the frames `a`, `b` and `c`, in that order, with its
     /// database and caches in `dir`.
@@ -1276,6 +1298,37 @@ mod tests {
         state.config.view.group_bursts = false;
         state.rebuild_view();
         assert_eq!(state.files_behind(2), 1);
+    }
+
+    /// Whatever covers the toolbar, or may take the button away, closes what it
+    /// opened, and Escape closes that before anything else.
+    #[tokio::test]
+    async fn a_popover_never_outlives_the_toolbar() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let escape = iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
+        for leaving in [
+            Message::Grid(grid::Message::OpenPreview(0)),
+            Message::Settings(settings::Message::Open),
+            Message::WindowResized(iced::Size::new(1600.0, 900.0)),
+        ] {
+            drop(update(&mut state, Message::PopoverToggled(Popover::Filter)));
+            assert_eq!(state.popover, Some(Popover::Filter));
+            drop(update(&mut state, leaving.clone()));
+            assert_eq!(state.popover, None, "after {leaving:?}");
+            state.modal = None;
+            state.view_mode = super::ViewMode::Grid;
+        }
+
+        state.popover = Some(Popover::View);
+        state.focused_index = Some(1);
+        let task = state.handle_key_press(&escape, &escape, iced::keyboard::Modifiers::empty());
+        assert!(task.units() > 0, "Escape does nothing");
+        assert_eq!(
+            state.focused_index,
+            Some(1),
+            "Escape also cleared the focus"
+        );
     }
 
     #[test]

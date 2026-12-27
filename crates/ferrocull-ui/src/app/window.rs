@@ -33,7 +33,7 @@ use crate::{
 /// The smallest window the panels, the toolbar and the grid all fit.
 pub(super) const MIN_SIZE: Size = Size::new(900.0, 600.0);
 /// The least room the side panels leave the grid.
-const MIN_GRID_WIDTH: f32 = 410.0;
+const MIN_GRID_WIDTH: f32 = 420.0;
 /// The window's margin, and the gap between a panel and the grid.
 const MARGIN: f32 = spacing::SM;
 /// What the bars over the grid cover at either end of it.
@@ -65,13 +65,26 @@ fn panel_widths(window: f32, left: Option<f32>, right: Option<f32>) -> (f32, f32
     (width(left), width(right))
 }
 
+/// The most a side panel can take in a window `window` wide, next to another one
+/// `beside` wide, or 0 where that one is closed.
+pub(super) fn panel_room(window: f32, beside: f32) -> f32 {
+    let beside = if beside > 0.0 { beside + MARGIN } else { 0.0 };
+    window - 3.0 * MARGIN - beside - MIN_GRID_WIDTH
+}
+
+/// The widths the side panels rest at, 0 for a closed one.
+pub(super) fn open_panel_widths(state: &Ferrocull) -> (f32, f32) {
+    let open = |panel, width| state.panel(panel).is_shown().then_some(width);
+    panel_widths(
+        state.window_size.width,
+        open(Panel::Left, state.panel_widths.left),
+        open(Panel::Right, state.panel_widths.right),
+    )
+}
+
 pub(super) fn view(state: &Ferrocull) -> Element<'_, Message> {
     let is_open = |panel| state.panel(panel).is_shown();
-    let (left, right) = panel_widths(
-        state.window_size.width,
-        is_open(Panel::Left).then_some(state.panel_widths.left),
-        is_open(Panel::Right).then_some(state.panel_widths.right),
-    );
+    let (left, right) = open_panel_widths(state);
     // The grid takes its final width at once and reflows once, while the panel
     // slides over it.
     let beside = |panel, width| {
@@ -132,7 +145,17 @@ fn middle(state: &Ferrocull) -> Element<'_, Message> {
         Space::new().height(Fill),
         status_bar(state)
     ]
-    .padding([MARGIN, 0.0]);
+    .padding(iced::Padding {
+        top: MARGIN,
+        // The scrollbar runs beside the bars, never under them.
+        right: if state.media.is_view_empty() {
+            0.0
+        } else {
+            views::thumbnails::SCROLLBAR_GUTTER
+        },
+        bottom: MARGIN,
+        left: 0.0,
+    });
 
     let grid: Element<'_, Message> = if state.media.is_view_empty() {
         center(nothing_to_show(state))
@@ -149,6 +172,22 @@ fn middle(state: &Ferrocull) -> Element<'_, Message> {
 fn nothing_to_show(state: &Ferrocull) -> Element<'_, Message> {
     let (heading, hint, action) = if state.scanning || state.scan_in_flight() {
         ("Looking for photographs\u{2026}", None, None)
+    } else if state.config.selected_sources.is_empty() {
+        if state.sources.is_empty() {
+            let add = kit::button("Add Directory\u{2026}", Surface::Sheet)
+                .on_press(Message::Sources(sources_msg::Message::AddDirectoryClicked));
+            (
+                "No photographs yet",
+                Some("Insert a memory card and it appears under Sources, or add a directory."),
+                Some(add),
+            )
+        } else {
+            (
+                "No source is selected",
+                Some("Select one under Sources to see its photographs."),
+                None,
+            )
+        }
     } else if !state.media.is_empty() && state.config.has_active_filters() {
         let clear = kit::button("Clear Filters", Surface::Sheet)
             .on_press(Message::Filters(filters_msg::Message::ClearAll));
@@ -157,24 +196,10 @@ fn nothing_to_show(state: &Ferrocull) -> Element<'_, Message> {
             Some("Clear them to see everything from the selected sources."),
             Some(clear),
         )
-    } else if state.media.is_empty() && !state.config.selected_sources.is_empty() {
+    } else {
         (
             "No photographs here",
             Some("The selected sources hold no photograph or video that Ferrocull reads."),
-            None,
-        )
-    } else if state.media.is_empty() {
-        let add = kit::button("Add Directory\u{2026}", Surface::Sheet)
-            .on_press(Message::Sources(sources_msg::Message::AddDirectoryClicked));
-        (
-            "No photographs yet",
-            Some("Insert a memory card and it appears under Sources, or add a directory."),
-            Some(add),
-        )
-    } else {
-        (
-            "No source is selected",
-            Some("Select one under Sources to see its photographs."),
             None,
         )
     };
@@ -204,12 +229,24 @@ fn side_panels(state: &Ferrocull) -> Element<'_, Message> {
         let amount = state.panel(panel).amount(state.now);
         (amount > 0.0).then_some(amount)
     };
-    // A panel on its way out keeps the width it had.
     let (left, right) = (amount_shown(Panel::Left), amount_shown(Panel::Right));
-    let widths = panel_widths(
+    let resting = open_panel_widths(state);
+    let leaving = panel_widths(
         state.window_size.width,
         left.map(|_| state.panel_widths.left),
         right.map(|_| state.panel_widths.right),
+    );
+    // A panel on its way out keeps the width it had.
+    let width = |panel, open, closing| {
+        if state.panel(panel).is_shown() {
+            open
+        } else {
+            closing
+        }
+    };
+    let widths = (
+        width(Panel::Left, resting.0, leaving.0),
+        width(Panel::Right, resting.1, leaving.1),
     );
     let nothing = || Element::from(Space::new());
 
@@ -934,10 +971,11 @@ mod tests {
     use iced::{Point, Size};
 
     use super::{
-        MIN_GRID_WIDTH, MIN_SIZE, files_shown, ingest_label, middle, nothing_to_show, panel_widths,
+        MIN_GRID_WIDTH, MIN_SIZE, files_shown, ingest_label, middle, nothing_to_show,
+        open_panel_widths, panel_widths,
     };
     use crate::{
-        app::tests::app,
+        app::{dispatch, tests::app},
         headless,
         messages::{Message, Panel, filters, sources},
     };
@@ -973,13 +1011,39 @@ mod tests {
         assert!(left > right && right > 100.0, "{left} {right}");
     }
 
+    /// The dragged edge follows the pointer in a window that squeezes the panels,
+    /// and the other panel keeps still.
+    #[test]
+    fn a_squeezed_panel_follows_the_drag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.window_size = MIN_SIZE;
+        drop(dispatch(&mut state, Message::TogglePanel(Panel::Right)));
+        let (left, right) = open_panel_widths(&state);
+        assert!(left < state.panel_widths.left, "{left} is not squeezed");
+
+        drop(dispatch(
+            &mut state,
+            Message::PanelResized(Panel::Left, left - 4.0),
+        ));
+        assert_eq!(open_panel_widths(&state), (left - 4.0, right));
+        // There is no room to widen it: the grid already has its least.
+        drop(dispatch(
+            &mut state,
+            Message::PanelResized(Panel::Left, left + 40.0),
+        ));
+        let (widest, still) = open_panel_widths(&state);
+        assert!((left - 1.0..=left + 1.0).contains(&widest), "{widest}");
+        assert_eq!(still, right);
+    }
+
     #[test]
     fn the_toolbar_ends_open_the_two_panels() {
         let dir = tempfile::tempdir().unwrap();
         let state = app(&dir);
         let renderer = headless::renderer();
         let size = Size::new(1000.0, 700.0);
-        for (panel, x) in [(Panel::Left, 22.0), (Panel::Right, 970.0)] {
+        for (panel, x) in [(Panel::Left, 22.0), (Panel::Right, 960.0)] {
             let sent = headless::press(&renderer, middle(&state), size, Point::new(x, 30.0));
             assert!(
                 matches!(sent[..], [Message::TogglePanel(toggled)] if toggled == panel),

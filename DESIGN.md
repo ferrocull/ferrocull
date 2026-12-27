@@ -238,7 +238,7 @@ Binary-size stance: the alpha ships the full font files (four Plex statics plus 
 The window has three layers.
 
 1. **The table with the photographs.** The grid runs from the top of the window to the bottom.
-2. **Sheets beside them.** The Sources panel on the left and the Ingest panel on the right are opaque, with 8px around and between. The Ingest panel is closed until it is wanted. The grip that resizes a panel lies in the gap and shows only while the pointer is on it or drags it. In a narrow window the panels shrink together, so the grid always keeps 410px.
+2. **Sheets beside them.** The Sources panel on the left and the Ingest panel on the right are opaque, with 8px around and between. The Ingest panel is closed until it is wanted. The grip that resizes a panel lies in the gap and shows only while the pointer is on it or drags it. In a narrow window the panels shrink together, so the grid always keeps 420px.
 3. **Glass above them.** The toolbar at the top and the status bar at the bottom of the grid, menus, dialogs, and the bars of the preview.
 
 The smallest window is 900 by 600px.

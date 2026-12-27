@@ -153,28 +153,44 @@ fn results_to_ingest_result(results: Vec<FileResult>) -> IngestResult {
     }
 }
 
-/// Why a file was not copied, for the dialog that already names the file.
+/// Why a file was not ingested, for the dialog that already names the file.
 fn failure_reason(error: &ingest::Error) -> String {
-    let ingest::Error::Copy(error) = error else {
-        return error.to_string();
-    };
     match error {
-        CopyError::Io { dest, source, .. } => {
-            let cause = source.to_string();
-            // The number that ends a system error means nothing to a reader.
-            let reason = cause.split_once(" (os error").map_or(&*cause, |(r, _)| r);
-            format!("{reason}: {}", dest.display())
+        ingest::Error::Copy(CopyError::Read { source, .. }) => {
+            format!("Could not read it from its source: {}", cause(source))
         }
-        CopyError::DestinationExists { path } => {
+        ingest::Error::Copy(CopyError::Io { dest, source, .. }) => {
+            format!("Could not copy it to {}: {}", dest.display(), cause(source))
+        }
+        ingest::Error::Copy(CopyError::DestinationExists { path }) => {
             format!("Another file is already there: {}", path.display())
         }
-        CopyError::SourceChanged { .. } => {
+        ingest::Error::Copy(CopyError::SourceChanged { .. }) => {
             String::from("It changed on its source while it was being copied.")
         }
-        CopyError::DestinationChanged { path } => {
+        ingest::Error::Copy(CopyError::DestinationChanged { path }) => {
             format!("The copy was changed during the ingest: {}", path.display())
         }
+        ingest::Error::Xmp { dest, source } => {
+            format!(
+                "Could not write its XMP sidecar {}: {}",
+                dest.display(),
+                cause(source)
+            )
+        }
+        ingest::Error::InvalidDestinationPath { rendered, .. } => {
+            format!("The rename pattern gives an unusable path: {rendered}")
+        }
     }
+}
+
+/// What the system said, without the number that ends it, which means nothing to
+/// a reader.
+fn cause(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    text.split_once(" (os error")
+        .map_or(&*text, |(words, _)| words)
+        .to_owned()
 }
 
 /// Render the item's destination with the pattern matching its media type,
@@ -479,18 +495,32 @@ mod tests {
     };
     use crate::messages::grid;
 
-    /// The dialog names the file above the reason, so the reason does not.
+    /// The reason names the side that failed: a pulled card and a full disk are
+    /// fixed in different places.
     #[test]
-    fn a_failure_reads_as_a_reason_without_codes() {
-        let full = Error::Copy(CopyError::Io {
+    fn a_failure_names_the_side_that_failed() {
+        let dest = PathBuf::from("/photos/IMG_1234.CR3");
+        let os_error = std::io::Error::from_raw_os_error;
+        let copy = failure_reason(&Error::Copy(CopyError::Io {
             src: PathBuf::from("/cards/A/IMG_1234.CR3"),
-            dest: PathBuf::from("/photos/IMG_1234.CR3"),
-            source: std::io::Error::from_raw_os_error(28),
+            dest: dest.clone(),
+            source: os_error(28),
+        }));
+        let read = failure_reason(&Error::Copy(CopyError::Read {
+            src: PathBuf::from("/cards/A/IMG_1234.CR3"),
+            source: os_error(5),
+        }));
+        let sidecar = failure_reason(&Error::Xmp {
+            dest,
+            source: os_error(28),
         });
-        let reason = failure_reason(&full);
-        assert!(!reason.contains("os error"), "{reason}");
-        assert!(!reason.contains("/cards/A"), "{reason}");
-        assert!(reason.ends_with(": /photos/IMG_1234.CR3"), "{reason}");
+        assert!(copy.contains("/photos/IMG_1234.CR3: "), "{copy}");
+        assert!(read.contains("from its source: "), "{read}");
+        assert!(!read.contains("/photos"), "{read}");
+        assert!(sidecar.contains("/photos/IMG_1234.CR3: "), "{sidecar}");
+        for reason in [copy, read, sidecar] {
+            assert!(!reason.contains("os error"), "{reason}");
+        }
     }
 
     fn item(capture_settings: CaptureSettings) -> Item {
