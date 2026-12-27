@@ -1245,11 +1245,8 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
     .map(map_item_event.with(active_path));
 
     let top = views::compare::top_bar(
-        select_item,
-        candidate_item,
         state.ordinal_position(cmp.select_index),
         state.media.visible_len(),
-        active_pane,
         cmp.lock_scroll,
     );
     // Both readouts are rendered together so each pane can emphasize exactly
@@ -1276,7 +1273,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
             .map(iced::widget::image::Allocation::handle),
         active_pane == compare_msg::Pane::Select,
         cmp.select_view_state,
-        "SELECT",
+        "Select",
         select_item,
         state.selected.contains(&cmp.select_index),
         select_info,
@@ -1288,7 +1285,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
             .map(iced::widget::image::Allocation::handle),
         active_pane == compare_msg::Pane::Candidate,
         cmp.candidate_view_state,
-        "CANDIDATE",
+        "Candidate",
         candidate_item,
         state.selected.contains(&cmp.candidate_index),
         candidate_info,
@@ -1312,6 +1309,7 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
 
     let top = views::preview::top_bar(
         item,
+        state.selected.contains(&p.index),
         state.ordinal_position(p.index),
         state.media.visible_len(),
     );
@@ -1321,15 +1319,15 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
             .get(&item.path)
             .map(iced::widget::image::Allocation::handle),
         p.view_state,
-        item,
-        state.selected.contains(&p.index),
     );
     // Emphasis means "differs from the other frame", so with only one frame on
     // screen every field stays in the muted tone.
     let info = state.info_strip_open.then(|| {
         let values = views::info::readout(&item.capture_settings, item.capture_time);
-        let badge = state.burst_status(p.index).map(views::preview::burst_badge);
-        views::info::strip(&values, [false; views::info::FIELD_COUNT], badge)
+        let burst = state
+            .burst_status(p.index)
+            .map(views::preview::burst_control);
+        views::info::strip(&values, [false; views::info::FIELD_COUNT], burst)
     });
     let bottom = views::preview::bottom_bar(item_ctrl);
 

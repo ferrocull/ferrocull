@@ -20,5 +20,37 @@ pub(crate) mod status;
 pub(crate) mod thumbnail_size;
 pub(crate) mod thumbnails;
 
+use iced::{
+    Element,
+    widget::{center, container, tooltip},
+};
+use iced_aw::Spinner;
 pub(crate) use section::collapsible_section;
 pub(crate) use thumbnails::{GRID_SCROLLABLE_ID, thumbnail_grid};
+
+use crate::{icons, kit, theme::spacing};
+
+/// Where the shown frame stands among the frames in view. The frame itself may
+/// not be in view, for one just rejected with Hide on, and then has no position.
+fn position<'a, Message: 'a>(position: Option<usize>, total: usize) -> Element<'a, Message> {
+    let position = position.map_or_else(|| "\u{2013}".to_owned(), |p| (p + 1).to_string());
+    let label = kit::label(format!("{position} / {total}"));
+    container(label).padding([0.0, spacing::XS]).into()
+}
+
+/// Steps to the frame before.
+fn previous<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
+    let button = kit::icon(icons::nav_previous(), false).on_press(on_press);
+    kit::tip(button, "Previous", tooltip::Position::Top).into()
+}
+
+/// Steps to the frame after.
+fn next<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
+    let button = kit::icon(icons::nav_next(), false).on_press(on_press);
+    kit::tip(button, "Next", tooltip::Position::Top).into()
+}
+
+/// Stands in for a photograph that is not decoded yet.
+fn loading<'a, Message: 'a>() -> Element<'a, Message> {
+    center(Spinner::new().width(40.0).height(40.0).circle_radius(3.0)).into()
+}

@@ -372,131 +372,6 @@ pub(crate) fn scrollbar(t: &Tokens, status: scrollable::Status) -> scrollable::S
     }
 }
 
-/// Disabled fill for primary/danger buttons: weak-step background with the
-/// base text at reduced alpha — muted but still legible in both themes.
-fn disabled_tonal(palette: &iced::theme::palette::Extended) -> (Color, Color, f32) {
-    (
-        palette.background.weak.color,
-        palette.background.base.text.scale_alpha(0.75),
-        0.0,
-    )
-}
-
-/// Amber accent button for primary actions.
-#[must_use]
-pub(crate) fn primary_button(theme: &Theme, status: button::Status) -> button::Style {
-    let palette = theme.extended_palette();
-    let (bg, text, shadow_alpha) = match status {
-        button::Status::Active => (colors::ACCENT, colors::ON_ACCENT, 0.15),
-        button::Status::Hovered => (colors::ACCENT_HOVER, colors::ON_ACCENT, 0.2),
-        button::Status::Pressed => (colors::ACCENT_PRESSED, colors::ON_ACCENT, 0.1),
-        button::Status::Disabled => disabled_tonal(palette),
-    };
-
-    button::Style {
-        background: Some(bg.into()),
-        text_color: text,
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: radius::SM.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, shadow_alpha),
-            offset: Vector::new(0.0, 1.0),
-            blur_radius: 2.0,
-        },
-        ..Default::default()
-    }
-}
-
-/// Secondary button with subtle background and border.
-#[must_use]
-pub(crate) fn secondary_button(theme: &Theme, status: button::Status) -> button::Style {
-    let palette = theme.extended_palette();
-    let (bg, border_color) = match status {
-        button::Status::Active => (
-            palette.background.weak.color,
-            palette.background.strong.color,
-        ),
-        button::Status::Hovered => (
-            palette.background.neutral.color,
-            palette.background.stronger.color,
-        ),
-        button::Status::Pressed => (
-            palette.background.weakest.color,
-            palette.background.strong.color,
-        ),
-        button::Status::Disabled => (
-            palette.background.weakest.color,
-            palette.background.weaker.color,
-        ),
-    };
-
-    let text_color = match status {
-        button::Status::Disabled => palette.background.strong.text,
-        _ => palette.background.base.text,
-    };
-
-    button::Style {
-        background: Some(bg.into()),
-        text_color,
-        border: Border {
-            color: border_color,
-            width: 1.0,
-            radius: radius::SM.into(),
-        },
-        ..Default::default()
-    }
-}
-
-/// Danger button for destructive actions (e.g., reject).
-#[must_use]
-pub(crate) fn danger_button(theme: &Theme, status: button::Status) -> button::Style {
-    let palette = theme.extended_palette();
-    let (bg, text) = match status {
-        button::Status::Active => (colors::DANGER_REST, Color::WHITE),
-        button::Status::Hovered => (colors::DANGER_HOVER, Color::WHITE),
-        button::Status::Pressed => (colors::DANGER_PRESSED, Color::WHITE),
-        button::Status::Disabled => {
-            let (bg, text, _) = disabled_tonal(palette);
-            (bg, text)
-        }
-    };
-
-    button::Style {
-        background: Some(bg.into()),
-        text_color: text,
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: radius::SM.into(),
-        },
-        ..Default::default()
-    }
-}
-
-/// Dark background for fullscreen preview overlay.
-#[must_use]
-pub(crate) fn preview_background(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.base.color.into()),
-        ..Default::default()
-    }
-}
-
-/// Semi-transparent bar for preview top/bottom controls.
-#[must_use]
-pub(crate) fn preview_bar(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    let base = palette.background.base.color;
-    container::Style {
-        background: Some(Color::from_rgba(base.r, base.g, base.b, 0.85).into()),
-        ..Default::default()
-    }
-}
-
 /// Full-screen dimming scrim behind the Settings popup. A warm near-black at
 /// partial opacity so the grid reads as pushed back, not hidden.
 #[must_use]
@@ -563,6 +438,23 @@ pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
     }
 }
 
+/// A compare pane. The outline of the active one is as wide on both, so neither
+/// photograph moves when the active pane changes.
+pub(crate) fn pane(t: &Tokens, is_active: bool) -> container::Style {
+    container::Style {
+        border: Border {
+            radius: radius::CONTROL.into(),
+            width: 2.0,
+            color: if is_active {
+                t.ink_on_table
+            } else {
+                Color::TRANSPARENT
+            },
+        },
+        ..Default::default()
+    }
+}
+
 /// Where a photograph will be once it is decoded.
 pub(crate) fn skeleton(t: &Tokens) -> container::Style {
     container::Style {
@@ -571,88 +463,6 @@ pub(crate) fn skeleton(t: &Tokens) -> container::Style {
             radius: radius::INNER.into(),
             ..Default::default()
         },
-        ..Default::default()
-    }
-}
-
-/// Semi-transparent overlay badge (info bar, pair badge, rated badge).
-#[must_use]
-pub(crate) fn overlay_badge(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(colors::OVERLAY_BADGE.into()),
-        // Fixed dark fill: badge ink is explicit, never the theme text color.
-        text_color: Some(colors::BADGE_TEXT),
-        border: Border {
-            radius: radius::SM.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
-/// Overlay badge ringed in `outline` — the hollow counterpart of
-/// [`overlay_badge`], for a mark that qualifies rather than asserts (partial
-/// tagging). Keeps the same warm-black fill so the glyph stays legible over
-/// any photograph; only the ring distinguishes it.
-pub(crate) fn outlined_badge(outline: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(colors::OVERLAY_BADGE.into()),
-        text_color: Some(colors::BADGE_TEXT),
-        border: Border {
-            radius: radius::SM.into(),
-            width: 1.5,
-            color: outline,
-        },
-        ..Default::default()
-    }
-}
-
-/// Rounded badge with custom dark background (rejected, preview icon). Text
-/// is the explicit badge ink — the fills stay dark in both themes.
-pub(crate) fn rounded_badge(bg: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(bg.into()),
-        text_color: Some(colors::BADGE_TEXT),
-        border: Border {
-            radius: radius::SM.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
-/// Burst count badge button: deep warm-taupe pill that lightens on hover/press.
-pub(crate) fn burst_badge(_theme: &Theme, status: button::Status) -> button::Style {
-    let bg = match status {
-        button::Status::Hovered | button::Status::Pressed => colors::BADGE_BURST_HOVER,
-        _ => colors::BADGE_BURST,
-    };
-
-    button::Style {
-        background: Some(bg.into()),
-        text_color: colors::BADGE_TEXT,
-        border: Border {
-            radius: radius::SM.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
-/// Invisible button for clickable areas (icons, badges).
-#[must_use]
-pub(crate) fn ghost_button(theme: &Theme, status: button::Status) -> button::Style {
-    let palette = theme.extended_palette();
-    let bg = match status {
-        button::Status::Hovered => palette.background.neutral.color,
-        button::Status::Pressed => palette.background.weakest.color,
-        _ => Color::TRANSPARENT,
-    };
-
-    button::Style {
-        background: Some(bg.into()),
-        text_color: palette.background.base.text,
-        border: Border::default(),
         ..Default::default()
     }
 }

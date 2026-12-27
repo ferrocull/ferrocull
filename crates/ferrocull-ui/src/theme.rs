@@ -1,51 +1,27 @@
 //! Theme system with Light/Dark mode and OS preference detection.
 //!
-//! **Darkroom Editorial** aesthetic: warm neutrals, amber accents, refined for photography.
+//! Warm sheets on a neutral table, so nothing tints the photographs, with amber
+//! kept for tagged frames and ingest.
 
 use std::cell::Cell;
 
 use ferrocull_core::ThemePreference;
-use iced::{
-    Color, Theme,
-    theme::{Palette, palette},
-};
-
-#[derive(Clone, Copy)]
-struct CachedTheme {
-    palette: palette::Extended,
-    is_dark: bool,
-}
+use iced::{Color, Theme, theme::Palette};
 
 thread_local! {
     static PREFERENCE: Cell<ThemePreference> = const { Cell::new(ThemePreference::Auto) };
-    static CACHED: Cell<Option<CachedTheme>> = const { Cell::new(None) };
-}
-
-fn cached() -> CachedTheme {
-    CACHED.with(Cell::get).unwrap_or_else(|| {
-        let theme = dark_theme();
-        CachedTheme {
-            palette: *theme.extended_palette(),
-            is_dark: true,
-        }
-    })
+    static IS_DARK: Cell<bool> = const { Cell::new(true) };
 }
 
 /// Build an iced `Theme`. Called once per frame by iced's runtime. Pure: reads
-/// from cache populated by `set_os_is_dark` (called from the app's update arms).
+/// the value `set_os_is_dark` resolved (called from the app's update arms).
 #[must_use]
 pub(crate) fn resolve_theme() -> Theme {
-    if cached().is_dark {
-        dark_theme()
+    if IS_DARK.with(Cell::get) {
+        iced_theme("Ferrocull Dark", &DARK)
     } else {
-        light_theme()
+        iced_theme("Ferrocull Light", &LIGHT)
     }
-}
-
-/// Extended palette. Pure: reads from the same cache as `resolve_theme`.
-#[must_use]
-pub(crate) fn palette() -> palette::Extended {
-    cached().palette
 }
 
 /// Detect the OS dark mode preference. Performs OS I/O — call from a `Task`
@@ -67,13 +43,7 @@ pub(crate) fn set_os_is_dark(os_is_dark: bool) {
         ThemePreference::Light => false,
         ThemePreference::Auto => os_is_dark,
     };
-    let theme = if is_dark { dark_theme() } else { light_theme() };
-    CACHED.with(|c| {
-        c.set(Some(CachedTheme {
-            palette: *theme.extended_palette(),
-            is_dark,
-        }));
-    });
+    IS_DARK.with(|dark| dark.set(is_dark));
 }
 
 /// Set theme preference and re-resolve against current OS value.
@@ -229,7 +199,7 @@ pub(crate) fn tokens() -> &'static Tokens {
 /// The current theme's roles as they read for a control lying on `surface`.
 #[must_use]
 pub(crate) fn tokens_on(surface: Surface) -> &'static Tokens {
-    match (cached().is_dark, surface) {
+    match (IS_DARK.with(Cell::get), surface) {
         (true, Surface::Sheet | Surface::Well) => &DARK,
         (true, Surface::Card) => &DARK_CARD,
         (false, Surface::Sheet | Surface::Card) => &LIGHT,
@@ -248,34 +218,13 @@ pub(crate) mod colors {
 
     pub(crate) const ON_ACCENT: Color = rgb(0x2A, 0x26, 0x22); // Warm-black ink on amber button fills (both themes)
 
-    pub(crate) const SUCCESS: Color = rgb(0x5C, 0xB8, 0x7A); // Soft sage green
-    pub(crate) const WARNING: Color = rgb(0xE5, 0xA8, 0x53); // Warm gold (close to accent family)
-    pub(crate) const DANGER: Color = rgb(0xD9, 0x53, 0x53); // Warm red (semantic text ink)
-    // Resting fill for danger *buttons*: deepened from DANGER so white ink clears
-    // 4.5:1 (DANGER itself is 3.95:1 with white). Kept separate from DANGER so the
-    // danger text ink stays bright enough (4.53:1) on the dark theme.
+    // Fills of the danger button; white ink clears 4.5:1 on each.
     pub(crate) const DANGER_REST: Color = rgb(0xCB, 0x47, 0x47);
     pub(crate) const DANGER_HOVER: Color = rgb(0xB9, 0x3C, 0x3C);
     pub(crate) const DANGER_PRESSED: Color = rgb(0x9E, 0x30, 0x30);
 
-    pub(crate) const OVERLAY_BADGE: Color = Color::from_rgba(0.12, 0.11, 0.10, 0.88);
     pub(crate) const REJECTED: Color = rgb(0x7A, 0x2B, 0x2B); // Fill behind a rejected frame's name
     pub(crate) const ON_REJECTED: Color = Color::WHITE;
-    pub(crate) const BADGE_REJECTED: Color = Color::from_rgba(0.75, 0.15, 0.15, 0.92);
-    pub(crate) const BADGE_BURST: Color = rgb(0x6B, 0x5D, 0x4E); // Deep warm taupe; holds 4.5:1 with BADGE_TEXT
-    pub(crate) const BADGE_BURST_HOVER: Color = rgb(0x74, 0x63, 0x53); // Lightened on hover, still 4.5:1
-
-    // Explicit warm-white text on the fixed dark badge fills above — badges
-    // keep their own ink in both themes instead of inheriting theme text.
-    pub(crate) const BADGE_TEXT: Color = rgb(0xF0, 0xEB, 0xE5);
-
-    // "Already ingested" ink on OVERLAY_BADGE. Deliberately not amber: the
-    // Safelight Rule reserves amber for active state, and a copied frame is
-    // completed history. The muted-taupe text colour reads only 4.13:1 here;
-    // this lighter taupe clears the floor at 5.94:1.
-    pub(crate) const BADGE_INGESTED: Color = rgb(0xA8, 0x96, 0x82);
-
-    pub(crate) const RATING_STAR: Color = rgb(0xE5, 0xA8, 0x53); // Rating stars/badge — WARNING's hue, its own role
 
     // Indexed to match ColorLabel discriminants 1-7
     pub(crate) const COLOR_LABEL_1: Color = rgb(0xD9, 0x4F, 0x4F); // Warm red
@@ -307,8 +256,6 @@ pub(crate) mod spacing {
 }
 
 pub(crate) mod radius {
-    pub(crate) const SM: f32 = 4.0;
-
     /// Panels, bars and dialog cards.
     pub(crate) const SHEET: f32 = 10.0;
     /// Buttons, fields, menus and tracks.
@@ -321,6 +268,8 @@ pub(crate) mod radius {
 
 /// Control heights, in logical pixels.
 pub(crate) mod height {
+    /// Status bar, and the bars of preview and compare.
+    pub(crate) const BAR: f32 = 40.0;
     pub(crate) const CONTROL: f32 = 26.0;
     pub(crate) const PRIMARY: f32 = 28.0;
     /// A choice inside its track.
@@ -328,28 +277,18 @@ pub(crate) mod height {
     pub(crate) const ROW: f32 = 24.0;
 }
 
-fn dark_theme() -> Theme {
-    let pal = Palette {
-        background: rgb(0x18, 0x17, 0x16), // Warm near-black
-        text: rgb(0xF0, 0xEB, 0xE5),       // Warm white
-        primary: colors::ACCENT,
-        success: colors::SUCCESS,
-        warning: colors::WARNING,
-        danger: colors::DANGER,
+/// What iced draws with where no style of ours reaches. Its primary is plain
+/// ink: amber there would mark something that is not tagged.
+fn iced_theme(name: &'static str, t: &Tokens) -> Theme {
+    let palette = Palette {
+        background: t.sheet,
+        text: t.ink,
+        primary: t.ink,
+        success: t.success,
+        warning: t.warning,
+        danger: t.error,
     };
-    Theme::custom_with_fn("Ferrocull Dark", pal, palette::Extended::generate)
-}
-
-fn light_theme() -> Theme {
-    let pal = Palette {
-        background: rgb(0xFA, 0xF8, 0xF5), // Warm white
-        text: rgb(0x2A, 0x26, 0x22),       // Warm black
-        primary: colors::ACCENT,
-        success: colors::SUCCESS,
-        warning: colors::WARNING,
-        danger: colors::DANGER,
-    };
-    Theme::custom_with_fn("Ferrocull Light", pal, palette::Extended::generate)
+    Theme::custom(name, palette)
 }
 
 /// WCAG relative luminance.
@@ -552,19 +491,6 @@ mod tests {
         assert!(
             gray_sat < 0.2,
             "Gray saturation {gray_sat:.3} too high to read as a neutral"
-        );
-    }
-
-    /// The ingested mark is non-bold ink on the badge fill, below the
-    /// large-text threshold at every size it draws, so it owes 4.5:1.
-    /// Computed from the constants so a palette edit re-runs the check
-    /// rather than invalidating a hard-coded figure.
-    #[test]
-    fn ingested_badge_ink_clears_wcag_aa_on_the_badge_fill() {
-        let ratio = contrast(colors::BADGE_INGESTED, colors::OVERLAY_BADGE);
-        assert!(
-            ratio >= 4.5,
-            "BADGE_INGESTED on OVERLAY_BADGE is {ratio:.2}:1, under the 4.5:1 floor"
         );
     }
 }

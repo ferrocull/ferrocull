@@ -7,19 +7,15 @@
 //!
 //! Only text fields can show keyboard focus: iced 0.14 gives buttons and
 //! drop-downs no focus at all, so none of them pretends to have it.
-#![expect(
-    dead_code,
-    reason = "constructors gain their callers as the views move to the kit"
-)]
 
 use ferrocull_core::ColorLabel;
 use iced::{
     Center, Element, Fill, Length, Padding,
     border::Radius,
     widget::{
-        Button, Container, PickList, Row, Scrollable, Slider, Space, Text, TextInput, Tooltip,
-        button as iced_button, container, pick_list, progress_bar, row, scrollable, slider, text,
-        text::IntoFragment, text_input, tooltip,
+        Button, Column, Container, PickList, Row, Scrollable, Slider, Space, Text, TextInput,
+        Tooltip, button as iced_button, container, pick_list, progress_bar, row, scrollable,
+        slider, text, text::IntoFragment, text_input, tooltip,
     },
 };
 
@@ -47,6 +43,36 @@ pub(crate) fn sheet<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Container<'a, Message> {
     container(content).style(|_| styles::sheet(tokens()))
+}
+
+/// The table filling a whole view, with `sheets` lying on it one gap apart.
+pub(crate) fn table<'a, Message: 'a>(sheets: Column<'a, Message>) -> Container<'a, Message> {
+    container(sheets.spacing(spacing::SM))
+        .padding(spacing::SM)
+        .width(Fill)
+        .height(Fill)
+        .style(|_| styles::table(tokens()))
+}
+
+/// A bar across the window: `left` and `right` at its ends, `middle` centred
+/// between them whatever their widths.
+pub(crate) fn bar<'a, Message: 'a>(
+    left: impl Into<Element<'a, Message>>,
+    middle: impl Into<Element<'a, Message>>,
+    right: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let content = row![
+        container(left).width(Fill),
+        middle.into(),
+        container(right).align_right(Fill),
+    ]
+    .spacing(spacing::MD)
+    .align_y(Center);
+    sheet(content)
+        .padding([0.0, spacing::SM])
+        .center_y(height::BAR)
+        .width(Fill)
+        .into()
 }
 
 /// A dialog card floating over the scrim.
@@ -137,6 +163,21 @@ pub(crate) fn button<'a, Message: 'a>(
     surface: Surface,
 ) -> Button<'a, Message> {
     iced_button(centered(text(label).size(LABEL)))
+        .height(height::CONTROL)
+        .padding([0.0, 10.0])
+        .style(move |_, status| styles::standard(tokens_on(surface), status))
+}
+
+/// A standard button that leads its label with a glyph.
+pub(crate) fn button_with_glyph<'a, Message: 'a>(
+    glyph: Text<'a>,
+    label: impl IntoFragment<'a>,
+    surface: Surface,
+) -> Button<'a, Message> {
+    let content = row![glyph.size(LABEL), text(label).size(LABEL)]
+        .spacing(spacing::XS)
+        .align_y(Center);
+    iced_button(centered(content))
         .height(height::CONTROL)
         .padding([0.0, 10.0])
         .style(move |_, status| styles::standard(tokens_on(surface), status))

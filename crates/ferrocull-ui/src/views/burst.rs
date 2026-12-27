@@ -1,24 +1,18 @@
-//! The burst badge: the pill that marks a frame as one of a run, worded for
-//! the view showing it but built the same everywhere, so a burst reads as a
-//! burst at a glance in the grid and in the preview alike.
+//! What marks a frame as one of a run: the same glyph everywhere, worded for the
+//! view that shows it.
 
-use iced::{
-    Element,
-    widget::{button, row, text},
-};
+use iced::Element;
 
-use crate::{media_view::BurstStatus, styles, theme::spacing};
+use crate::{icons, kit, media_view::BurstStatus, theme::Surface};
 
-/// What the badge says on a grid cell: the total when folded, position over
+/// What a caption says beside the burst glyph: the total when folded, position over
 /// total when open.
 ///
 /// The grid spells a position `2/5` where the info strip spells it `2 of 5`.
-/// The strip renders capture settings in photographic notation and the badge
+/// The strip renders capture settings in photographic notation and the control
 /// sits immediately left of a shutter speed, so `2/5   1/250` would put two
-/// unrelated fractions one gap apart; a grid cell has no such neighbour and is
-/// space-starved at a thumbnail's corner. It is a close call rather than an
-/// obvious split: the pill's fill, glyph, and text size already separate the
-/// layers, so the strip's ambiguity would be a glance-level one.
+/// unrelated fractions one gap apart; a caption has no such neighbour and little
+/// room.
 pub(crate) fn cell_label(status: BurstStatus) -> String {
     match status {
         BurstStatus::Collapsed { count, .. } => count.to_string(),
@@ -28,9 +22,9 @@ pub(crate) fn cell_label(status: BurstStatus) -> String {
     }
 }
 
-/// What the badge says in a single-frame view, which shows one member at a
+/// What the control says in a single-frame view, which shows one member at a
 /// time: how many frames a folded burst holds, or which of them is on screen.
-pub(crate) fn strip_label(status: BurstStatus) -> String {
+fn strip_label(status: BurstStatus) -> String {
     match status {
         BurstStatus::Collapsed { count, .. } => count.to_string(),
         BurstStatus::Expanded {
@@ -39,20 +33,14 @@ pub(crate) fn strip_label(status: BurstStatus) -> String {
     }
 }
 
-/// The pill itself, which folds and unfolds the burst when pressed.
-pub(crate) fn badge<Message: Clone + 'static>(
-    label: String,
+/// The control in the info strip that folds and unfolds the burst.
+pub(crate) fn strip_control<Message: Clone + 'static>(
+    status: BurstStatus,
     on_press: Message,
 ) -> Element<'static, Message> {
-    button(
-        row![crate::icons::burst().size(13), text(label).size(13),]
-            .spacing(spacing::XS)
-            .align_y(iced::Alignment::Center),
-    )
-    .padding([3, 10])
-    .style(styles::burst_badge)
-    .on_press(on_press)
-    .into()
+    kit::button_with_glyph(icons::burst(), strip_label(status), Surface::Sheet)
+        .on_press(on_press)
+        .into()
 }
 
 #[cfg(test)]
