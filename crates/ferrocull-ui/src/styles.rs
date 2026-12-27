@@ -50,6 +50,11 @@ pub(crate) fn table(t: &Tokens) -> container::Style {
     surface(t.table, 0.0).color(t.ink_on_table)
 }
 
+/// The board a grid photograph and its caption lie on.
+pub(crate) fn mount(t: &Tokens) -> container::Style {
+    surface(t.mount, radius::INNER)
+}
+
 /// A panel or bar on the table: told apart by its tone and the gap around it,
 /// so it needs no border.
 pub(crate) fn sheet(t: &Tokens) -> container::Style {
@@ -575,7 +580,7 @@ mod tests {
             for (ink, caption) in [
                 (colors::ON_ACCENT, colors::ACCENT),
                 (colors::ON_REJECTED, colors::REJECTED),
-                (t.ink_on_table, t.table),
+                (t.ink_on_table, t.mount),
             ] {
                 for status in [Status::Hovered, Status::Pressed] {
                     let Some(Background::Color(step)) = caption_button(ink, status).background

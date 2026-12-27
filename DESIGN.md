@@ -11,6 +11,7 @@ colors:
   danger-hover: "#B93C3C"
   danger-pressed: "#9E3030"
   dark-table: "#171717"
+  dark-mount: "#1E1E1E"
   dark-sheet: "#2B2826"
   dark-well: "#1D1B19"
   dark-control: "#3B3733"
@@ -25,6 +26,7 @@ colors:
   dark-ink-on-table: "#D6D1CB"
   dark-focus: "#5A9BD9"
   light-table: "#CFCFCF"
+  light-mount: "#D9D9D9"
   light-sheet: "#FAF8F5"
   light-well: "#E9E4DD"
   light-control: "#EEEAE4"
@@ -130,6 +132,7 @@ Every color is a role in `theme.rs` (`Tokens`), defined once per theme. Views re
 | Role | Dark | Light | Used for |
 |---|---|---|---|
 | Table | #171717 | #CFCFCF | The ground behind sheets and photographs |
+| Mount | #1E1E1E | #D9D9D9 | The board behind a grid photograph and its caption |
 | Sheet | #2B2826 | #FAF8F5 | Panels, the filter bar, the status bar, the bars of preview and compare |
 | Well | #1D1B19 | #E9E4DD | Tracks of choice groups, inset areas |
 | Control | #3B3733 | #EEEAE4 | A standard button at rest |
@@ -171,7 +174,7 @@ Red #D94F4F, Gold (XMP "Yellow") #E5C04D, Green #5CB87A, Blue #5A9BD9, Purple #9
 
 **The Clean Print Rule.** Nothing is drawn over a photograph: no badge, wash, dimming or hover control. Marks go in the caption, in the file name chip, or in the bars.
 
-**The Neutral Table Rule.** The ground around photographs is a true grey in every view. Warmth belongs to the sheets.
+**The Neutral Table Rule.** The ground around photographs, the mount in the grid included, is a true grey in every view. Warmth belongs to the sheets.
 
 ## 3. Typography
 
@@ -222,7 +225,7 @@ Binary-size stance: the alpha ships the full font files (four Plex statics plus 
 
 ## 4. Layout and elevation
 
-The window is the table with 8px around and between its sheets. The sources panel, the filter bar, the config panel and the status bar are sheets; photographs lie on the table itself. A hidden side panel leaves nothing behind: two buttons in the filter bar bring the panels back. The grip that resizes a panel lies in the gap and shows only while the pointer is on it or drags it.
+The window is the table with 8px around and between its sheets. The sources panel, the filter bar, the config panel and the status bar are sheets; photographs lie on the table, in the grid each on its own mount. A hidden side panel leaves nothing behind: two buttons in the filter bar bring the panels back. The grip that resizes a panel lies in the gap and shows only while the pointer is on it or drags it.
 
 In a side panel all text starts on one line: 12px from the sheet's edge. Rows and quiet buttons reach 8px past it, so their hover fill surrounds the text.
 
@@ -233,7 +236,7 @@ A shadow means the element floats over the window for a moment.
 - **The selected choice in the light theme** (`0 1px 2px` of ink at 0.25): the one shadow on something that does not float, because white on the light well is too faint a step alone.
 
 ### Corners
-Corner size follows what the element is: 10px for sheets and cards, 6px for controls, wells, menus and compare panes, 4px for what sits inside those (choices, list rows, captions, the ring around a frame), 3px for check boxes and color labels. Photographs themselves have square corners, so no pixel is cut.
+Corner size follows what the element is: 10px for sheets and cards, 6px for controls, wells, menus and compare panes, 4px for what sits inside those (choices, list rows, captions, mounts, the ring around a frame), 3px for check boxes and color labels. Photographs themselves have square corners, so no pixel is cut.
 
 ## 5. Components
 
@@ -264,11 +267,11 @@ Groups wrap onto more lines when the window narrows, so no control is ever cut o
 Counts on the left, the latest message in the middle, thumbnail size and Ingest on the right. When space runs short the middle gives way first.
 
 ### Grid cells and captions (signature)
-A cell holds a 3:2 image area and, 3px under it, a 22px caption, with a 4px inset for the focus ring. Portrait frames sit centered in the same area. The caption carries, from the left: reject cross, tag check, ingested arrow, file name; then burst count, R+J, color label and rating. Pointing at a cell offers five stars in place of the rating.
+A cell holds a 3:2 image area and, 3px under it, a 22px caption, with a 4px inset for the focus ring. Both lie on one mount, a neutral step from the table so faint that the photographs stay the first thing seen. Portrait frames sit centered in the same area, and the mount fills the sides, so the file name visibly belongs to the picture. The caption carries, from the left: reject cross, tag check, ingested arrow, file name; then burst count, R+J, color label and rating. Pointing at a cell offers five stars in place of the rating.
 
 | State | Caption |
 |---|---|
-| None | No fill, ink on the table |
+| None | No fill: the mount shows, with the table's ink |
 | Tagged | Amber fill |
 | Partly tagged (folded burst, RAW with a different JPEG) | Amber outline and check, no fill |
 | Rejected | Dark red fill, white ink |
@@ -292,7 +295,7 @@ The photograph lies on the table between two bar sheets. The file name chip carr
 ### Don't:
 - **Don't** draw anything over a photograph.
 - **Don't** use amber for anything but tagged frames and ingest.
-- **Don't** tint the table, or put a warm or cool grey next to a photograph.
+- **Don't** tint the table or a mount, or put a warm or cool grey next to a photograph.
 - **Don't** add divider lines, or borders on anything the user cannot edit.
 - **Don't** recreate legacy desktop chrome: no dialog-heavy flows, no visual clutter, even where the workflow matches.
 - **Don't** add trendy web-app gloss: no glassmorphism, no gradients, no marketing-page polish inside the tool.

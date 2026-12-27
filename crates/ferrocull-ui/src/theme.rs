@@ -63,6 +63,9 @@ pub(crate) struct Tokens {
     pub(crate) is_light: bool,
     /// The neutral ground behind sheets and photographs.
     pub(crate) table: Color,
+    /// The board behind a grid photograph and its caption, a faint neutral step
+    /// from the table that holds a portrait frame and its file name together.
+    pub(crate) mount: Color,
     /// Panels and bars lying on the table.
     pub(crate) sheet: Color,
     /// Recessed track and inset areas.
@@ -101,6 +104,7 @@ pub(crate) struct Tokens {
 static DARK: Tokens = Tokens {
     is_light: false,
     table: rgb(0x17, 0x17, 0x17),
+    mount: rgb(0x1E, 0x1E, 0x1E),
     sheet: rgb(0x2B, 0x28, 0x26),
     well: rgb(0x1D, 0x1B, 0x19),
     control: rgb(0x3B, 0x37, 0x33),
@@ -126,6 +130,7 @@ static DARK: Tokens = Tokens {
 static LIGHT: Tokens = Tokens {
     is_light: true,
     table: rgb(0xCF, 0xCF, 0xCF),
+    mount: rgb(0xD9, 0xD9, 0xD9),
     sheet: rgb(0xFA, 0xF8, 0xF5),
     well: rgb(0xE9, 0xE4, 0xDD),
     control: rgb(0xEE, 0xEA, 0xE4),
@@ -389,6 +394,7 @@ mod tests {
                     ("secondary ink on well", t.ink_secondary, t.well),
                     ("secondary ink on a card", t.ink_secondary, t.floating),
                     ("ink on table", t.ink_on_table, t.table),
+                    ("ink on mount", t.ink_on_table, t.mount),
                     ("secondary ink on table", t.ink_secondary_on_table, t.table),
                     ("amber ink on sheet", t.amber_ink, t.sheet),
                     ("error on sheet", t.error, t.sheet),
@@ -447,6 +453,7 @@ mod tests {
                     ("line on field", t.line, t.field),
                     ("line on sheet", t.line, t.sheet),
                     ("amber ink on table", t.amber_ink, t.table),
+                    ("amber ink on mount", t.amber_ink, t.mount),
                     ("error on hover", t.error, t.hover),
                     ("error on pressed", t.error, t.pressed),
                 ],

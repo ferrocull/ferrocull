@@ -1073,8 +1073,8 @@ fn build_sections<'a>(
     column(section_els).spacing(spacing::LG).into()
 }
 
-/// Renders a thumbnail card: the photograph over its caption band, with the
-/// focus ring in the inset around both.
+/// Renders a thumbnail card: the photograph over its caption band on one mount,
+/// with the focus ring in the inset around it.
 #[expect(
     clippy::too_many_arguments,
     reason = "card render state has no domain grouping"
@@ -1114,7 +1114,8 @@ fn thumbnail_card(
         Space::new().height(parts.caption_gap),
         container(caption).height(parts.caption_height),
     ];
-    let card = container(content)
+    let mount = container(content).style(|_| styles::mount(tokens()));
+    let card = container(mount)
         .padding(parts.inset)
         .width(Fill)
         .height(height)
@@ -1140,12 +1141,12 @@ fn placeholder<Message: 'static>() -> Element<'static, Message> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CELL_GAP, CellGeometry, DATE_HEADER_HEIGHT, Element, Event, Point, RowStart, Size,
-        THUMBNAIL_SIZE_MAX, THUMBNAIL_SIZE_MIN, anchor_row, anchor_row_showing, column_range,
+        CELL_GAP, CellGeometry, CellState, DATE_HEADER_HEIGHT, Element, Event, Point, RowStart,
+        Size, THUMBNAIL_SIZE_MAX, THUMBNAIL_SIZE_MIN, anchor_row, anchor_row_showing, column_range,
         columns_for, content_height, grid_layout, grid_metrics, grid_width, header_block, item_at,
         keep_row_in_view, nominal_for_columns, row_bounds, row_for_ordinal, row_in_view,
-        row_run_spacers, row_starts, step_columns, step_row, take_whole_notches, thumbnail_grid,
-        visible_row_window,
+        row_run_spacers, row_starts, step_columns, step_row, take_whole_notches, thumbnail_card,
+        thumbnail_grid, visible_row_window,
     };
     use std::{
         collections::{BTreeMap, HashMap},
@@ -1162,7 +1163,11 @@ mod tests {
     };
     use jiff::{Timestamp, civil::Date};
 
-    use crate::{headless, media_view::TagState, theme::spacing};
+    use crate::{
+        headless,
+        media_view::TagState,
+        theme::{spacing, tokens},
+    };
 
     /// Logical grid widths and scale factors the column tests sweep. `w` is a
     /// physical width, so the logical widths handed to the layout are
@@ -2204,6 +2209,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The mount fills what a portrait leaves free beside it, runs on between
+    /// the photograph and the caption, and stays out of the ring's inset.
+    #[test]
+    fn a_portrait_and_its_caption_share_a_mount() {
+        let mut renderer = headless::renderer();
+        let (_, cell, parts) = grid_layout(200.0, 200, 1.0);
+        let (items, _) = frames(1);
+        let white = iced::widget::image::Handle::from_rgba(2, 3, vec![255; 24]);
+        let state = CellState {
+            tag: TagState::Untagged,
+            is_hovered: false,
+            is_focused: false,
+        };
+        let card = thumbnail_card(
+            cell.height,
+            parts,
+            Some(&white),
+            &items[0],
+            state,
+            false,
+            None,
+            None,
+        );
+        let size = Size::new(cell.width, cell.height);
+        let pixel = headless::pixels(&mut renderer, card, size, tokens().table);
+
+        let mount = tokens().mount.into_rgba8();
+        assert_eq!(size, Size::new(200.0, 161.0));
+        assert_eq!(pixel(100, 60), [255; 4], "the photograph");
+        assert_eq!(pixel(10, 60), mount, "beside the photograph");
+        assert_eq!(pixel(100, 133), mount, "between photograph and caption");
+        assert_eq!(pixel(190, 146), mount, "behind the caption");
+        assert_eq!(
+            pixel(2, 60),
+            tokens().table.into_rgba8(),
+            "the ring's inset"
+        );
     }
 
     /// Three folded bursts of five read as fifteen files, not as three. The

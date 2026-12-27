@@ -618,15 +618,15 @@ mod tests {
         let size = Size::new(192.0, 22.0);
         let t = tokens();
         let table = [
-            (0, TagState::Untagged, t.table, t.table),
+            (0, TagState::Untagged, t.mount, t.mount),
             (0, TagState::Tagged, colors::ACCENT, colors::ACCENT),
-            (0, TagState::Partial, t.amber_ink, t.table),
+            (0, TagState::Partial, t.amber_ink, t.mount),
             (-1, TagState::Untagged, colors::REJECTED, colors::REJECTED),
             (-1, TagState::Partial, colors::ACCENT, colors::REJECTED),
         ];
         for (rating, tag, edge, inside) in table {
             let element = caption(&frame(rating), tag, None, false, false, None, size.width);
-            let pixels = headless::pixels(&mut renderer, element, size, t.table);
+            let pixels = headless::pixels(&mut renderer, element, size, t.mount);
             let case = format!("rating {rating}, {tag:?}");
             assert_eq!(pixels(0, 11), edge.into_rgba8(), "edge, {case}");
             assert_eq!(pixels(3, 11), inside.into_rgba8(), "inside, {case}");
