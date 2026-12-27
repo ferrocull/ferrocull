@@ -93,7 +93,7 @@ pub(crate) fn date_tree<'a>(
         let counts = date_counts(items);
 
         if counts.is_empty() {
-            return Element::from(kit::inset(kit::note("No dates available")));
+            return Element::from(Space::new());
         }
 
         let mut rows: Vec<Element<'static, Message>> = Vec::new();
@@ -133,12 +133,8 @@ pub(crate) fn date_tree<'a>(
         )
         .on_press(Message::DateSortToggled);
         let header = kit::inset(
-            row![
-                kit::heading("Filter by Date"),
-                Space::new().width(Fill),
-                sort_toggle,
-            ]
-            .align_y(iced::Alignment::Center),
+            row![kit::title("Dates"), Space::new().width(Fill), sort_toggle,]
+                .align_y(iced::Alignment::Center),
         )
         .padding(iced::padding::left(spacing::SM));
 

@@ -694,6 +694,7 @@ mod tests {
 
         let settings = AppSettings {
             preferences: Preferences {
+                reduce_motion: true,
                 theme: ThemePreference::Light,
                 thumbnail_resolution: 512,
                 cache_dir: Some(PathBuf::from("/tmp/ferro-cache")),

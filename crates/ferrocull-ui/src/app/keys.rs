@@ -62,6 +62,10 @@ impl Ferrocull {
             return Task::none();
         }
 
+        if self.popover.is_some() && matches!(key, Key::Named(Named::Escape)) {
+            return Task::done(Message::PopoverDismissed);
+        }
+
         if toggles_shortcuts(key, modified_key, modifiers, SYSTEM_HELP) {
             return Task::done(Message::ToggleShortcuts);
         }

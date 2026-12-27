@@ -4,7 +4,7 @@
 
 use ferrocull_core::media::Item;
 use iced::{
-    Alignment, Element, Fill,
+    Alignment, Element, Fill, Padding,
     widget::{column, container, row, text, tooltip},
 };
 
@@ -33,17 +33,19 @@ pub(crate) fn top_bar(
     total: usize,
     lock_scroll: bool,
 ) -> Element<'static, Message> {
-    let (glyph, label) = if lock_scroll {
-        (icons::scroll_locked(), "Unlock synced zoom/pan")
-    } else {
-        (icons::scroll_unlocked(), "Lock synced zoom/pan")
-    };
-    let lock = kit::icon(glyph, lock_scroll)
-        .on_press(Message::Compare(compare::Message::ToggleLockScroll));
+    let lock = kit::on_off(
+        text("Sync zoom").size(kit::TEXT),
+        lock_scroll,
+        Some(Message::Compare(compare::Message::ToggleLockScroll)),
+    );
     let close = kit::icon(icons::close(), false).on_press(Message::Compare(compare::Message::Exit));
     kit::bar(
         views::position(select_position, total),
-        kit::tip(lock, label, tooltip::Position::Bottom),
+        kit::tip(
+            lock,
+            "Zoom and pan both frames together (L)",
+            tooltip::Position::Bottom,
+        ),
         close,
     )
 }
@@ -67,7 +69,12 @@ pub(crate) fn image_pane(
     is_tagged: bool,
     info: Option<Element<'static, PaneEvent>>,
 ) -> Element<'static, PaneEvent> {
-    let photograph = views::photograph(preview, view_state, PaneEvent::ViewStateChanged);
+    let photograph = views::photograph(
+        preview,
+        view_state,
+        Padding::ZERO,
+        PaneEvent::ViewStateChanged,
+    );
 
     let label_ink = if is_active {
         tokens().ink_on_table
@@ -94,21 +101,28 @@ pub(crate) fn bottom_bar(
     layout: Layout,
     item_controls: Element<'static, Message>,
 ) -> Element<'static, Message> {
-    let promote = kit::button("Promote (G)", Surface::Sheet)
+    let promote = kit::button("Promote", Surface::Sheet)
         .on_press(Message::Compare(compare::Message::Promote));
-    let choice = |label, is_active, message| {
-        kit::choice(text(label).size(kit::TEXT), is_active)
-            .on_press(Message::Compare(message))
-            .into()
+    let promote = kit::tip(
+        promote,
+        "Keep the candidate as the select (G)",
+        tooltip::Position::Top,
+    );
+    let choice = |glyph: iced::widget::Text<'static>, tip, is_active, message| {
+        let choice =
+            kit::choice(glyph.size(kit::TEXT), is_active).on_press(Message::Compare(message));
+        kit::tip(choice, tip, tooltip::Position::Top).into()
     };
     let layouts = kit::choices([
         choice(
-            "H",
+            icons::side_by_side(),
+            "Side by side (H)",
             layout == Layout::Horizontal,
             compare::Message::EnterHorizontal,
         ),
         choice(
-            "V",
+            icons::stacked(),
+            "Stacked (V)",
             layout == Layout::Vertical,
             compare::Message::EnterVertical,
         ),

@@ -1,14 +1,14 @@
 use iced::{
     Element, Fill, Length,
-    widget::{Space, center, column, container, opaque, row, text},
+    widget::{column, container, row, text},
 };
 
-use super::modal_scrim;
+use super::window::{dialog, dialog_header};
 use crate::{
     kit,
     messages::Message,
     styles,
-    theme::{Surface, spacing, tokens},
+    theme::{spacing, tokens},
 };
 
 /// A key cap carrying mono key text for the shortcut overlay.
@@ -45,7 +45,7 @@ fn shortcut_group(
 /// Keyboard-shortcut reference overlay (`?` / F1). Documents the real current
 /// bindings — every key here is verified against the handlers in `keys`, and
 /// the wheel rows against `handle_grid_wheel`/`handle_thumbnail_size_wheel`.
-pub(super) fn shortcuts_overlay() -> Element<'static, Message> {
+pub(super) fn shortcuts_overlay(shown: f32) -> Element<'static, Message> {
     let navigate = shortcut_group(
         "Navigate",
         vec![
@@ -98,7 +98,7 @@ pub(super) fn shortcuts_overlay() -> Element<'static, Message> {
             shortcut_row(&["H", "V"], "Compare side-by-side / stacked"),
             shortcut_row(&["G"], "Promote candidate"),
             shortcut_row(&["O"], "Exit compare"),
-            shortcut_row(&["L"], "Lock synced zoom/pan"),
+            shortcut_row(&["L"], "Sync zoom"),
             shortcut_row(&["Z"], "Reset zoom"),
             shortcut_row(&["I"], "Show / hide the info strip"),
             shortcut_row(&["Tab"], "Switch active pane"),
@@ -121,18 +121,13 @@ pub(super) fn shortcuts_overlay() -> Element<'static, Message> {
     let columns =
         row![container(left).width(Fill), container(right).width(Fill),].spacing(spacing::LG);
 
-    let close_btn = kit::button("Close", Surface::Card).on_press(Message::ToggleShortcuts);
-
-    let interior = column![
-        kit::title("Keyboard Shortcuts"),
-        kit::scroll(columns).height(Fill),
-        row![Space::new().width(Fill), close_btn],
+    let close = Message::ToggleShortcuts;
+    let card = column![
+        dialog_header("Keyboard Shortcuts", close.clone()),
+        kit::scroll(columns).spacing(spacing::XS),
     ]
-    .spacing(spacing::LG);
+    .spacing(spacing::MD)
+    .width(Length::Fixed(720.0));
 
-    let card = kit::card(interior)
-        .width(Length::Fixed(720.0))
-        .height(Length::Fixed(560.0));
-
-    modal_scrim(center(opaque(card)), Message::ToggleShortcuts)
+    dialog(card, close, shown)
 }

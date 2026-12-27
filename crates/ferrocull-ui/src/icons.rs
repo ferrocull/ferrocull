@@ -19,10 +19,6 @@ pub(crate) fn dropdown_handle<'a>() -> Text<'a> {
     bootstrap::chevron_down()
 }
 
-/// The glyph of [`dropdown_handle`], for iced's drop-down, which takes a code
-/// point where everything else takes a widget.
-pub(crate) const DROPDOWN_CODE_POINT: char = '\u{f282}';
-
 /// Disclosure indicator on a collapsed node.
 pub(crate) fn chevron_collapsed<'a>() -> Text<'a> {
     bootstrap::chevron_right()
@@ -59,24 +55,39 @@ pub(crate) fn unrated<'a>() -> Text<'a> {
     bootstrap::slash_circle()
 }
 
-/// Compare's scroll-lock toggle, panning both panes together.
-pub(crate) fn scroll_locked<'a>() -> Text<'a> {
-    bootstrap::lock()
-}
-
-/// Compare's scroll-lock toggle, panning each pane on its own.
-pub(crate) fn scroll_unlocked<'a>() -> Text<'a> {
-    bootstrap::unlock()
-}
-
 /// Shows and hides the sources panel, at the window's left edge.
 pub(crate) fn sources_panel<'a>() -> Text<'a> {
     bootstrap::layout_sidebar()
 }
 
-/// Shows and hides the config panel, at the window's right edge.
-pub(crate) fn config_panel<'a>() -> Text<'a> {
+/// Shows and hides the ingest panel, at the window's right edge.
+pub(crate) fn ingest_panel<'a>() -> Text<'a> {
     bootstrap::layout_sidebar_reverse()
+}
+
+/// Adds an entry to a list.
+pub(crate) fn add<'a>() -> Text<'a> {
+    bootstrap::plus_lg()
+}
+
+/// Looks for sources again.
+pub(crate) fn refresh<'a>() -> Text<'a> {
+    bootstrap::arrow_clockwise()
+}
+
+/// The empty grid, waiting for photographs.
+pub(crate) fn photographs<'a>() -> Text<'a> {
+    bootstrap::images()
+}
+
+/// Compare's two frames beside each other.
+pub(crate) fn side_by_side<'a>() -> Text<'a> {
+    bootstrap::layout_split()
+}
+
+/// Compare's two frames one above the other.
+pub(crate) fn stacked<'a>() -> Text<'a> {
+    bootstrap::hr()
 }
 
 /// The mark inside a ticked check box.

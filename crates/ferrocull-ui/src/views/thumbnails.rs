@@ -9,8 +9,8 @@ use ferrocull_core::media::{Item, SortKey, SortOrder};
 use iced::{
     ContentFit, Element, Fill, Point, Shrink, Size,
     widget::{
-        Space, center, column, container, grid, image, mouse_area, responsive, row, scrollable,
-        sensor, text,
+        Space, column, container, grid, image, mouse_area, responsive, row, scrollable, sensor,
+        text,
     },
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -756,6 +756,14 @@ fn format_date_header(date: Date, today: Date) -> Cow<'static, str> {
     }
 }
 
+/// What the bars floating over the grid cover at its top and bottom. The rows
+/// scroll through there, but come to rest between them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Insets {
+    pub(crate) top: f32,
+    pub(crate) bottom: f32,
+}
+
 /// Visual interaction state for a thumbnail cell.
 #[derive(Clone, Copy)]
 struct CellState {
@@ -769,7 +777,7 @@ struct CellState {
 /// fixed-height spacers so the scrollable's content height and every row offset
 /// stay exactly what the un-virtualized grid produced (see [`row_starts`]).
 ///
-/// `sorted_view` holds pre-filtered, pre-sorted indices; cells borrow straight
+/// `sorted_view` holds pre-filtered, pre-sorted indices, at least one; cells borrow straight
 /// from `items` so no per-render clone of the item store is needed. `tag_state`
 /// and `burst_status` answer what a cell's tag mark and burst control should say:
 /// the caller owns burst grouping and pair hiding, so this view never re-derives
@@ -780,6 +788,8 @@ struct CellState {
 /// pixels (see [`grid_metrics`]). `scroll_y`/`viewport_height` are the tracked scroll
 /// window; `viewport_height` is `0.0` until the first scroll report, which
 /// means "unknown" — the grid then renders every row.
+/// The window size reported and the scroll offset both leave out what `insets`
+/// covers, so every row calculation works on the part of the grid that shows.
 #[expect(
     clippy::too_many_arguments,
     reason = "grid render state has no domain grouping; a param bag would just relocate it"
@@ -802,22 +812,8 @@ pub(crate) fn thumbnail_grid<'a>(
     focused_index: Option<usize>,
     scroll_y: f32,
     viewport_height: f32,
+    insets: Insets,
 ) -> Element<'a, Event> {
-    // Empty state needs none of the grid/scrollable machinery.
-    if sorted_view.is_empty() {
-        return center(
-            text(
-                "Insert a memory card — sources appear automatically.\n\
-                 Or add a folder with \u{201c}Add Directory\u{2026}\u{201d} in the Sources panel.",
-            )
-            .size(kit::TEXT)
-            .align_x(iced::Alignment::Center),
-        )
-        .width(Fill)
-        .height(Fill)
-        .into();
-    }
-
     let group_by_date = sort_order == SortOrder::Time;
 
     // `responsive` runs at layout time, so `size.width` is the true grid area:
@@ -951,14 +947,22 @@ pub(crate) fn thumbnail_grid<'a>(
                 ]
                 .width(Fill),
             )
-            .padding(iced::padding::vertical(spacing::MD).right(SCROLLBAR_GUTTER))
+            .padding(iced::Padding {
+                top: insets.top + spacing::MD,
+                right: SCROLLBAR_GUTTER,
+                bottom: insets.bottom + spacing::MD,
+                left: 0.0,
+            })
             .width(Fill),
         )
         .id(GRID_SCROLLABLE_ID)
-        .on_scroll(|vp| Event::Scrolled {
-            offset: vp.absolute_offset().y,
-            viewport_height: vp.bounds().height,
-            content_height: vp.content_bounds().height,
+        .on_scroll(move |vp| {
+            let covered = insets.top + insets.bottom;
+            Event::Scrolled {
+                offset: vp.absolute_offset().y,
+                viewport_height: vp.bounds().height - covered,
+                content_height: vp.content_bounds().height - covered,
+            }
         })
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new()
@@ -1155,12 +1159,12 @@ fn placeholder<Message: 'static>() -> Element<'static, Message> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CELL_GAP, CellGeometry, CellState, DATE_HEADER_HEIGHT, Element, Event, Point, RowStart,
-        Size, THUMBNAIL_SIZE_MAX, THUMBNAIL_SIZE_MIN, anchor_row, anchor_row_showing, column_range,
-        columns_for, content_height, grid_layout, grid_metrics, grid_width, header_block, item_at,
-        keep_row_in_view, nominal_for_columns, row_bounds, row_for_ordinal, row_in_view,
-        row_run_spacers, row_starts, step_columns, step_row, take_whole_notches, thumbnail_card,
-        thumbnail_grid, visible_row_window,
+        CELL_GAP, CellGeometry, CellState, DATE_HEADER_HEIGHT, Element, Event, Insets, Point,
+        RowStart, Size, THUMBNAIL_SIZE_MAX, THUMBNAIL_SIZE_MIN, anchor_row, anchor_row_showing,
+        column_range, columns_for, content_height, grid_layout, grid_metrics, grid_width,
+        header_block, item_at, keep_row_in_view, nominal_for_columns, row_bounds, row_for_ordinal,
+        row_in_view, row_run_spacers, row_starts, step_columns, step_row, take_whole_notches,
+        thumbnail_card, thumbnail_grid, visible_row_window,
     };
     use std::{
         collections::{BTreeMap, HashMap},
@@ -2180,6 +2184,10 @@ mod tests {
             None,
             0.0,
             viewport_height,
+            Insets {
+                top: 0.0,
+                bottom: 0.0,
+            },
         )
     }
 

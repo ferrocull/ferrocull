@@ -32,8 +32,12 @@ pub(super) fn update(state: &mut Ferrocull, msg: filters::Message) -> Task<Messa
     // display sequence, and the anchor still names the same card.
     match msg {
         filters::Message::SortChanged(order) => return state.handle_sort_changed(order),
-        filters::Message::AscendingToggled => {
-            state.config.view.ascending = !state.config.view.ascending;
+        filters::Message::DirectionChanged { ascending } => {
+            // Like a file type already on, it must not cost the place.
+            if ascending == state.config.view.ascending {
+                return Task::none();
+            }
+            state.config.view.ascending = ascending;
             state.persist_settings();
             return state.reset_grid_scroll();
         }

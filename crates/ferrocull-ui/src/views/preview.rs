@@ -1,18 +1,33 @@
 //! Full-screen preview mode for culling workflow.
+//!
+//! The photograph has the whole window. It is fitted between the bars, which
+//! float over it on glass, and runs on beneath them once zoomed in.
 
 use ferrocull_core::media::Item;
-use iced::{Element, widget::column};
+use iced::{
+    Center, Element, Fill, Padding,
+    alignment::Horizontal,
+    widget::{Space, column, container, image, opaque, row, stack},
+};
 
 use crate::{
     icons, kit,
     media_view::BurstStatus,
     messages::{Message, preview},
-    theme::tokens,
-    views::{self, status},
-    widgets::ViewState,
+    styles,
+    theme::{height, spacing, tokens},
+    views::{self, info, status},
+    widgets::{ViewState, glass::Pane},
 };
 
-/// Renders the top bar with position, file name and close button.
+/// Height of the pieces of the top bar.
+const PIECE: f32 = 36.0;
+/// Room held on either side of the capture settings, for the burst control on
+/// the left. Equal on both sides, so the settings stay centred without one.
+const BURST: f32 = 130.0;
+
+/// Where the frame stands, its file name with its marks, and the way out: three
+/// pieces of glass, so the photograph shows between them.
 pub(crate) fn top_bar(
     item: &Item,
     is_tagged: bool,
@@ -21,21 +36,37 @@ pub(crate) fn top_bar(
 ) -> Element<'static, Message> {
     let close =
         kit::icon(icons::close(), false).on_press(Message::Preview(preview::Message::Close));
-    kit::bar(
-        views::position(position, total),
-        status::chip(item, is_tagged, tokens().ink),
-        close,
-    )
-}
-
-/// Renders the photograph, or a spinner until it is decoded.
-pub(crate) fn image_area(
-    preview_image: Option<&iced::widget::image::Handle>,
-    view_state: ViewState,
-) -> Element<'static, Message> {
-    views::photograph(preview_image, view_state, |event| {
-        Message::Preview(preview::Message::ViewStateChanged(event))
-    })
+    let piece = |pane, content| {
+        opaque(kit::glass(
+            pane,
+            container(content)
+                .padding([0.0, spacing::XS])
+                .center_y(PIECE),
+        ))
+    };
+    row![
+        container(piece(
+            Pane::PreviewPosition,
+            views::position(position, total)
+        ))
+        .width(Fill),
+        piece(
+            Pane::PreviewName,
+            status::chip(item, is_tagged, tokens().ink)
+        ),
+        container(piece(
+            Pane::PreviewClose,
+            kit::tip(
+                close,
+                "Close (Esc)",
+                iced::widget::tooltip::Position::Bottom
+            )
+            .into()
+        ))
+        .align_right(Fill),
+    ]
+    .spacing(spacing::SM)
+    .into()
 }
 
 /// The info strip's burst control, folding the same burst the grid's does.
@@ -43,35 +74,82 @@ pub(crate) fn burst_control(status: BurstStatus) -> Element<'static, Message> {
     views::burst::strip_control(status, Message::Preview(preview::Message::ToggleBurst))
 }
 
-/// Renders the bottom bar with navigation and pre-mapped item controls.
-pub(crate) fn bottom_bar(item_controls: Element<'static, Message>) -> Element<'static, Message> {
-    kit::bar(
+/// The capture settings of the frame, fronted by the control of its burst.
+pub(crate) fn info(
+    values: &[String; info::FIELD_COUNT],
+    burst: Option<Element<'static, Message>>,
+) -> Element<'static, Message> {
+    let t = tokens();
+    row![
+        container(burst).width(BURST).align_x(Horizontal::Right),
+        info::strip(values, [false; info::FIELD_COUNT], t.ink, t.ink_secondary),
+        Space::new().width(BURST),
+    ]
+    .spacing(spacing::MD)
+    .align_y(Center)
+    .height(info::HEIGHT)
+    .into()
+}
+
+/// What the bars leave free, where the photograph is fitted.
+fn safe_area(has_info: bool) -> Padding {
+    let info = if has_info { info::HEIGHT } else { 0.0 };
+    Padding {
+        top: PIECE + 2.0 * spacing::SM,
+        right: spacing::SM,
+        bottom: height::BAR + info + 2.0 * spacing::SM,
+        left: spacing::SM,
+    }
+}
+
+/// The whole view: the photograph, or a spinner until it is decoded, under the
+/// `top` bar and the bar of `item_controls`, with the capture settings in `info`
+/// above those while they are open.
+pub(crate) fn compose(
+    top: Element<'static, Message>,
+    photograph: Option<&image::Handle>,
+    view_state: ViewState,
+    info: Option<Element<'static, Message>>,
+    item_controls: Element<'static, Message>,
+) -> Element<'static, Message> {
+    let photograph = container(views::photograph(
+        photograph,
+        view_state,
+        safe_area(info.is_some()),
+        |event| Message::Preview(preview::Message::ViewStateChanged(event)),
+    ))
+    .width(Fill)
+    .height(Fill)
+    .style(|_| styles::table(tokens()));
+
+    let controls = row![
         views::previous(Message::Preview(preview::Message::Prev)),
         item_controls,
         views::next(Message::Preview(preview::Message::Next)),
-    )
-}
+    ]
+    .spacing(spacing::LG)
+    .align_y(Center)
+    .height(height::BAR);
+    let bottom = opaque(kit::glass(
+        Pane::PreviewControls,
+        container(column![info, controls].align_x(Center)).padding([0.0, spacing::SM]),
+    ));
+    let bars = column![
+        top,
+        Space::new().height(Fill),
+        container(bottom).center_x(Fill)
+    ]
+    .padding(spacing::SM);
 
-/// Assembles the full preview overlay from pre-built sub-elements.
-///
-/// `info` is the info-strip readout when the strip is open. It sits between the
-/// image and the bottom bar, so it never covers image pixels and the bottom bar
-/// keeps its single job of carrying the item controls.
-pub(crate) fn compose(
-    top: Element<'static, Message>,
-    image: Element<'static, Message>,
-    info: Option<Element<'static, Message>>,
-    bottom: Element<'static, Message>,
-) -> Element<'static, Message> {
-    kit::table(column![top, image, info, bottom]).into()
+    stack![photograph, bars].into()
 }
 
 #[cfg(test)]
 mod tests {
     use iced::Size;
 
-    use super::top_bar;
-    use crate::{headless, theme::height, views::status::tests::item};
+    use super::{PIECE, top_bar};
+    use crate::{headless, views::status::tests::item};
 
     /// Tagging and rejecting while looking at a frame must not shift the
     /// photograph under the bar.
@@ -84,11 +162,11 @@ mod tests {
                 top_bar(&item(rating, is_ingested), is_tagged, Some(0), 12),
                 Size::new(1000.0, 700.0),
             );
-            let chip = node.children()[0].children()[1].bounds();
+            let chip = node.children()[1].bounds();
             (node.size().height, chip.y, chip.height, chip.width)
         };
         let clean = bar(0, false, false);
-        assert_eq!(clean.0, height::BAR);
+        assert_eq!(clean.0, PIECE);
         for (mark, marked) in [
             ("tagged", bar(0, false, true)),
             ("rejected", bar(-1, false, false)),

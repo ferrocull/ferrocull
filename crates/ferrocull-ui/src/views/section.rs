@@ -1,4 +1,4 @@
-//! Collapsible section of the config panel.
+//! Collapsible section of the ingest panel.
 
 use iced::{
     Element,

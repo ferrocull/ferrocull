@@ -2,7 +2,7 @@
 
 use ferrocull_core::ColorLabel;
 use iced::{
-    Background, Border, Color, Shadow, Theme, Vector,
+    Background, Border, Color, Shadow, Vector,
     border::Radius,
     overlay::menu,
     widget::{button, container, pick_list, progress_bar, scrollable, slider, text, text_input},
@@ -11,6 +11,7 @@ use iced::{
 use crate::{
     theme::{COLOR_LABELS, Tokens, colors, radius},
     views::status::Paint,
+    widgets::glass::Material,
 };
 
 /// Opacity of a disabled control's fill and ink.
@@ -33,9 +34,11 @@ fn surface(fill: Color, radius: f32) -> container::Style {
 }
 
 /// The shadow under what floats over the window for a moment.
-fn floating_shadow() -> Shadow {
+fn floating_shadow(t: &Tokens) -> Shadow {
+    // The same shadow that sinks into a dark table is a smear on a light one.
+    let opacity = if t.is_light { 0.16 } else { 0.4 };
     Shadow {
-        color: Color::BLACK.scale_alpha(0.4),
+        color: Color::BLACK.scale_alpha(opacity),
         offset: Vector::new(0.0, 6.0),
         blur_radius: 20.0,
     }
@@ -67,15 +70,17 @@ pub(crate) fn sheet(t: &Tokens) -> container::Style {
     surface(t.sheet, radius::SHEET).color(t.ink)
 }
 
-/// A dialog card over the scrim.
-pub(crate) fn card(t: &Tokens) -> container::Style {
-    container::Style {
-        shadow: Shadow {
-            color: Color::BLACK.scale_alpha(0.45),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 32.0,
-        },
-        ..surface(t.floating, radius::SHEET).color(t.ink)
+/// What floats over the window: a dialog, a menu, a bar over photographs. Most
+/// of the color behind it is taken out, so a photograph never tints a control.
+pub(crate) fn glass(t: &Tokens) -> Material {
+    Material {
+        tint: t.floating,
+        cover: 0.85,
+        limit: if t.is_light { 0.6 } else { 0.35 },
+        is_light: t.is_light,
+        saturation: 0.4,
+        radius: radius::SHEET,
+        shadow: floating_shadow(t),
     }
 }
 
@@ -86,7 +91,7 @@ pub(crate) fn well(t: &Tokens) -> container::Style {
 
 pub(crate) fn tooltip(t: &Tokens) -> container::Style {
     container::Style {
-        shadow: floating_shadow(),
+        shadow: floating_shadow(t),
         ..surface(t.floating, radius::CONTROL).color(t.ink)
     }
 }
@@ -334,7 +339,7 @@ pub(crate) fn menu(t: &Tokens) -> menu::Style {
         text_color: t.ink,
         selected_text_color: t.ink,
         selected_background: t.floating_hover.into(),
-        shadow: floating_shadow(),
+        shadow: floating_shadow(t),
     }
 }
 
@@ -429,18 +434,17 @@ pub(crate) fn scrollbar(t: &Tokens, status: scrollable::Status) -> scrollable::S
         auto_scroll: scrollable::AutoScroll {
             background: Background::Color(t.floating),
             border: rounded(f32::MAX),
-            shadow: floating_shadow(),
+            shadow: floating_shadow(t),
             icon: t.ink,
         },
     }
 }
 
-/// Full-screen dimming scrim behind the Settings popup. Black at
-/// partial opacity so the grid reads as pushed back, not hidden.
-#[must_use]
-pub(crate) fn scrim(_theme: &Theme) -> container::Style {
+/// What dims the window behind a dialog. Light, because the glass already sets the
+/// dialog apart, and faded in with it by `shown`.
+pub(crate) fn scrim(shown: f32) -> container::Style {
     container::Style {
-        background: Some(Color::BLACK.scale_alpha(0.35).into()),
+        background: Some(Color::BLACK.scale_alpha(0.3 * shown).into()),
         ..Default::default()
     }
 }
@@ -537,8 +541,8 @@ mod tests {
     };
 
     use super::{
-        MarkKind, caption_button, choice, field, list_row, mark, on_off, primary, quiet, quiet_in,
-        remove, standard,
+        MarkKind, caption_button, choice, field, glass, list_row, mark, on_off, primary, quiet,
+        quiet_in, remove, standard,
     };
     use crate::theme::{Tokens, colors, contrast, radius, themes};
 
@@ -551,6 +555,41 @@ mod tests {
         Status::Pressed,
         Status::Disabled,
     ];
+
+    /// The brightest and the darkest photograph both leave the text on glass
+    /// readable, and so do the shades between.
+    #[test]
+    fn text_on_glass_is_readable_over_any_photograph() {
+        for (theme, t) in themes() {
+            let material = glass(t);
+            for step in 0..=10_u8 {
+                let photograph = f32::from(step) / 10.0;
+                let behind = if material.is_light {
+                    photograph.max(material.limit)
+                } else {
+                    photograph.min(material.limit)
+                };
+                let mixed = |tint: f32| behind + (tint - behind) * material.cover;
+                let ground = Color::from_rgb(
+                    mixed(material.tint.r),
+                    mixed(material.tint.g),
+                    mixed(material.tint.b),
+                );
+                for (name, ink) in [
+                    ("ink", t.ink),
+                    ("secondary ink", t.ink_secondary),
+                    ("amber ink", t.amber_ink),
+                    ("error", t.error),
+                ] {
+                    let ratio = contrast(ink, ground);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme}: {name} reads {ratio:.2}:1 over {photograph}"
+                    );
+                }
+            }
+        }
+    }
 
     /// Every button looks different in each of its four states, selected or
     /// not: a control that ignores the pointer reads as broken.

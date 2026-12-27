@@ -1,11 +1,11 @@
-//! Source panel with storage indicators.
+//! The list of sources, with storage indicators.
 
 use std::{collections::BTreeSet, path::PathBuf};
 
 use ferrocull_devices::{Filesystem, Source};
 use iced::{
     Center, Element, Fill,
-    widget::{Space, column, row, text},
+    widget::{column, row, text},
 };
 
 use crate::{
@@ -15,59 +15,49 @@ use crate::{
     theme::{Surface, spacing},
 };
 
-pub(crate) fn sources_panel(
+pub(crate) fn source_list(
     sources: &[Source],
     selected: &BTreeSet<PathBuf>,
 ) -> Element<'static, Message> {
-    let source_list: Element<'static, Message> = if sources.is_empty() {
-        kit::inset(kit::note("No sources detected"))
-            .padding([spacing::SM, spacing::SM])
-            .into()
-    } else {
-        column(sources.iter().map(|source| {
-            let path = source.path();
-            let (toggle_msg, action) = match source {
-                Source::Storage(s) if s.filesystem == Filesystem::Unmounted => (
-                    None,
-                    Some(Action {
-                        label: "Mount",
-                        message: Message::MountStorage(s.device_path.clone()),
-                    }),
-                ),
-                // Media the OS cannot read offers nothing to scan and cannot be
-                // mounted, so unmounting it is the only action left.
-                Source::Storage(s) if s.filesystem == Filesystem::Unreadable => (
-                    None,
-                    Some(Action {
-                        label: "Unmount",
-                        message: Message::UnmountStorage(s.device_path.clone()),
-                    }),
-                ),
-                Source::Storage(s) => (
-                    Some(Message::SourceToggled(path.to_path_buf())),
-                    Some(Action {
-                        label: "Unmount",
-                        message: Message::UnmountStorage(s.device_path.clone()),
-                    }),
-                ),
-                _ => (Some(Message::SourceToggled(path.to_path_buf())), None),
-            };
-            let is_selected = toggle_msg.is_some() && selected.contains(path);
-            source_row(source, is_selected, toggle_msg, action)
-        }))
-        .spacing(spacing::SM)
-        .into()
-    };
-
-    let actions = row![
-        kit::button("Add Directory\u{2026}", Surface::Sheet).on_press(Message::AddDirectoryClicked),
-        Space::new().width(Fill),
-        kit::quiet(text("Refresh").size(kit::TEXT)).on_press(Message::RefreshSources),
-    ];
-
-    column![source_list, kit::inset(actions)]
-        .spacing(spacing::MD)
-        .into()
+    if sources.is_empty() {
+        return kit::inset(kit::note(
+            "Memory cards and cameras appear here when you connect them.",
+        ))
+        .into();
+    }
+    column(sources.iter().map(|source| {
+        let path = source.path();
+        let (toggle_msg, action) = match source {
+            Source::Storage(s) if s.filesystem == Filesystem::Unmounted => (
+                None,
+                Some(Action {
+                    label: "Mount",
+                    message: Message::MountStorage(s.device_path.clone()),
+                }),
+            ),
+            // Media the OS cannot read offers nothing to scan and cannot be
+            // mounted, so unmounting it is the only action left.
+            Source::Storage(s) if s.filesystem == Filesystem::Unreadable => (
+                None,
+                Some(Action {
+                    label: "Unmount",
+                    message: Message::UnmountStorage(s.device_path.clone()),
+                }),
+            ),
+            Source::Storage(s) => (
+                Some(Message::SourceToggled(path.to_path_buf())),
+                Some(Action {
+                    label: "Unmount",
+                    message: Message::UnmountStorage(s.device_path.clone()),
+                }),
+            ),
+            _ => (Some(Message::SourceToggled(path.to_path_buf())), None),
+        };
+        let is_selected = toggle_msg.is_some() && selected.contains(path);
+        source_row(source, is_selected, toggle_msg, action)
+    }))
+    .spacing(spacing::SM)
+    .into()
 }
 
 struct Action {

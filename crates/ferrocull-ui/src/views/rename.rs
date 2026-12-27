@@ -110,6 +110,11 @@ fn preview_row(
     .into()
 }
 
+/// The variables a pattern understands, to read while composing one.
+pub(crate) fn variables<'a, Message: 'a>() -> Element<'a, Message> {
+    kit::inset(kit::note(TOKEN_REFERENCE).font(MONO)).into()
+}
+
 pub(crate) fn rename_panel(
     photo_pattern: &str,
     video_pattern: &str,
@@ -134,10 +139,6 @@ pub(crate) fn rename_panel(
         Message::VideoPatternChanged,
     );
 
-    // Read token by token while composing a pattern, not glanced at like a
-    // label, so it carries the body size rather than the label size.
-    let token_reference = kit::label(TOKEN_REFERENCE).font(MONO);
-
     let photo_ctx = sample_context(today);
     let mut video_ctx = sample_context(today);
     "MVI_0001".clone_into(&mut video_ctx.filename);
@@ -156,14 +157,5 @@ pub(crate) fn rename_panel(
     ]
     .spacing(spacing::XS);
 
-    kit::inset(
-        column![
-            photo_section,
-            video_section,
-            token_reference,
-            preview_section
-        ]
-        .spacing(spacing::SM),
-    )
-    .into()
+    kit::inset(column![photo_section, video_section, preview_section].spacing(spacing::SM)).into()
 }

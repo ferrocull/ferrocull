@@ -10,11 +10,7 @@ use crate::{
 };
 
 pub(crate) fn jobcode_panel<'a>(current_code: &str, history: &'a [String]) -> Element<'a, Message> {
-    let input = column![
-        kit::heading("Job Code"),
-        kit::field("e.g. CLIENT-001", current_code).on_input(Message::JobCodeChanged),
-    ]
-    .spacing(spacing::XS);
+    let input = kit::field("e.g. CLIENT-001", current_code).on_input(Message::JobCodeChanged);
 
     let recent = (!history.is_empty()).then(|| {
         let codes = column(history.iter().map(|code| {

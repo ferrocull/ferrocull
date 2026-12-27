@@ -3,7 +3,7 @@
 use std::{borrow::Cow, time::Instant};
 
 use iced::{
-    Color, Element, Event, Pixels, Point, Rectangle, Renderer, Size,
+    Color, Element, Event, Pixels, Point, Rectangle, Renderer, Size, Vector,
     advanced::{
         Layout, Shell, clipboard,
         graphics::text::font_system,
@@ -113,15 +113,45 @@ pub(crate) fn press<'a, Message: 'a>(
         mouse::Event::ButtonPressed(mouse::Button::Left),
         mouse::Event::ButtonReleased(mouse::Button::Left),
     ] {
+        let event = Event::Mouse(event);
+        let mut shell = Shell::new(&mut messages);
+        let mut cursor = mouse::Cursor::Available(at);
+        let window = Rectangle::with_size(available);
+        // What is open over the element hears of it first, as in a window.
+        if let Some(mut overlay) = element.as_widget_mut().overlay(
+            &mut tree,
+            Layout::new(&node),
+            renderer,
+            &window,
+            Vector::ZERO,
+        ) {
+            let overlay = overlay.as_overlay_mut();
+            let floating = overlay.layout(renderer, available);
+            let layout = Layout::new(&floating);
+            overlay.update(
+                &event,
+                layout,
+                cursor,
+                renderer,
+                &mut clipboard::Null,
+                &mut shell,
+            );
+            if overlay.mouse_interaction(layout, cursor, renderer) != mouse::Interaction::None {
+                cursor = mouse::Cursor::Unavailable;
+            }
+        }
+        if shell.is_event_captured() {
+            continue;
+        }
         element.as_widget_mut().update(
             &mut tree,
-            &Event::Mouse(event),
+            &event,
             Layout::new(&node),
-            mouse::Cursor::Available(at),
+            cursor,
             renderer,
             &mut clipboard::Null,
-            &mut Shell::new(&mut messages),
-            &Rectangle::with_size(available),
+            &mut shell,
+            &window,
         );
     }
     messages

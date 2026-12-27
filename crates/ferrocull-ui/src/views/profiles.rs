@@ -44,5 +44,5 @@ pub(crate) fn profiles_panel(
     ]
     .spacing(spacing::XS);
 
-    kit::inset(column![kit::heading("Profiles"), list, save].spacing(spacing::SM)).into()
+    kit::inset(column![list, save].spacing(spacing::SM)).into()
 }

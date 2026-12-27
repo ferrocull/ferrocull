@@ -10,18 +10,19 @@
 
 use ferrocull_core::ColorLabel;
 use iced::{
-    Center, Color, Element, Fill, Length, Padding,
+    Center, Color, Element, Fill, Padding, Shrink,
     border::Radius,
     widget::{
-        Button, Column, Container, PickList, Row, Scrollable, Slider, Space, Text, TextInput,
-        Tooltip, button as iced_button, container, pick_list, progress_bar, row, scrollable,
-        slider, text, text::IntoFragment, text_input, tooltip,
+        Button, Column, Container, Row, Scrollable, Slider, Space, Text, TextInput, Tooltip,
+        button as iced_button, column, container, pick_list, progress_bar, row, scrollable, slider,
+        text, text::IntoFragment, text_input, tooltip,
     },
 };
 
 use crate::{
     fonts, icons, styles,
     theme::{Surface, height, radius, spacing, tokens, tokens_on},
+    widgets::glass::{Glass, Pane},
 };
 
 /// Size of body text and of a control's label.
@@ -77,13 +78,12 @@ pub(crate) fn bar<'a, Message: 'a>(
         .into()
 }
 
-/// A dialog card floating over the scrim.
-pub(crate) fn card<'a, Message: 'a>(
+/// `content` on a sheet of glass that floats over the window.
+pub(crate) fn glass<'a, Message: 'a>(
+    pane: Pane,
     content: impl Into<Element<'a, Message>>,
-) -> Container<'a, Message> {
-    container(content)
-        .padding(spacing::LG)
-        .style(|_| styles::card(tokens()))
+) -> Glass<'a, Message> {
+    Glass::new(pane, styles::glass(tokens()), tokens().ink, content)
 }
 
 /// An inset area on a sheet or a card.
@@ -142,6 +142,14 @@ pub(crate) fn inset<'a, Message: 'a>(
     container(content).padding([0.0, spacing::SM])
 }
 
+/// An [`on_off`] control whose check box, not the padding around it, starts on the
+/// line of the text above.
+pub(crate) fn flush<'a, Message: 'a>(
+    on_off: impl Into<Element<'a, Message>>,
+) -> Container<'a, Message> {
+    container(on_off).padding(iced::padding::left(-ON_OFF_PADDING))
+}
+
 /// `content` centred in the height of the button around it.
 fn centered<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Container<'a, Message> {
     container(content).center_y(Fill)
@@ -177,12 +185,31 @@ fn standard<'a, Message: 'a>(
         .style(move |_, status| styles::standard(tokens_on(surface), status))
 }
 
+/// A button that opens a popover under it. It stays marked while the popover is
+/// open, and while what it holds is in force.
+pub(crate) fn menu_button<'a, Message: 'a>(
+    label: impl IntoFragment<'a>,
+    is_marked: bool,
+) -> Button<'a, Message> {
+    let content = row![text(label).size(TEXT), icons::dropdown_handle().size(10)]
+        .spacing(6)
+        .align_y(Center);
+    quiet(content).style(move |_, status| styles::quiet(tokens(), is_marked, status))
+}
+
 /// The one amber button of a view: it ingests.
 pub(crate) fn primary<'a, Message: 'a>(label: impl IntoFragment<'a>) -> Button<'a, Message> {
-    iced_button(centered(text(label).size(TEXT).font(fonts::SANS_SEMIBOLD)))
-        .height(height::CONTROL)
-        .padding([0.0, 14.0])
-        .style(|_, status| styles::primary(tokens(), status))
+    iced_button(centered(
+        text(label)
+            .size(TEXT)
+            .font(fonts::SANS_SEMIBOLD)
+            .width(Fill)
+            .align_x(Center),
+    ))
+    .width(Shrink)
+    .height(height::CONTROL)
+    .padding([0.0, 14.0])
+    .style(|_, status| styles::primary(tokens(), status))
 }
 
 /// A toggle that marks a frame: its glyph and fill take the mark's color while
@@ -235,6 +262,9 @@ fn square<'a, Message: 'a>(glyph: Text<'a>, side: f32) -> Button<'a, Message> {
         .padding(0)
 }
 
+/// Room on either side of an [`on_off`] control's content.
+const ON_OFF_PADDING: f32 = 6.0;
+
 /// Room on either side of a [`caption_button`]'s content.
 pub(crate) const CAPTION_BUTTON_PADDING: f32 = 3.0;
 
@@ -271,7 +301,7 @@ pub(crate) fn choice<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     selected: bool,
 ) -> Button<'a, Message> {
-    iced_button(container(content).center(Length::Shrink).center_y(Fill))
+    iced_button(container(content).center(Shrink).center_y(Fill))
         .height(height::CHOICE)
         .padding([0.0, 8.0])
         .style(move |_, status| styles::choice(tokens(), selected, status))
@@ -302,33 +332,9 @@ pub(crate) fn on_off<'a, Message: Clone + 'a>(
         row![check_box, label.into()].spacing(5).align_y(Center),
     ))
     .height(height::CONTROL)
-    .padding([0.0, 6.0])
+    .padding([0.0, ON_OFF_PADDING])
     .style(move |_, status| styles::on_off(tokens(), is_on, status))
     .on_press_maybe(on_toggle)
-}
-
-/// A drop-down over `options`.
-pub(crate) fn drop_down<'a, T, const N: usize, Message>(
-    options: [T; N],
-    selected: T,
-    on_select: impl Fn(T) -> Message + 'a,
-) -> PickList<'a, T, [T; N], T, Message>
-where
-    T: ToString + PartialEq + Clone + 'a,
-    Message: Clone + 'a,
-{
-    pick_list(options, Some(selected), on_select)
-        .text_size(TEXT)
-        .padding(Padding::from([FIELD_PADDING, 8.0]))
-        .handle(pick_list::Handle::Static(pick_list::Icon {
-            font: iced_fonts::BOOTSTRAP_FONT,
-            code_point: icons::DROPDOWN_CODE_POINT,
-            size: Some(10.0.into()),
-            line_height: text::LineHeight::default(),
-            shaping: text::Shaping::Basic,
-        }))
-        .style(|_, status| styles::drop_down(tokens(), status))
-        .menu_style(|_| styles::menu(tokens()))
 }
 
 /// A one-line text field.
@@ -417,6 +423,23 @@ pub(crate) fn section_header<'a, Message: 'a>(
         .align_y(Center);
 
     quiet(content).width(Fill)
+}
+
+/// A folded-away part of a section, under one line that opens it.
+pub(crate) fn fold_line<'a, Message: Clone + 'a>(
+    label: &'a str,
+    expanded: bool,
+    on_toggle: Message,
+    content: impl FnOnce() -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    let line = row![chevron(expanded).size(10), text(label).size(TEXT)]
+        .spacing(spacing::SM)
+        .align_y(Center);
+    column![
+        quiet(line).width(Fill).on_press(on_toggle),
+        expanded.then(content)
+    ]
+    .into()
 }
 
 /// A color label to pick: `None` stands for "no label".

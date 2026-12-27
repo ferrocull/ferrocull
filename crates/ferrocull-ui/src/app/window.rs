@@ -1,0 +1,1023 @@
+//! The window: what lies where, and what is drawn over what.
+//!
+//! The grid runs the full height of the window, and the toolbar and the status
+//! bar float over it on glass. Full-screen views and dialogs are drawn over all
+//! of that, so opening one never disturbs the grid beneath.
+
+use std::path::PathBuf;
+
+use iced::{
+    Center, Element, Fill, Function, Length, Size,
+    widget::{
+        Row, Space, center, column, container, mouse_area, opaque, responsive, row, stack, text,
+        text::Wrapping, tooltip,
+    },
+};
+
+use super::{
+    CompareState, Ferrocull, Modal, PreviewState, SettingsState, StatusMessage, file_count,
+    shortcuts,
+};
+use crate::{
+    icons, kit,
+    messages::{
+        Message, Panel, Section, compare as compare_msg, destination as destination_msg,
+        filters as filters_msg, grid as grid_msg, settings as settings_msg, sources as sources_msg,
+    },
+    styles,
+    theme::{Surface, height, radius, spacing, tokens},
+    views::{self, collapsible_section, thumbnails::Insets, toolbar::Toolbar},
+    widgets::{Slide, Splitter, glass::Pane, splitter::Side},
+};
+
+/// The smallest window the panels, the toolbar and the grid all fit.
+pub(super) const MIN_SIZE: Size = Size::new(900.0, 600.0);
+/// The least room the side panels leave the grid.
+const MIN_GRID_WIDTH: f32 = 410.0;
+/// The window's margin, and the gap between a panel and the grid.
+const MARGIN: f32 = spacing::SM;
+/// What the bars over the grid cover at either end of it.
+const INSETS: Insets = Insets {
+    top: MARGIN + height::BAR,
+    bottom: MARGIN + height::BAR,
+};
+/// The narrowest status bar that shows the thumbnail size slider.
+const SLIDER_FITS: f32 = 620.0;
+/// The same while the bar also has an error to say.
+const SLIDER_FITS_ERROR: f32 = 860.0;
+/// The narrowest status bar that shows the session tally.
+const TALLY_FITS: f32 = 420.0;
+
+/// The widths of the open side panels in a window `window` wide, scaled down
+/// together where they would leave the grid less than [`MIN_GRID_WIDTH`]. A
+/// closed panel is `None` and takes nothing.
+fn panel_widths(window: f32, left: Option<f32>, right: Option<f32>) -> (f32, f32) {
+    let wanted = [left, right];
+    let total: f32 = wanted.iter().flatten().sum();
+    let margins: f32 = wanted.iter().flatten().map(|_| MARGIN).sum();
+    let room = window - 2.0 * MARGIN - margins - MIN_GRID_WIDTH;
+    let scale = if total > room {
+        room.max(0.0) / total
+    } else {
+        1.0
+    };
+    let width = |panel: Option<f32>| panel.map_or(0.0, |width| (width * scale).floor());
+    (width(left), width(right))
+}
+
+pub(super) fn view(state: &Ferrocull) -> Element<'_, Message> {
+    let is_open = |panel| state.panel(panel).is_shown();
+    let (left, right) = panel_widths(
+        state.window_size.width,
+        is_open(Panel::Left).then_some(state.panel_widths.left),
+        is_open(Panel::Right).then_some(state.panel_widths.right),
+    );
+    // The grid takes its final width at once and reflows once, while the panel
+    // slides over it.
+    let beside = |panel, width| {
+        if is_open(panel) {
+            MARGIN + width + MARGIN
+        } else {
+            MARGIN
+        }
+    };
+    let middle = container(middle(state))
+        .padding(iced::padding::left(beside(Panel::Left, left)).right(beside(Panel::Right, right)));
+    let table = container(middle)
+        .width(Fill)
+        .height(Fill)
+        .style(|_| styles::table(tokens()));
+
+    // Always root the tree in a stack! so the root widget type stays consistent
+    // across all modes. Without this, switching between stack![main, overlay]
+    // and bare main content changes the root widget type, which makes iced
+    // discard the entire widget state tree, including the grid's scroll
+    // position.
+    let mut root = stack![table, side_panels(state)];
+    match state.view_mode {
+        // Both overlays cover the whole window and own every pointer event over
+        // them, so `opaque` keeps presses and wheels off the layer beneath.
+        super::ViewMode::Compare(ref cmp) => {
+            root = root.push(opaque(compare_overlay(state, cmp)));
+        }
+        super::ViewMode::Preview(ref p) => root = root.push(opaque(preview_overlay(state, p))),
+        super::ViewMode::Grid => {}
+    }
+    if let Some(ref modal) = state.modal {
+        let overlay = match modal {
+            Modal::Settings(s) => settings_overlay(state, s),
+            Modal::IngestFailures => ingest_failures_overlay(state),
+            Modal::Shortcuts => shortcuts::shortcuts_overlay(state.float_shown()),
+        };
+        root = root.push(overlay);
+    }
+    root.into()
+}
+
+/// The grid with its two bars floating over it.
+fn middle(state: &Ferrocull) -> Element<'_, Message> {
+    let toolbar = Toolbar {
+        view: &state.config.view,
+        ratings: &state.config.selected_ratings,
+        labels: &state.config.selected_color_labels,
+        has_photographs: !state.media.is_empty(),
+        sources_shown: state.panel(Panel::Left).is_shown(),
+        ingest_shown: state.panel(Panel::Right).is_shown(),
+        tagged: state.selected.len(),
+        popover: state.popover,
+        shown: state.float_shown(),
+    };
+    let bars = column![
+        toolbar.element(),
+        Space::new().height(Fill),
+        status_bar(state)
+    ]
+    .padding([MARGIN, 0.0]);
+
+    let grid: Element<'_, Message> = if state.media.is_view_empty() {
+        center(nothing_to_show(state))
+            .padding([INSETS.top, MARGIN])
+            .into()
+    } else {
+        thumbnail_grid(state)
+    };
+    stack![grid, bars].width(Fill).height(Fill).into()
+}
+
+/// What stands in for the grid when it has no photograph, and the way on from
+/// there.
+fn nothing_to_show(state: &Ferrocull) -> Element<'_, Message> {
+    let (heading, hint, action) = if state.scanning || state.scan_in_flight() {
+        ("Looking for photographs\u{2026}", None, None)
+    } else if !state.media.is_empty() && state.config.has_active_filters() {
+        let clear = kit::button("Clear Filters", Surface::Sheet)
+            .on_press(Message::Filters(filters_msg::Message::ClearAll));
+        (
+            "No photographs match the filters",
+            Some("Clear them to see everything from the selected sources."),
+            Some(clear),
+        )
+    } else if state.media.is_empty() && !state.config.selected_sources.is_empty() {
+        (
+            "No photographs here",
+            Some("The selected sources hold no photograph or video that Ferrocull reads."),
+            None,
+        )
+    } else if state.media.is_empty() {
+        let add = kit::button("Add Directory\u{2026}", Surface::Sheet)
+            .on_press(Message::Sources(sources_msg::Message::AddDirectoryClicked));
+        (
+            "No photographs yet",
+            Some("Insert a memory card and it appears under Sources, or add a directory."),
+            Some(add),
+        )
+    } else {
+        (
+            "No source is selected",
+            Some("Select one under Sources to see its photographs."),
+            None,
+        )
+    };
+
+    let on_table = tokens();
+    column![
+        icons::photographs()
+            .size(40)
+            .color(on_table.ink_secondary_on_table),
+        kit::title(heading).color(on_table.ink_on_table),
+        hint.map(|hint| {
+            text(hint)
+                .size(kit::TEXT)
+                .align_x(Center)
+                .color(on_table.ink_secondary_on_table)
+        }),
+        action,
+    ]
+    .spacing(spacing::MD)
+    .align_x(Center)
+    .into()
+}
+
+/// The two side panels at the window's edges, each with the gap that resizes it.
+fn side_panels(state: &Ferrocull) -> Element<'_, Message> {
+    let amount_shown = |panel| {
+        let amount = state.panel(panel).amount(state.now);
+        (amount > 0.0).then_some(amount)
+    };
+    // A panel on its way out keeps the width it had.
+    let (left, right) = (amount_shown(Panel::Left), amount_shown(Panel::Right));
+    let widths = panel_widths(
+        state.window_size.width,
+        left.map(|_| state.panel_widths.left),
+        right.map(|_| state.panel_widths.right),
+    );
+    let nothing = || Element::from(Space::new());
+
+    let sources = left.map_or_else(nothing, |shown| {
+        let panel = container(sources_panel(state)).padding(iced::padding::left(MARGIN));
+        Slide::new(opaque(panel), Side::Left, MARGIN + widths.0, shown).into()
+    });
+    let sources_gap = left.map_or_else(nothing, |_| panel_gap(Panel::Left, widths.0));
+    let ingest = right.map_or_else(nothing, |shown| {
+        let panel = container(ingest_panel(state)).padding(iced::padding::right(MARGIN));
+        Slide::new(opaque(panel), Side::Right, MARGIN + widths.1, shown).into()
+    });
+    let ingest_gap = right.map_or_else(nothing, |_| panel_gap(Panel::Right, widths.1));
+
+    // The order and number of children never change, so a panel keeps its scroll
+    // position while the other one comes and goes.
+    row![
+        sources,
+        sources_gap,
+        Space::new().width(Fill),
+        ingest_gap,
+        ingest,
+    ]
+    .padding([MARGIN, 0.0])
+    .into()
+}
+
+/// `card` in the middle of the window, on glass over the scrim, fading in.
+/// Pressing beside it sends `on_dismiss`.
+pub(super) fn dialog<'a>(
+    card: impl Into<Element<'a, Message>>,
+    on_dismiss: Message,
+    shown: f32,
+) -> Element<'a, Message> {
+    let glass = kit::glass(Pane::Dialog, container(card).padding(spacing::LG)).shown(shown);
+    let content = center(opaque(glass)).padding(INSETS.top);
+    opaque(
+        mouse_area(
+            container(content)
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| styles::scrim(shown)),
+        )
+        .on_press(on_dismiss),
+    )
+}
+
+/// The heading of a dialog and the button that closes it.
+pub(super) fn dialog_header<'a>(
+    title: impl text::IntoFragment<'a>,
+    on_close: Message,
+) -> Element<'a, Message> {
+    row![
+        kit::title(title),
+        Space::new().width(Fill),
+        kit::icon(icons::close(), false).on_press(on_close),
+    ]
+    .align_y(Center)
+    .into()
+}
+
+/// The files the last ingest could not copy, each with its reason, and a retry
+/// for exactly those files.
+fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
+    let close = Message::Destination(destination_msg::Message::ToggleIngestFailures);
+    let rows = state.last_ingest_failures.iter().map(|failure| {
+        let name = failure
+            .source
+            .file_name()
+            .expect("item path has no filename")
+            .to_string_lossy();
+        column![
+            kit::body(name),
+            kit::note(&failure.error).wrapping(Wrapping::WordOrGlyph)
+        ]
+        .spacing(2)
+        .into()
+    });
+    let list = kit::scroll(
+        column(rows)
+            .spacing(spacing::MD)
+            .padding(iced::padding::right(spacing::MD))
+            .width(Fill),
+    );
+    let retry = kit::primary("Retry").on_press_maybe(state.ingest_progress.is_none().then_some(
+        Message::Destination(destination_msg::Message::RetryFailedIngest),
+    ));
+
+    let failed = file_count(state.last_ingest_failures.len());
+    let card = column![
+        dialog_header(format!("{failed} not ingested"), close.clone()),
+        kit::note("Still tagged. Fix the cause, then try again."),
+        container(list).max_height(320.0),
+        container(retry).align_right(Fill),
+    ]
+    .spacing(spacing::MD)
+    .width(Length::Fixed(520.0));
+
+    dialog(card, close, state.float_shown())
+}
+
+/// Map a rating/color/reject item event to the corresponding grid message.
+fn map_item_event(path: PathBuf, event: views::rating::ItemEvent) -> Message {
+    match event {
+        views::rating::ItemEvent::RatingToggled(rating) => {
+            Message::Grid(grid_msg::Message::RatingToggled(path, rating))
+        }
+        views::rating::ItemEvent::ColorLabelToggled(label) => {
+            Message::Grid(grid_msg::Message::ColorLabelToggled(path, label))
+        }
+        views::rating::ItemEvent::TagToggled => {
+            Message::Grid(grid_msg::Message::FileTagToggled(path))
+        }
+        views::rating::ItemEvent::RejectToggled => {
+            Message::Grid(grid_msg::Message::RejectFile(path))
+        }
+        views::rating::ItemEvent::StarHover(star) => {
+            Message::Grid(grid_msg::Message::StarHover(star))
+        }
+    }
+}
+
+fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Message> {
+    let select_item = state.media.item(cmp.select_index);
+    let candidate_item = state.media.item(cmp.candidate_index);
+    let active_pane = cmp.active_pane;
+    let (active_index, active_item) = match active_pane {
+        compare_msg::Pane::Select => (cmp.select_index, select_item),
+        compare_msg::Pane::Candidate => (cmp.candidate_index, candidate_item),
+    };
+    let active_path = active_item.path.clone();
+
+    let item_ctrl = views::rating::item_controls(
+        active_item.rating,
+        active_item.color_label,
+        state.selected.contains(&active_index),
+        state.hovered_star,
+        state.group_has_rating(active_index, -1),
+    )
+    .map(map_item_event.with(active_path));
+
+    let top = views::compare::top_bar(
+        state.ordinal_position(cmp.select_index),
+        state.media.visible_len(),
+        cmp.lock_scroll,
+    );
+    let info = |values: &_, differing| {
+        let t = tokens();
+        let strip = views::info::strip(values, differing, t.ink_on_table, t.ink_secondary_on_table);
+        container(strip)
+            .center_x(Fill)
+            .center_y(views::info::HEIGHT)
+            .into()
+    };
+    // Both readouts are rendered together so each pane can emphasize exactly
+    // the fields that differ from the other frame.
+    let (select_info, candidate_info) = if state.info_strip_open {
+        let select = views::info::readout(&select_item.capture_settings, select_item.capture_time);
+        let candidate = views::info::readout(
+            &candidate_item.capture_settings,
+            candidate_item.capture_time,
+        );
+        let differing = views::info::differing(&select, &candidate);
+        (
+            Some(info(&select, differing)),
+            Some(info(&candidate, differing)),
+        )
+    } else {
+        (None, None)
+    };
+
+    let select_pane = views::compare::image_pane(
+        state
+            .preview_cache
+            .get(&select_item.path)
+            .map(iced::widget::image::Allocation::handle),
+        active_pane == compare_msg::Pane::Select,
+        cmp.select_view_state,
+        "Select",
+        select_item,
+        state.selected.contains(&cmp.select_index),
+        select_info,
+    );
+    let candidate_pane = views::compare::image_pane(
+        state
+            .preview_cache
+            .get(&candidate_item.path)
+            .map(iced::widget::image::Allocation::handle),
+        active_pane == compare_msg::Pane::Candidate,
+        cmp.candidate_view_state,
+        "Candidate",
+        candidate_item,
+        state.selected.contains(&cmp.candidate_index),
+        candidate_info,
+    );
+    let bottom = views::compare::bottom_bar(cmp.layout, item_ctrl);
+
+    views::compare::compose(cmp.layout, top, select_pane, candidate_pane, bottom)
+}
+
+fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Message> {
+    let item = state.media.item(p.index);
+    let is_tagged = state.selected.contains(&p.index);
+
+    let item_ctrl = views::rating::item_controls(
+        item.rating,
+        item.color_label,
+        is_tagged,
+        state.hovered_star,
+        state.group_has_rating(p.index, -1),
+    )
+    .map(map_item_event.with(item.path.clone()));
+
+    // Emphasis means "differs from the other frame", so with only one frame on
+    // screen every field stays in the muted tone.
+    let info = state.info_strip_open.then(|| {
+        let values = views::info::readout(&item.capture_settings, item.capture_time);
+        let burst = state
+            .burst_status(p.index)
+            .map(views::preview::burst_control);
+        views::preview::info(&values, burst)
+    });
+    let top = views::preview::top_bar(
+        item,
+        is_tagged,
+        state.ordinal_position(p.index),
+        state.media.visible_len(),
+    );
+    let photograph = state
+        .preview_cache
+        .get(&item.path)
+        .map(iced::widget::image::Allocation::handle);
+    views::preview::compose(top, photograph, p.view_state, info, item_ctrl)
+}
+
+/// The settings, on one card that fits what it holds.
+fn settings_overlay<'a>(state: &'a Ferrocull, s: &'a SettingsState) -> Element<'a, Message> {
+    let close = Message::Settings(settings_msg::Message::Close);
+    let settings = views::settings::settings(
+        s,
+        state.theme_preference,
+        state.reduce_motion,
+        state.thumbnail_resolution,
+        state
+            .cache_root()
+            .expect("cache root unresolved")
+            .display()
+            .to_string(),
+        state.scan_in_flight(),
+    )
+    .map(Message::Settings);
+    let card = column![
+        dialog_header("Settings", close.clone()),
+        kit::scroll(settings).spacing(spacing::XS),
+    ]
+    .spacing(spacing::MD)
+    .width(Length::Fixed(480.0));
+
+    dialog(card, close, state.float_shown())
+}
+
+/// The gap beside an open side panel `width` wide: it resizes the panel when
+/// dragged and hides it when clicked.
+fn panel_gap(panel: Panel, width: f32) -> Element<'static, Message> {
+    let (side, label, position) = match panel {
+        Panel::Left => (Side::Left, "Hide sources", tooltip::Position::Right),
+        Panel::Right => (Side::Right, "Hide ingest", tooltip::Position::Left),
+    };
+    let gap = Splitter::new(MARGIN, width, side, tokens().ink_secondary_on_table)
+        .on_resize(move |w| Message::PanelResized(panel, w))
+        .on_resize_end(Message::PanelResizeEnd)
+        .on_click(Message::TogglePanel(panel));
+
+    kit::tip(gap, label, position).into()
+}
+
+/// A side panel: a titled sheet whose content scrolls between its title and an
+/// optional footer. The padding keeps the scrollbar clear of the sheet's rounded
+/// corners, which iced does not clip to.
+fn side_panel<'a>(
+    title: &'static str,
+    actions: Element<'a, Message>,
+    content: impl Into<Element<'a, Message>>,
+    footer: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let header = row![kit::title(title), Space::new().width(Fill), actions]
+        .align_y(Center)
+        .height(height::BAR)
+        .padding(iced::padding::left(spacing::MD).right(spacing::SM));
+    // Rows and quiet buttons run closer to the edge than the panel's text, by
+    // the padding they carry, so their labels line up with it.
+    let body = container(content).padding(iced::Padding {
+        top: 0.0,
+        right: spacing::XS + 2.0,
+        bottom: spacing::MD,
+        left: spacing::XS,
+    });
+    let footer = footer.map(|footer| container(footer).padding([spacing::MD, spacing::MD]));
+    let bottom = if footer.is_some() { 0.0 } else { radius::SHEET };
+
+    kit::sheet(column![header, kit::scroll(body).height(Fill), footer])
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 2.0,
+            bottom,
+            left: 0.0,
+        })
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn sources_panel(state: &Ferrocull) -> Element<'_, Message> {
+    let action = |glyph, label, message| {
+        kit::tip(
+            kit::icon(glyph, false).on_press(Message::Sources(message)),
+            label,
+            tooltip::Position::Bottom,
+        )
+    };
+    let actions = row![
+        action(
+            icons::refresh(),
+            "Look for sources again",
+            sources_msg::Message::RefreshSources
+        ),
+        action(
+            icons::add(),
+            "Add Directory\u{2026}",
+            sources_msg::Message::AddDirectoryClicked
+        ),
+    ];
+    let sources = views::sources::source_list(&state.sources, &state.config.selected_sources)
+        .map(Message::Sources);
+    let dates = views::date_tree::date_tree(
+        state.media.items(),
+        state.media.version(),
+        state.config.selected_dates,
+        &state.expanded_years,
+        &state.expanded_months,
+        state.config.view.date_tree_ascending,
+    )
+    .map(Message::Filters);
+
+    side_panel(
+        "Sources",
+        actions.into(),
+        column![sources, dates].spacing(spacing::LG),
+        None,
+    )
+}
+
+/// Thumbnail grid element with all context and cache keys.
+/// Click always emits `CellClicked(path)` — modifier-dependent behavior is applied here.
+fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
+    let command_held = state.modifiers.command();
+    let shift_held = state.modifiers.shift();
+
+    views::thumbnail_grid(
+        state.media.items(),
+        state.media.sorted_view(),
+        |idx| state.tag_state(idx),
+        |idx| state.files_behind(idx),
+        |idx| {
+            state.media.burst_status(
+                idx,
+                state.config.view.ascending,
+                state.config.view.sort_order,
+            )
+        },
+        &state.loaded_thumbs,
+        state.today,
+        state.config.view.thumbnail_size,
+        state.window_scale,
+        state.config.view.sort_order,
+        state.config.view.ascending,
+        state.config.view.group_raw_jpeg,
+        state.hovered_thumbnail,
+        state.hovered_star,
+        state.focused_index,
+        state.grid_scroll_y,
+        state.grid_viewport_height,
+        INSETS,
+    )
+    .map(move |event| match event {
+        views::thumbnails::Event::CellClicked(path) => {
+            if shift_held {
+                Message::Grid(grid_msg::Message::RangeTagTo(path))
+            } else if command_held {
+                Message::Grid(grid_msg::Message::FileTagToggled(path))
+            } else {
+                Message::Grid(grid_msg::Message::FileFocused(path))
+            }
+        }
+        views::thumbnails::Event::CellDoubleClicked(idx) => {
+            Message::Grid(grid_msg::Message::OpenPreview(idx))
+        }
+        views::thumbnails::Event::Hover(idx) => {
+            Message::Grid(grid_msg::Message::ThumbnailHover(idx))
+        }
+        views::thumbnails::Event::RatingToggled(path, rating) => {
+            Message::Grid(grid_msg::Message::RatingToggled(path, rating))
+        }
+        views::thumbnails::Event::StarHover(star) => {
+            Message::Grid(grid_msg::Message::StarHover(star))
+        }
+        views::thumbnails::Event::BurstToggle(key) => {
+            Message::Grid(grid_msg::Message::BurstToggled(key))
+        }
+        views::thumbnails::Event::Wheel(delta) => Message::Grid(grid_msg::Message::Wheel(delta)),
+        views::thumbnails::Event::Scrolled {
+            offset,
+            viewport_height,
+            content_height,
+        } => Message::Grid(grid_msg::Message::Scrolled {
+            offset,
+            viewport_height,
+            content_height,
+        }),
+        views::thumbnails::Event::Resized(width) => {
+            Message::Grid(grid_msg::Message::Resized(width))
+        }
+    })
+}
+
+/// How an ingest is set up, top to bottom in the order it happens, over a footer
+/// that says what the button under it will do.
+fn ingest_panel(state: &Ferrocull) -> Element<'_, Message> {
+    let section = |title, section, content| {
+        collapsible_section(
+            title,
+            state.sections.is_expanded(section),
+            Message::ToggleSection(section),
+            content,
+        )
+    };
+    let variables = kit::fold_line(
+        "Variables",
+        state.sections.is_expanded(Section::Variables),
+        Message::ToggleSection(Section::Variables),
+        views::rename::variables,
+    );
+    let rename = column![
+        views::rename::rename_panel(
+            &state.photo_pattern,
+            &state.video_pattern,
+            &state.saved_patterns,
+            state.today,
+        )
+        .map(Message::Destination),
+        variables,
+    ]
+    .spacing(spacing::XS);
+
+    let content = column![
+        section(
+            "Profiles",
+            Section::Profiles,
+            views::profiles::profiles_panel(
+                &state.profiles,
+                state.current_profile.as_deref(),
+                &state.profile_name_input,
+            )
+            .map(Message::Profile)
+        ),
+        section(
+            "Destination",
+            Section::Destination,
+            views::destination::destination_panel(&state.photos_dest, &state.videos_dest)
+                .map(Message::Destination)
+        ),
+        section(
+            "Job Code",
+            Section::JobCode,
+            views::jobcode::jobcode_panel(&state.job_code, state.job_code_history.codes())
+                .map(Message::Destination)
+        ),
+        section("Rename", Section::Rename, rename.into()),
+        section(
+            "Backup",
+            Section::Backup,
+            views::backup::backup_panel(&state.backup_destinations).map(Message::Destination)
+        ),
+        section(
+            "Hooks",
+            Section::Hooks,
+            views::hooks::hooks_panel(&state.hooks).map(Message::Profile)
+        ),
+    ]
+    .spacing(spacing::XS);
+
+    let hide = kit::icon(icons::close(), false).on_press(Message::TogglePanel(Panel::Right));
+    let hide = kit::tip(hide, "Hide ingest", tooltip::Position::Bottom);
+    side_panel("Ingest", hide.into(), content, Some(ingest_footer(state)))
+}
+
+fn ingest_footer(state: &Ferrocull) -> Element<'_, Message> {
+    let tagged = state.selected.len();
+    let is_running = state.ingest_progress.is_some();
+    let start = (tagged > 0 && !is_running)
+        .then_some(Message::Destination(destination_msg::Message::StartIngest));
+    // The backup section is folded most of the time.
+    let backups = match state.backup_destinations.len() {
+        0 => None,
+        1 => Some(String::from("Also copied to 1 backup directory.")),
+        n => Some(format!("Also copied to {n} backup directories.")),
+    };
+    column![
+        backups.map(kit::note),
+        views::delete::delete_panel(state.delete_after_ingest).map(Message::Destination),
+        kit::primary(ingest_label(tagged, state.delete_after_ingest, is_running))
+            .width(Fill)
+            .on_press_maybe(start),
+    ]
+    .spacing(spacing::SM)
+    .into()
+}
+
+/// The button that starts an ingest says what it will do, the deleting included.
+fn ingest_label(tagged: usize, deletes: bool, is_running: bool) -> String {
+    match (tagged, deletes) {
+        _ if is_running => String::from("Ingesting\u{2026}"),
+        (0, _) => String::from("Tag photographs to ingest them"),
+        (_, false) => format!("Ingest {tagged}"),
+        (_, true) => format!("Ingest {tagged} and Delete Originals"),
+    }
+}
+
+/// Renders a labeled progress bar for the status bar.
+/// `fraction` drives the bar fill independently of the `completed`/`total`
+/// counts in the label, so byte-accurate progress can back a file-count label.
+fn progress_indicator<'a>(
+    label: Option<&str>,
+    completed: usize,
+    total: usize,
+    fraction: f32,
+    kind: styles::Progress,
+) -> Element<'a, Message> {
+    let label_text = label.map_or_else(
+        || format!("{completed}/{total}"),
+        |l| format!("{l}: {completed}/{total}"),
+    );
+    row![
+        text(label_text).size(kit::SMALL).wrapping(Wrapping::None),
+        kit::progress(fraction, kind).length(120),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Center)
+    .into()
+}
+
+/// An icon and its count, at the status bar's label scale.
+fn tally_pair(icon: iced::widget::Text<'_>, count: usize) -> Row<'_, Message> {
+    row![
+        icon.size(10).color(tokens().ink_secondary),
+        text(count.to_string()).size(kit::TEXT),
+    ]
+    // Tighter than the layout scale: the glyph and its number read as one mark.
+    .spacing(3)
+    .align_y(Center)
+}
+
+fn files_shown(visible: usize, total: usize) -> String {
+    if visible < total {
+        format!("Showing {visible} of {total}")
+    } else {
+        file_count(total)
+    }
+}
+
+/// The status bar's left readout: how much of the scan is on screen, how many
+/// frames are tagged, the always-on session tally of rated and rejected, and
+/// the undo depth while there is something to undo. The tally counts come from
+/// the counters `MediaView` maintains at every rating mutation.
+fn status_readout(state: &Ferrocull, with_tally: bool) -> Element<'_, Message> {
+    let total = state.media.len();
+    if total == 0 {
+        return kit::label("No files").into();
+    }
+
+    // Amber says that files will be ingested, so none tagged takes none.
+    let ink = if state.selected.is_empty() {
+        tokens().ink_secondary
+    } else {
+        tokens().amber_ink
+    };
+    let tagged = row![
+        icons::tag_check().size(kit::SMALL).color(ink),
+        text(format!("Tagged {}", state.selected.len()))
+            .size(kit::TEXT)
+            .font(crate::fonts::SANS_SEMIBOLD)
+            .color(ink),
+    ]
+    .spacing(3)
+    .align_y(Center);
+
+    let mut readout = row![
+        text(files_shown(state.media.visible_len(), total)).size(kit::TEXT),
+        tagged,
+    ]
+    .spacing(spacing::MD)
+    .align_y(Center);
+
+    if !with_tally {
+        return readout.into();
+    }
+    readout = readout
+        .push(tally_pair(icons::star_filled(), state.media.rated_count()))
+        .push(tally_pair(icons::reject(), state.media.rejected_count()));
+    let undo_depth = state.undo_stack.undo_len();
+    if undo_depth > 0 {
+        readout = readout.push(tally_pair(icons::undo(), undo_depth));
+    }
+
+    readout.into()
+}
+
+/// What the app is doing or has just done, on one line. The most important
+/// item comes first, because a narrow window cuts the end off.
+fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
+    let mut items = row![].spacing(spacing::MD).align_y(Center);
+
+    #[expect(clippy::cast_precision_loss, reason = "progress fraction needs float")]
+    if let Some(ref ingest) = state.ingest_progress {
+        // Zero total bytes means every selected item scanned with no size;
+        // fall back to the file count so the bar still moves.
+        let fraction = if ingest.total_bytes == 0 {
+            ingest.files_completed as f32 / ingest.total_files as f32
+        } else {
+            ingest.bytes_copied as f32 / ingest.total_bytes as f32
+        };
+        items = items.push(progress_indicator(
+            Some("Ingest"),
+            ingest.files_completed,
+            ingest.total_files,
+            fraction,
+            styles::Progress::Ingest,
+        ));
+    }
+
+    if !state.last_ingest_failures.is_empty() && state.ingest_progress.is_none() {
+        let failed = file_count(state.last_ingest_failures.len());
+        let label = format!("{failed} failed to ingest, show details");
+        items = items.push(
+            kit::quiet_in(
+                text(label).size(kit::SMALL).wrapping(Wrapping::None),
+                tokens().error,
+            )
+            .on_press(Message::Destination(
+                destination_msg::Message::ToggleIngestFailures,
+            )),
+        );
+    }
+
+    if let Some(ref msg) = state.status_message {
+        let message = match msg {
+            StatusMessage::Error(m) => kit::error(m.as_str()),
+            StatusMessage::Echo(m) => text(m.as_str()).size(kit::SMALL),
+        };
+        items = items.push(message.wrapping(Wrapping::None));
+    }
+
+    if state.scanning {
+        items = items.push(kit::note("Scanning...").wrapping(Wrapping::None));
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "progress fraction needs float")]
+    if let Some(ref thumb) = state.thumbnail_progress {
+        items = items.push(progress_indicator(
+            None,
+            thumb.completed,
+            thumb.total,
+            thumb.completed as f32 / thumb.total as f32,
+            styles::Progress::Neutral,
+        ));
+    }
+
+    container(items).width(Fill).clip(true).into()
+}
+
+/// The readouts under the grid and the thumbnail size, on glass. What it is told
+/// gives way first in a narrow window, then the slider, then the tally.
+fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
+    let line = responsive(move |size| {
+        // An error is worth more than the slider, which Ctrl and the wheel
+        // stand in for.
+        let has_error = matches!(state.status_message, Some(StatusMessage::Error(_)));
+        let needed = if has_error {
+            SLIDER_FITS_ERROR
+        } else {
+            SLIDER_FITS
+        };
+        let slider = (size.width >= needed && !state.media.is_empty()).then(|| {
+            views::thumbnail_size::control(
+                state.config.view.thumbnail_size,
+                state.grid_area_width,
+                state.window_scale,
+            )
+            .map(Message::Filters)
+        });
+        row![
+            status_readout(state, size.width >= TALLY_FITS),
+            status_activity(state),
+            slider,
+        ]
+        .spacing(spacing::LG)
+        .align_y(Center)
+        .height(Fill)
+        .into()
+    });
+    opaque(kit::glass(
+        Pane::StatusBar,
+        container(line)
+            .padding([0.0, spacing::MD])
+            .width(Fill)
+            .height(height::BAR),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::{Point, Size};
+
+    use super::{
+        MIN_GRID_WIDTH, MIN_SIZE, files_shown, ingest_label, middle, nothing_to_show, panel_widths,
+    };
+    use crate::{
+        app::tests::app,
+        headless,
+        messages::{Message, Panel, filters, sources},
+    };
+
+    #[test]
+    fn the_readout_says_how_much_of_the_scan_shows() {
+        assert_eq!(files_shown(40, 40), "40 files");
+        assert_eq!(files_shown(1, 1), "1 file");
+        assert_eq!(files_shown(12, 40), "Showing 12 of 40");
+    }
+
+    #[test]
+    fn the_ingest_button_says_what_it_does() {
+        assert_eq!(ingest_label(3, false, false), "Ingest 3");
+        assert_eq!(
+            ingest_label(3, true, false),
+            "Ingest 3 and Delete Originals"
+        );
+        assert_eq!(ingest_label(3, true, true), "Ingesting\u{2026}");
+        assert!(ingest_label(0, true, false).starts_with("Tag"));
+    }
+
+    #[test]
+    fn open_panels_always_leave_the_grid_its_room() {
+        assert_eq!(
+            panel_widths(1400.0, Some(250.0), Some(300.0)),
+            (250.0, 300.0)
+        );
+        assert_eq!(panel_widths(1400.0, None, Some(300.0)), (0.0, 300.0));
+        let (left, right) = panel_widths(MIN_SIZE.width, Some(600.0), Some(300.0));
+        let grid = MIN_SIZE.width - left - right - 4.0 * super::MARGIN;
+        assert!(grid >= MIN_GRID_WIDTH, "{grid}");
+        assert!(left > right && right > 100.0, "{left} {right}");
+    }
+
+    #[test]
+    fn the_toolbar_ends_open_the_two_panels() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app(&dir);
+        let renderer = headless::renderer();
+        let size = Size::new(1000.0, 700.0);
+        for (panel, x) in [(Panel::Left, 22.0), (Panel::Right, 970.0)] {
+            let sent = headless::press(&renderer, middle(&state), size, Point::new(x, 30.0));
+            assert!(
+                matches!(sent[..], [Message::TogglePanel(toggled)] if toggled == panel),
+                "{panel:?}: {sent:?}"
+            );
+        }
+    }
+
+    /// Each empty grid offers the one thing that fills it.
+    #[test]
+    fn an_empty_grid_offers_the_way_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let renderer = headless::renderer();
+        let size = Size::new(600.0, 200.0);
+        let press_action = |shown: &crate::app::Ferrocull| {
+            let node = headless::lay_out(&renderer, nothing_to_show(shown), size);
+            let button = node.children().last().expect("an empty state").bounds();
+            headless::press(&renderer, nothing_to_show(shown), size, button.center())
+        };
+
+        state.config.selected_ratings.insert(5);
+        state.rebuild_view();
+        let sent = press_action(&state);
+        assert!(
+            matches!(sent[..], [Message::Filters(filters::Message::ClearAll)]),
+            "{sent:?}"
+        );
+
+        state.media = crate::media_view::MediaView::new();
+        state.config.selected_sources.clear();
+        let added = press_action(&state);
+        assert!(
+            matches!(
+                added[..],
+                [Message::Sources(sources::Message::AddDirectoryClicked)]
+            ),
+            "{added:?}"
+        );
+    }
+}

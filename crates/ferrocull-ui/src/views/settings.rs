@@ -1,7 +1,5 @@
-//! Settings popup card: a category rail plus the per-category panes for app
-//! preferences (appearance, storage). The scrim, centering, and click-outside
-//! dismissal are composed by `app::settings_overlay`; this module owns only the
-//! card's interior.
+//! The settings card's content: appearance, motion, thumbnails and the cache.
+//! The card around it is composed by `app::window`.
 
 use ferrocull_core::ThemePreference;
 use iced::{
@@ -12,63 +10,57 @@ use iced::{
 use crate::{
     app::SettingsState,
     kit,
-    messages::settings::{Category, Message},
+    messages::settings::Message,
     theme::{Surface, spacing},
 };
 
 /// Selectable grid thumbnail resolutions (longest edge, in pixels).
 const THUMBNAIL_RESOLUTIONS: [u32; 2] = [256, 512];
 
-pub(crate) fn rail(selected: Category) -> Element<'static, Message> {
-    let items = Category::ALL.into_iter().map(|category| {
-        kit::list_row(
-            text(category.label()).size(kit::TEXT),
-            category == selected,
-            Surface::Card,
-        )
-        .on_press(Message::SelectCategory(category))
-        .into()
-    });
-    column(items).spacing(2).width(150).into()
-}
-
-/// Appearance pane: theme preference.
-pub(crate) fn appearance_pane(theme: ThemePreference) -> Element<'static, Message> {
-    let picker = kit::drop_down(ThemePreference::ALL, theme, Message::ThemeChanged);
-
-    column![
-        kit::heading("Theme"),
-        control_row("Appearance", picker),
-        kit::note("Auto follows your system light or dark setting."),
-    ]
-    .spacing(spacing::SM)
-    .into()
-}
-
-/// Storage pane: thumbnail resolution and cache location, each with an inline
-/// confirmation before its destructive change commits.
-pub(crate) fn storage_pane(
+/// Every setting on one page. The two that rebuild or move files ask before they
+/// do it, in place.
+pub(crate) fn settings(
     state: &SettingsState,
+    theme: ThemePreference,
+    reduce_motion: bool,
     thumbnail_resolution: u32,
     cache_display: String,
     scan_in_flight: bool,
 ) -> Element<'static, Message> {
+    let themes = kit::choices(ThemePreference::ALL.map(|preference| {
+        kit::choice(
+            text(preference.to_string()).size(kit::TEXT),
+            preference == theme,
+        )
+        .on_press(Message::ThemeChanged(preference))
+        .into()
+    }));
+    let motion = kit::on_off(
+        text("Reduce motion").size(kit::TEXT),
+        reduce_motion,
+        Some(Message::ReduceMotionToggled),
+    );
+
     let shown_resolution = state
         .pending_thumbnail_resolution
         .unwrap_or(thumbnail_resolution);
-    let resolution_picker = kit::drop_down(
-        THUMBNAIL_RESOLUTIONS,
-        shown_resolution,
-        Message::ThumbnailResolutionSelected,
-    );
-
+    let resolutions = kit::choices(THUMBNAIL_RESOLUTIONS.map(|resolution| {
+        kit::choice(
+            text(format!("{resolution} px")).size(kit::TEXT),
+            resolution == shown_resolution,
+        )
+        .on_press(Message::ThumbnailResolutionSelected(resolution))
+        .into()
+    }));
+    let appearance = column![
+        control_row("Appearance", themes),
+        kit::note("Auto follows your system's light or dark setting."),
+        kit::flush(motion),
+    ]
+    .spacing(spacing::SM);
     let mut thumb_section = column![
-        kit::heading("Thumbnail resolution"),
-        control_row("Resolution (px)", resolution_picker),
-        kit::note(
-            "Higher resolution sharpens the grid on high-DPI displays and at the largest \
-             thumbnail sizes, and uses more disk.",
-        ),
+        control_row("Thumbnail resolution", resolutions),
+        kit::note("512 px is sharper at large thumbnail sizes, and takes more disk space."),
     ]
     .spacing(spacing::SM);
 
@@ -91,11 +83,11 @@ pub(crate) fn storage_pane(
     let browse = kit::button("Browse\u{2026}", Surface::Card).on_press(Message::BrowseCacheDir);
 
     let mut cache_section = column![
-        kit::heading("Cache location"),
+        kit::body("Cache location"),
         row![location, browse]
             .spacing(spacing::SM)
             .align_y(Alignment::Center),
-        kit::note("Thumbnails and previews live here. Changing it moves the existing files."),
+        kit::note("Holds thumbnails and previews. Changing it moves the files."),
     ]
     .spacing(spacing::SM);
 
@@ -116,9 +108,9 @@ pub(crate) fn storage_pane(
         ));
     }
 
-    // Twice the space inside a section, so the gap alone parts the two.
-    column![thumb_section, cache_section]
-        .spacing(2.0 * spacing::LG)
+    // Wider than the space inside a group, so the gap alone parts them.
+    column![appearance, thumb_section, cache_section]
+        .spacing(1.5 * spacing::LG)
         .into()
 }
 

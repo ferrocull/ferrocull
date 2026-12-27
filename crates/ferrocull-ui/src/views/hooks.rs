@@ -1,7 +1,7 @@
 use ferrocull_core::Hook;
 use iced::{
-    Element,
-    widget::{column, row, text, tooltip},
+    Element, Fill,
+    widget::{column, row, text},
 };
 
 use crate::{
@@ -19,21 +19,20 @@ pub(crate) fn hooks_panel(hooks: &[Hook]) -> Element<'static, Message> {
                 .size(kit::TEXT)
                 .wrapping(text::Wrapping::None);
             let toggle = kit::on_off(name, hook.enabled, Some(Message::HookToggled(idx)))
-                .width(96)
+                .width(Fill)
                 .clip(true);
-            row![
-                // The column cuts a long name off, so the tip gives all of it.
-                kit::tip(toggle, hook.name.clone(), tooltip::Position::Top),
-                kit::field("command", &hook.command)
-                    .on_input(move |command| Message::HookCommandEdited(idx, command)),
-                kit::remove(Message::HookRemoved(idx)),
+            column![
+                row![toggle, kit::remove(Message::HookRemoved(idx))],
+                kit::inset(
+                    kit::field("Command", &hook.command)
+                        .font(crate::fonts::MONO)
+                        .on_input(move |command| Message::HookCommandEdited(idx, command))
+                ),
             ]
-            .spacing(spacing::XS)
-            .align_y(iced::Alignment::Center)
             .into()
         });
         // The check boxes start where the panel's text does by their own padding.
-        kit::capped_scroll(column(rows).spacing(spacing::XS), 150.0)
+        kit::capped_scroll(column(rows).spacing(spacing::SM), 200.0)
             .padding(iced::padding::right(spacing::SM))
             .into()
     };
