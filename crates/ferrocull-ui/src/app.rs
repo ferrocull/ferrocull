@@ -598,7 +598,7 @@ impl Ferrocull {
     }
 
     /// How an item's burst membership reads to the photographer, for the views
-    /// that badge it.
+    /// that mark it.
     fn burst_status(&self, item_idx: usize) -> Option<BurstStatus> {
         self.media.burst_status(
             item_idx,

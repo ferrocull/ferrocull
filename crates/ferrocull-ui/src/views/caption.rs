@@ -7,7 +7,7 @@
 use ferrocull_core::{ColorLabel, media::Item};
 use iced::{
     Color, Element, Fill,
-    widget::{Row, Space, button, container, row, text},
+    widget::{Row, Space, container, row, text},
 };
 use jiff::Timestamp;
 
@@ -17,7 +17,7 @@ use super::{
     status::{self, Mark},
 };
 use crate::{
-    fonts, icons,
+    fonts, icons, kit,
     media_view::{BurstStatus, TagState},
     styles,
     theme::tokens,
@@ -297,10 +297,8 @@ fn burst_control(label: String, ink: Color, on_press: Event) -> Element<'static,
     let content = row![icons::burst().size(TEXT).color(ink), mono(label, ink)]
         .spacing(2)
         .align_y(iced::Alignment::Center);
-    button(container(content).center_y(Fill))
-        .padding([0.0, 3.0])
+    kit::caption_button(content, ink)
         .height(BURST_HEIGHT)
-        .style(move |_, status| styles::caption_button(ink, status))
         .on_press(on_press)
         .into()
 }

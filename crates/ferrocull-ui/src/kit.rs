@@ -10,7 +10,7 @@
 
 use ferrocull_core::ColorLabel;
 use iced::{
-    Center, Element, Fill, Length, Padding,
+    Center, Color, Element, Fill, Length, Padding,
     border::Radius,
     widget::{
         Button, Column, Container, PickList, Row, Scrollable, Slider, Space, Text, TextInput,
@@ -217,6 +217,16 @@ pub(crate) fn icon<'a, Message: 'a>(glyph: Text<'a>, selected: bool) -> Button<'
         .height(height::CONTROL)
         .padding(0)
         .style(move |_, status| styles::quiet(tokens(), selected, status))
+}
+
+/// A control inside a caption, in the caption's own ink.
+pub(crate) fn caption_button<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    ink: Color,
+) -> Button<'a, Message> {
+    iced_button(centered(content))
+        .padding([0.0, 3.0])
+        .style(move |_, status| styles::caption_button(ink, status))
 }
 
 /// Takes one entry off a list. Turns red under the pointer.

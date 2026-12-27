@@ -54,7 +54,7 @@ pub(crate) fn star_outline<'a>() -> Text<'a> {
     bootstrap::star()
 }
 
-/// The zero-rating mark on the rating filter pill.
+/// The zero-rating mark on the rating filter.
 pub(crate) fn unrated<'a>() -> Text<'a> {
     bootstrap::slash_circle()
 }
@@ -94,17 +94,17 @@ pub(crate) fn close<'a>() -> Text<'a> {
     bootstrap::x_lg()
 }
 
-/// The reject mark: badges, filter toggle, session tally.
+/// The reject mark: captions, filter toggle, session tally.
 pub(crate) fn reject<'a>() -> Text<'a> {
     bootstrap::x_lg()
 }
 
-/// The tag check: badges and the session tally.
+/// The tag check: captions and the session tally.
 pub(crate) fn tag_check<'a>() -> Text<'a> {
     bootstrap::check_lg()
 }
 
-/// The already-ingested mark: badges and the status bar.
+/// The already-ingested mark: captions and the status bar.
 pub(crate) fn ingested<'a>() -> Text<'a> {
     bootstrap::download()
 }
@@ -117,7 +117,7 @@ pub(crate) fn undo<'a>() -> Text<'a> {
     bootstrap::arrow_counterclockwise()
 }
 
-/// The burst pill's stacked-frames cue.
+/// The burst control's stacked-frames cue.
 pub(crate) fn burst<'a>() -> Text<'a> {
     bootstrap::stack()
 }

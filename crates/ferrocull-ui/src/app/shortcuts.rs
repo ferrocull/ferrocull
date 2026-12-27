@@ -11,7 +11,7 @@ use crate::{
     theme::{Surface, spacing, tokens},
 };
 
-/// A key-cap pill carrying mono key text for the shortcut overlay.
+/// A key cap carrying mono key text for the shortcut overlay.
 fn keycap(label: &'static str) -> Element<'static, Message> {
     container(text(label).size(11).font(crate::fonts::MONO))
         .padding([1, 5])

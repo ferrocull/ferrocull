@@ -853,7 +853,7 @@ impl Ferrocull {
 
     /// Collapse/expand burst `key` as one undoable view-state entry, repairing
     /// focus onto the burst's visible representative when a collapse hides the
-    /// focused member. Shared by the `B` key and the badge-click path, in the
+    /// focused member. Shared by the `B` key and the caption-click path, in the
     /// grid and in the preview alike, so every route is undoable and repairs
     /// identically. `key` must name a live burst; `target` is the acted-on item,
     /// used for the status echo.
@@ -884,7 +884,7 @@ impl Ferrocull {
                 focus_after,
             },
         });
-        // Reveal the toggled burst, not the focused card: a badge click does
+        // Reveal the toggled burst, not the focused card: a caption click does
         // not move focus, so the stored focus can sit far off-screen and
         // revealing it would yank the viewport there.
         let reveal = self.scroll_focus_into_view(self.media.burst_map()[&key][0]);

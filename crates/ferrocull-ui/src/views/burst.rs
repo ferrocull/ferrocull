@@ -71,7 +71,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folded_burst_badge_counts_the_frames_behind_it() {
+    fn a_folded_burst_counts_the_frames_behind_it() {
         assert_eq!(
             strip_label(collapsed()),
             cell_label(collapsed()),
@@ -81,7 +81,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_burst_badge_says_which_frame_is_on_screen() {
+    fn an_open_burst_says_which_frame_is_on_screen() {
         assert_eq!(strip_label(expanded()), "2 of 5");
     }
 

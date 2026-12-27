@@ -232,7 +232,7 @@ pub(crate) mod preview {
         Next,
         NavigateTo(usize),
         /// Collapse/expand the burst the previewed frame belongs to (`B` key or
-        /// a click on the info strip's burst badge).
+        /// a click on the info strip's burst control).
         ToggleBurst,
         /// View state changed (zoom/pan from `Viewer`)
         ViewStateChanged(widgets::Event),

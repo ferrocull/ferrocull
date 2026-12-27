@@ -17,7 +17,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use crate::{
     app::file_count,
-    fonts,
+    fonts, kit,
     media_view::{BurstStatus, TagState},
     styles,
     theme::{spacing, tokens},
@@ -766,7 +766,7 @@ struct CellState {
 ///
 /// `sorted_view` holds pre-filtered, pre-sorted indices; cells borrow straight
 /// from `items` so no per-render clone of the item store is needed. `tag_state`
-/// and `burst_status` answer what a cell's tag mark and burst badge should say:
+/// and `burst_status` answer what a cell's tag mark and burst control should say:
 /// the caller owns burst grouping and pair hiding, so this view never re-derives
 /// them, and both queries run for visible cells only. Click always emits
 /// `Event::CellClicked(path)`; the caller decides focus vs. selection based on
@@ -932,7 +932,7 @@ pub(crate) fn thumbnail_grid<'a>(
     // including the ones the scrollable stays silent through because the
     // content fits its viewport.
     wheel_area(
-        scrollable(
+        kit::scroll(
             container(
                 column![
                     // The space's zero height comes from its default `Shrink`,
@@ -958,7 +958,6 @@ pub(crate) fn thumbnail_grid<'a>(
                 .width(SCROLLBAR_GUTTER)
                 .scroller_width(6),
         ))
-        .style(|_, status| styles::scrollbar(tokens(), status))
         .width(Fill)
         .height(Fill),
         Event::Wheel,

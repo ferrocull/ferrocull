@@ -123,7 +123,7 @@ pub(crate) struct MediaView {
     /// rebuild would produce.
     burst_order: BTreeSet<(CaptureTime, usize)>,
     /// Burst key (first member's second) → members, in capture-time order.
-    /// The badge count is `members.len()` — never duplicated per member.
+    /// The burst count is `members.len()` — never duplicated per member.
     burst_map: HashMap<Timestamp, Vec<usize>>,
     /// Item index → its burst key, for every burst member.
     burst_of: HashMap<usize, Timestamp>,
@@ -209,13 +209,13 @@ impl MediaView {
         &self.sorted_view
     }
 
-    /// Item index → burst key, for the grid (badge toggle target).
+    /// Item index → burst key, for the grid (caption toggle target).
     #[must_use]
     pub(crate) fn burst_of(&self) -> &HashMap<usize, Timestamp> {
         &self.burst_of
     }
 
-    /// Burst key → members. The grid derives the badge count from the length.
+    /// Burst key → members. The grid derives the burst count from the length.
     #[must_use]
     pub(crate) fn burst_map(&self) -> &HashMap<Timestamp, Vec<usize>> {
         &self.burst_map
@@ -1719,7 +1719,7 @@ mod tests {
     }
 
     /// A burst of three between two lone frames, for the status and navigation
-    /// cases the preview's burst badge reads.
+    /// cases the preview's burst control reads.
     fn burst_between_singles() -> [Item; 5] {
         [
             item_at("before.raw", 0, 0),
@@ -2418,7 +2418,7 @@ mod tests {
     }
 
     /// A filter that drops a burst member must drop it from the reported state
-    /// too — the badge may only speak for frames still in the working set.
+    /// too — the count may only speak for frames still in the working set.
     #[test]
     fn filtered_out_member_no_longer_counts_toward_the_state() {
         let params = Params::new();
