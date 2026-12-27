@@ -267,7 +267,7 @@ Groups wrap onto more lines when the window narrows, so no control is ever cut o
 Counts on the left, the latest message in the middle, thumbnail size and Ingest on the right. When space runs short the middle gives way first.
 
 ### Grid cells and captions (signature)
-A cell holds a 3:2 image area and, 3px under it, a 22px caption, with a 4px inset for the focus ring. Both lie on one mount, a neutral step from the table so faint that the photographs stay the first thing seen. Portrait frames sit centered in the same area, and the mount fills the sides, so the file name visibly belongs to the picture. The caption carries, from the left: reject cross, tag check, ingested arrow, file name; then burst count, R+J, color label and rating. Pointing at a cell offers five stars in place of the rating.
+A cell holds a square image area and, 3px under it, a 22px caption, with a 4px inset for the focus ring. Both lie on one mount, a neutral step from the table so faint that the photographs stay the first thing seen. The square shows portrait and landscape frames at one size, so neither wins a comparison by its shape. The mount fills what a frame leaves free, so the file name visibly belongs to the picture. The caption carries, from the left: reject cross, tag check, ingested arrow, file name; then burst count, R+J, color label and rating. Pointing at a cell offers five stars in place of the rating.
 
 | State | Caption |
 |---|---|

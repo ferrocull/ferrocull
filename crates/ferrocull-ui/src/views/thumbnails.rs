@@ -131,9 +131,10 @@ fn span(length: f32, gap: f32, count: usize) -> f32 {
     length * count as f32 + gap * count.saturating_sub(1) as f32
 }
 
-/// What a cell is made of, top to bottom: an inset, the 3:2 area the photograph
-/// is fitted in, a space, the caption and an inset again. Whole physical pixels
-/// like the [`CellGeometry`] they add up to.
+/// What a cell is made of, top to bottom: an inset, the area the photograph is
+/// fitted in, a space, the caption and an inset again. The area is square, so a
+/// portrait and a landscape frame show at one size. Whole physical pixels like
+/// the [`CellGeometry`] they add up to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CellParts {
     inset: f32,
@@ -184,11 +185,10 @@ fn grid_layout(available: f32, nominal: u32, scale: f32) -> (usize, CellGeometry
     let floored = |logical: f32| (logical * scale).floor();
     let width = floored(exact);
     let inset = floored(CELL_INSET);
-    let image_width = (width - 2.0 * inset).max(0.0);
-    let image_height = (image_width * 2.0 / 3.0).floor();
+    let image_side = (width - 2.0 * inset).max(0.0);
     let caption_gap = floored(CAPTION_GAP);
     let caption_height = floored(CAPTION_HEIGHT);
-    let height = 2.0 * inset + image_height + caption_gap + caption_height;
+    let height = 2.0 * inset + image_side + caption_gap + caption_height;
 
     let cell = CellGeometry {
         width: width / scale,
@@ -197,7 +197,7 @@ fn grid_layout(available: f32, nominal: u32, scale: f32) -> (usize, CellGeometry
     };
     let parts = CellParts {
         inset: inset / scale,
-        image: Size::new(image_width / scale, image_height / scale),
+        image: Size::new(image_side / scale, image_side / scale),
         caption_gap: caption_gap / scale,
         caption_height: caption_height / scale,
     };
@@ -1775,27 +1775,27 @@ mod tests {
     /// The parts at four scales, worked out by hand, in physical pixels: cell
     /// width and height, gap, inset, image width and height, space, caption.
     #[test]
-    fn cell_parts_are_a_three_by_two_image_over_a_caption() {
+    fn cell_parts_are_a_square_image_over_a_caption() {
         let worked = [
             (
                 1.0_f32,
                 200.0,
-                [200.0, 161.0, 4.0, 4.0, 192.0, 128.0, 3.0, 22.0],
+                [200.0, 225.0, 4.0, 4.0, 192.0, 192.0, 3.0, 22.0],
             ),
             (
                 1.25,
                 200.0,
-                [250.0, 200.0, 5.0, 5.0, 240.0, 160.0, 3.0, 27.0],
+                [250.0, 280.0, 5.0, 5.0, 240.0, 240.0, 3.0, 27.0],
             ),
             (
                 1.3,
                 259.5 / 1.3,
-                [259.0, 207.0, 5.0, 5.0, 249.0, 166.0, 3.0, 28.0],
+                [259.0, 290.0, 5.0, 5.0, 249.0, 249.0, 3.0, 28.0],
             ),
             (
                 2.0,
                 200.0,
-                [400.0, 322.0, 8.0, 8.0, 384.0, 256.0, 6.0, 44.0],
+                [400.0, 450.0, 8.0, 8.0, 384.0, 384.0, 6.0, 44.0],
             ),
         ];
         for (scale, available, expected) in worked {
@@ -1821,9 +1821,9 @@ mod tests {
     #[test]
     fn cells_narrower_than_the_smallest_size_keep_their_shape() {
         let sizes = [
-            (140.0, 1, 140.0, 121.0),
-            (432.0, 3, 141.0, 121.0),
-            (151.0, 2, 73.0, 76.0),
+            (140.0, 1, 140.0, 165.0),
+            (432.0, 3, 141.0, 166.0),
+            (151.0, 2, 73.0, 98.0),
         ];
         for (available, columns, width, height) in sizes {
             let (cols, cell) = grid_metrics(available, THUMBNAIL_SIZE_MIN, 1.0);
@@ -2218,7 +2218,9 @@ mod tests {
         let mut renderer = headless::renderer();
         let (_, cell, parts) = grid_layout(200.0, 200, 1.0);
         let (items, _) = frames(1);
-        let white = iced::widget::image::Handle::from_rgba(2, 3, vec![255; 24]);
+        // As large as it is drawn: the software renderer places an image on a
+        // multiple of its scale.
+        let white = iced::widget::image::Handle::from_rgba(128, 192, vec![255; 128 * 192 * 4]);
         let state = CellState {
             tag: TagState::Untagged,
             is_hovered: false,
@@ -2238,11 +2240,11 @@ mod tests {
         let pixel = headless::pixels(&mut renderer, card, size, tokens().table);
 
         let mount = tokens().mount.into_rgba8();
-        assert_eq!(size, Size::new(200.0, 161.0));
+        assert_eq!(size, Size::new(200.0, 225.0));
         assert_eq!(pixel(100, 60), [255; 4], "the photograph");
         assert_eq!(pixel(10, 60), mount, "beside the photograph");
-        assert_eq!(pixel(100, 133), mount, "between photograph and caption");
-        assert_eq!(pixel(190, 146), mount, "behind the caption");
+        assert_eq!(pixel(100, 197), mount, "between photograph and caption");
+        assert_eq!(pixel(190, 210), mount, "behind the caption");
         assert_eq!(
             pixel(2, 60),
             tokens().table.into_rgba8(),

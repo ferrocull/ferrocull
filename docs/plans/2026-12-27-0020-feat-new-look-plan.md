@@ -55,7 +55,7 @@ Today panels are square boxes with 1 px borders, amber marks selection, focus, p
 - R12. The filter bar wraps whole groups onto further lines. No control is cut off at any bar width from 440 px up. Expand is disabled while Bursts is off.
 
 **Grid**
-- R13. A cell is a 3:2 image area over a caption. Every length of the cell is a whole physical pixel at the window scale, and the render, hit testing and scroll anchors read one geometry (`CODING_STANDARDS.md`, UI).
+- R13. A cell is a square image area over a caption (planned as 3:2, changed once the user saw how small portraits came out). Every length of the cell is a whole physical pixel at the window scale, and the render, hit testing and scroll anchors read one geometry (`CODING_STANDARDS.md`, UI).
 - R14. Nothing is drawn over a grid photograph. A photograph is fitted whole inside the image area. Double click, Space and Enter still open the preview.
 - R15. The focused cell shows a 2 px focus-blue ring around the whole cell.
 - R16. A date header is 26 px high: the date in semibold and the file count in secondary ink, with no background.
@@ -249,7 +249,7 @@ Corrections and additions to the session's decisions, each checked against the c
 
 - **No session-settled decision was found unworkable.** The nearest limit is KD1 at very narrow cells: marks drop out, and the fill still states tagging and rejection.
 - **iced does not clip content to rounded corners.** Sheet content stays inside the sheet padding, and a scrollable inside a sheet keeps clear of the 10 px corners.
-- **Portraits get smaller** (about 44% of today's area) because the image area is 3:2.
+- **Fewer rows fit** than with the 3:2 image area first planned. That area showed portraits at about 44% of the size of landscapes.
 - **Hover can hide the burst control.** Between 63 px and about 119 px of inner width the stars take the room, so a tagged collapsed burst loses its control while hovered. The keyboard toggle remains.
 - **A file name with glyphs outside Plex Mono** can be wider than 0.6 em per character. The name's container clips at its edge.
 - **Star targets are 11 px**, one less than today's 12.
@@ -306,7 +306,7 @@ Corrections and additions to the session's decisions, each checked against the c
 
 ### U4. Grid geometry
 
-- **Goal:** cells are 3:2 with a caption band, on whole physical pixels, from one geometry.
+- **Goal:** cells are square image areas with a caption band, on whole physical pixels, from one geometry.
 - **Requirements:** R13, R14 (fit), R15, R16, R17.
 - **Dependencies:** U1. Lands after U2 so the padding matches the frame.
 - **Files:** `crates/ferrocull-ui/src/views/thumbnails.rs`, `app/grid.rs` (tests only).
