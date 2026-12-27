@@ -10,6 +10,8 @@ The glass surfaces (`crates/ferrocull-ui/src/widgets/glass.rs`) blur what is
 already drawn beneath them, and iced gives no way to read it back. Without the
 change they still work and are drawn as solid sheets.
 
-To upgrade iced, replace this directory with the matching `iced_wgpu`, apply the
-change again, and drop the directory and the `[patch.crates-io]` entry once iced
-can blur a backdrop itself.
+The same change is proposed to iced in
+[iced-rs/iced#3341](https://github.com/iced-rs/iced/pull/3341). When upgrading
+iced, check it first: once a release has it, drop this directory and the
+`[patch.crates-io]` entry. Until then, replace this directory with the matching
+`iced_wgpu` and apply the change again.
