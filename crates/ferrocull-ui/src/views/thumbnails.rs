@@ -781,6 +781,7 @@ pub(crate) fn thumbnail_grid<'a>(
     items: &'a [Item],
     sorted_view: &'a BTreeMap<SortKey, usize>,
     tag_state: impl Fn(usize) -> TagState + 'a,
+    files_behind: impl Fn(usize) -> usize + 'a,
     burst_status: impl Fn(usize) -> Option<BurstStatus> + 'a,
     loaded_thumbs: &'a HashMap<PathBuf, image::Handle>,
     today: Date,
@@ -889,6 +890,7 @@ pub(crate) fn thumbnail_grid<'a>(
             group_by_date,
             today,
             row_window,
+            &files_behind,
             &build_cell,
         );
 
@@ -1000,6 +1002,7 @@ fn build_sections<'a>(
     grouped: bool,
     today: Date,
     row_window: (usize, usize),
+    files_behind: &dyn Fn(usize) -> usize,
     build_cell: &dyn Fn(usize) -> Element<'a, Event>,
 ) -> Element<'a, Event> {
     let header_block = header_block(grouped);
@@ -1044,10 +1047,15 @@ fn build_sections<'a>(
 
         if grouped {
             let date = capture_date(&items[order[start]]);
+            // `count` is cards, and one card can stand for many files.
+            let files = order[start..start + count]
+                .iter()
+                .map(|&idx| files_behind(idx))
+                .sum();
             let header = container(
                 row![
                     kit::heading(format_date_header(date, today)).color(tokens().ink_on_table),
-                    text(file_count(count))
+                    text(file_count(files))
                         .size(12)
                         .color(tokens().ink_secondary_on_table),
                 ]
@@ -2124,9 +2132,11 @@ mod tests {
         (items, view)
     }
 
-    /// The real grid over `frames`, nothing tagged, hovered or focused.
+    /// The real grid over `frames`, nothing tagged, hovered or focused, where
+    /// each card stands for `files` files.
     fn grid_of<'a>(
         (items, view): &'a (Vec<Item>, BTreeMap<SortKey, usize>),
+        files: usize,
         thumbs: &'a HashMap<PathBuf, iced::widget::image::Handle>,
         nominal: u32,
         scale: f32,
@@ -2136,6 +2146,7 @@ mod tests {
             items,
             view,
             |_| TagState::Untagged,
+            move |_| files,
             |_| None,
             thumbs,
             Date::constant(2024, 1, 2),
@@ -2163,7 +2174,7 @@ mod tests {
             let panel = Size::new(620.0, 1.0e5);
             let (cols, cell) = grid_metrics(panel.width - super::SCROLLBAR_GUTTER, 224, scale);
             assert_eq!(cols, 3);
-            let mut grid = grid_of(&shoot, &thumbs, 224, scale, panel.height);
+            let mut grid = grid_of(&shoot, 1, &thumbs, 224, scale, panel.height);
             let mut tree = Tree::new(&grid);
             let node = grid.as_widget_mut().layout(
                 &mut tree,
@@ -2193,6 +2204,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Three folded bursts of five read as fifteen files, not as three. The
+    /// words are read off the width they take.
+    #[test]
+    fn a_date_header_counts_files_and_not_cards() {
+        let renderer = headless::renderer();
+        let shoot = frames(3);
+        let thumbs = HashMap::new();
+        let panel = Size::new(620.0, 600.0);
+        let mut grid = grid_of(&shoot, 5, &thumbs, 224, 1.0, panel.height);
+        let mut tree = Tree::new(&grid);
+        let limits = layout::Limits::new(Size::ZERO, panel);
+        let node = grid.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let header = descendant_of_height(&node, DATE_HEADER_HEIGHT);
+        let count = header.children()[0].children()[1].size().width;
+
+        let words = |content| {
+            let words = iced::widget::text::<iced::Theme, Renderer>(content).size(12);
+            headless::lay_out::<Event>(&renderer, words, panel)
+                .size()
+                .width
+        };
+        assert_eq!(count, words("15 files"));
+        assert_ne!(count, words("3 files"));
+    }
+
+    fn descendant_of_height(node: &layout::Node, height: f32) -> &layout::Node {
+        fn find(node: &layout::Node, height: f32) -> Option<&layout::Node> {
+            if (node.size().height - height).abs() < 1e-2 {
+                return Some(node);
+            }
+            node.children().iter().find_map(|child| find(child, height))
+        }
+        find(node, height).expect("no part of that height")
     }
 
     /// Bounds of the cards under `node`: the outermost nodes `height` high.
@@ -2229,7 +2275,7 @@ mod tests {
         panels
             .iter()
             .map(|&panel| {
-                let mut grid = grid_of(shoot, &thumbs, nominal, scale, panel.height);
+                let mut grid = grid_of(shoot, 1, &thumbs, nominal, scale, panel.height);
                 tree.diff(&grid);
                 let node = grid.as_widget_mut().layout(
                     &mut tree,

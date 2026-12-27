@@ -3,12 +3,12 @@
 use std::borrow::Cow;
 
 use iced::{
-    Element, Event, Font, Pixels, Point, Rectangle, Renderer, Size,
+    Color, Element, Event, Font, Pixels, Point, Rectangle, Renderer, Size,
     advanced::{
         Layout, Shell, clipboard,
         graphics::text::font_system,
         layout::{Limits, Node},
-        renderer::Headless,
+        renderer::{Headless, Renderer as _, Style},
         widget::Tree,
     },
     mouse,
@@ -43,10 +43,49 @@ pub(crate) fn lay_out<Message>(
         .layout(&mut tree, renderer, &Limits::new(Size::ZERO, available))
 }
 
-/// The messages `element` publishes for one click of the left button at `at`.
-pub(crate) fn press<Message>(
-    renderer: &Renderer,
+/// Draws `element` over `background` and returns a reader of the picture, which
+/// gives the pixel at a column and a row as RGBA.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "tests draw small areas of whole pixels"
+)]
+pub(crate) fn pixels<Message>(
+    renderer: &mut Renderer,
     element: impl Into<Element<'static, Message>>,
+    size: Size,
+    background: Color,
+) -> impl Fn(usize, usize) -> [u8; 4] {
+    let mut element = element.into();
+    let mut tree = Tree::new(&element);
+    let node = element
+        .as_widget_mut()
+        .layout(&mut tree, renderer, &Limits::new(Size::ZERO, size));
+    let bounds = Rectangle::with_size(size);
+    renderer.reset(bounds);
+    element.as_widget().draw(
+        &tree,
+        renderer,
+        &iced::Theme::Dark,
+        &Style::default(),
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &bounds,
+    );
+    let physical = Size::new(size.width as u32, size.height as u32);
+    let picture = renderer.screenshot(physical, 1.0, background);
+    move |column, row| {
+        let start = (row * physical.width as usize + column) * 4;
+        picture[start..start + 4]
+            .try_into()
+            .expect("a pixel has four channels")
+    }
+}
+
+/// The messages `element` publishes for one click of the left button at `at`.
+pub(crate) fn press<'a, Message: 'a>(
+    renderer: &Renderer,
+    element: impl Into<Element<'a, Message>>,
     available: Size,
     at: Point,
 ) -> Vec<Message> {

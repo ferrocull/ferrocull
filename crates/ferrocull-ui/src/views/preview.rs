@@ -88,9 +88,19 @@ mod tests {
             (node.size().height, chip.y, chip.height, chip.width)
         };
         let clean = bar(0, false, false);
-        let marked = bar(-1, true, true);
         assert_eq!(clean.0, height::BAR);
-        assert_eq!((clean.0, clean.1, clean.2), (marked.0, marked.1, marked.2));
-        assert!(marked.3 > clean.3, "the marks are in the chip");
+        for (mark, marked) in [
+            ("tagged", bar(0, false, true)),
+            ("rejected", bar(-1, false, false)),
+            ("ingested", bar(0, true, false)),
+            ("all three", bar(-1, true, true)),
+        ] {
+            assert_eq!(
+                (clean.0, clean.1, clean.2),
+                (marked.0, marked.1, marked.2),
+                "{mark}"
+            );
+            assert!(marked.3 > clean.3, "the chip shows {mark}");
+        }
     }
 }

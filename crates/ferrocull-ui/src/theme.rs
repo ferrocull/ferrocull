@@ -93,8 +93,6 @@ pub(crate) struct Tokens {
     /// Amber as a mark on a sheet or the table: the partial tag, the tagged
     /// count.
     pub(crate) amber_ink: Color,
-    /// Red as a mark on a sheet or the table: the reject glyph.
-    pub(crate) red_ink: Color,
     pub(crate) error: Color,
     pub(crate) warning: Color,
     pub(crate) success: Color,
@@ -120,7 +118,6 @@ static DARK: Tokens = Tokens {
     ink_secondary_on_table: rgb(0xB3, 0xA2, 0x8F),
     focus: rgb(0x5A, 0x9B, 0xD9),
     amber_ink: rgb(0xD9, 0x8E, 0x48),
-    red_ink: rgb(0xE0, 0x60, 0x60),
     error: rgb(0xF0, 0x80, 0x80),
     warning: rgb(0xE5, 0xA8, 0x53),
     success: rgb(0x5C, 0xB8, 0x7A),
@@ -147,7 +144,6 @@ static LIGHT: Tokens = Tokens {
     ink_secondary_on_table: rgb(0x5C, 0x4F, 0x42),
     focus: rgb(0x2C, 0x5F, 0x98),
     amber_ink: rgb(0x8A, 0x49, 0x0C),
-    red_ink: rgb(0xA6, 0x2C, 0x2C),
     error: rgb(0xA6, 0x2C, 0x2C),
     warning: rgb(0x7A, 0x52, 0x00),
     success: rgb(0x3F, 0x6B, 0x3A),
@@ -451,8 +447,6 @@ mod tests {
                     ("line on field", t.line, t.field),
                     ("line on sheet", t.line, t.sheet),
                     ("amber ink on table", t.amber_ink, t.table),
-                    ("red ink on table", t.red_ink, t.table),
-                    ("red ink on sheet", t.red_ink, t.sheet),
                     ("error on hover", t.error, t.hover),
                     ("error on pressed", t.error, t.pressed),
                 ],

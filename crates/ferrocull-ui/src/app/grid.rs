@@ -1932,6 +1932,28 @@ mod tests {
         }
     }
 
+    /// Widening a panel can wrap the filter bar onto another line, so one drag
+    /// changes the grid's width and then, a report later, its height.
+    #[test]
+    fn a_narrower_then_shorter_grid_keeps_the_focused_card_in_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let report = |viewport_height| grid::Message::Scrolled {
+            offset: 0.0,
+            viewport_height,
+            content_height: 600.0,
+        };
+        send(&mut state, grid::Message::Resized(220.0));
+        send(&mut state, report(400.0));
+        send(&mut state, grid::Message::FileFocused(path("b")));
+        assert_eq!(state.focused_ordinal_in_view(220.0), Some(1), "at first");
+
+        send(&mut state, grid::Message::Resized(200.0));
+        send(&mut state, report(150.0));
+        assert!(state.grid_scroll_y > 0.0, "the first row still fills it");
+        assert_eq!(state.focused_ordinal_in_view(200.0), Some(1), "after");
+    }
+
     #[test]
     fn rating_desc_words_every_rating_state() {
         assert_eq!(rating_desc(-1), "Rejected");

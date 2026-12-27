@@ -13,7 +13,7 @@ use jiff::Timestamp;
 
 use super::{
     burst,
-    rating::{StarEvent, star_rating_row},
+    rating::{StarEvent, star_rating_row, star_spacing},
     status::{self, Mark},
 };
 use crate::{
@@ -42,21 +42,37 @@ const TEXT: f32 = 11.0;
 const BURST_HEIGHT: f32 = 18.0;
 const SWATCH: f32 = 10.0;
 
+/// Space between a glyph and the text it belongs to.
+const GLYPH_GAP: f32 = 2.0;
+/// Width of any one character. All caption text is IBM Plex Mono, whose every
+/// character is 0.6 em wide, which is what lets [`fit`] know a text's width
+/// without measuring it.
+const CHARACTER: f32 = TEXT * 0.6;
+
 /// Widths in tenths of a logical pixel, so sums and comparisons are exact.
-///
-/// All caption text is IBM Plex Mono, whose every character is 0.6 em wide,
-/// which is what lets [`fit`] know a text's width without measuring it.
+/// Each comes from the size its part is drawn with.
 mod width {
-    pub(super) const GAP: u32 = 60;
-    pub(super) const ICON: u32 = 110;
-    pub(super) const CHARACTER: u32 = 66;
-    /// Padding on both sides, glyph and the gap after it; the label comes on
-    /// top.
-    pub(super) const BURST: u32 = 60 + ICON + 20;
-    pub(super) const PAIR: u32 = 198;
-    pub(super) const LABEL: u32 = 100;
-    pub(super) const RATING: u32 = 196;
-    pub(super) const STARS: u32 = 630;
+    use super::{kit, star_spacing};
+
+    pub(super) const GAP: u32 = tenths(super::GAP);
+    pub(super) const ICON: u32 = tenths(super::TEXT);
+    pub(super) const CHARACTER: u32 = tenths(super::CHARACTER);
+    /// The label comes on top.
+    pub(super) const BURST: u32 =
+        2 * tenths(kit::CAPTION_BUTTON_PADDING) + ICON + tenths(super::GLYPH_GAP);
+    pub(super) const PAIR: u32 = 3 * CHARACTER;
+    pub(super) const LABEL: u32 = tenths(super::SWATCH);
+    pub(super) const RATING: u32 = ICON + tenths(super::GLYPH_GAP) + CHARACTER;
+    pub(super) const STARS: u32 = 5 * ICON + 4 * tenths(star_spacing(super::TEXT));
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the sizes above are small and positive"
+    )]
+    const fn tenths(px: f32) -> u32 {
+        (px * 10.0).round() as u32
+    }
 
     pub(super) fn text(content: &str) -> u32 {
         CHARACTER.saturating_mul(u32::try_from(content.chars().count()).unwrap_or(u32::MAX))
@@ -292,13 +308,13 @@ fn mono<'a>(content: impl text::IntoFragment<'a>, ink: Color) -> text::Text<'a> 
     reason = "a file name is far shorter than f32's 2^23 exact-integer range"
 )]
 fn file_name_text(name: String, ink: Color) -> Element<'static, Event> {
-    let width = name.chars().count() as f32 * TEXT * 0.6;
+    let width = name.chars().count() as f32 * CHARACTER;
     container(mono(name, ink)).width(width).clip(true).into()
 }
 
 fn burst_control(label: String, ink: Color, on_press: Event) -> Element<'static, Event> {
     let content = row![icons::burst().size(TEXT).color(ink), mono(label, ink)]
-        .spacing(2)
+        .spacing(GLYPH_GAP)
         .align_y(iced::Alignment::Center);
     kit::caption_button(content, ink)
         .height(BURST_HEIGHT)
@@ -311,7 +327,7 @@ fn rating_mark(rating: i8, ink: Color) -> Element<'static, Event> {
         icons::star_filled().size(TEXT).color(ink),
         mono(rating.to_string(), ink),
     ]
-    .spacing(2)
+    .spacing(GLYPH_GAP)
     .align_y(iced::Alignment::Center)
     .into()
 }
@@ -347,7 +363,10 @@ mod tests {
         Part::{self, Burst, Label, Pair, Rating, Stars},
         TagState, caption, fit,
     };
-    use crate::headless;
+    use crate::{
+        headless,
+        theme::{colors, tokens},
+    };
 
     const REJECTED: Part = Part::Mark(Mark::Rejected);
     const TAGGED: Part = Part::Mark(Mark::Tagged);
@@ -566,5 +585,51 @@ mod tests {
 
         let name = Point::new(12.0, 11.0);
         assert_eq!(headless::press(&renderer, card(), size, name), [None]);
+    }
+
+    #[test]
+    fn pressing_a_star_only_rates_the_frame() {
+        let renderer = headless::renderer();
+        let size = Size::new(192.0, 22.0);
+        let element = || {
+            caption(
+                &frame(0),
+                TagState::Tagged,
+                None,
+                false,
+                true,
+                None,
+                size.width,
+            )
+        };
+        let node = headless::lay_out(&renderer, element(), size);
+        let stars = *part_bounds(&node).last().expect("an empty caption");
+        let card = iced::widget::mouse_area(element().map(Some)).on_press(None);
+        let mut events = headless::press(&renderer, card, size, stars.center());
+        events.retain(|event| !matches!(event, Some(Event::StarHover(_))));
+        assert_eq!(events, [Some(Event::RatingToggled(3))]);
+    }
+
+    /// The fill is how a card says tagged or rejected, so it is read off the
+    /// drawn caption: at its left edge, where a partial tag shows its outline.
+    #[test]
+    fn the_drawn_caption_takes_the_paint_of_its_marks() {
+        let mut renderer = headless::renderer();
+        let size = Size::new(192.0, 22.0);
+        let t = tokens();
+        let table = [
+            (0, TagState::Untagged, t.table, t.table),
+            (0, TagState::Tagged, colors::ACCENT, colors::ACCENT),
+            (0, TagState::Partial, t.amber_ink, t.table),
+            (-1, TagState::Untagged, colors::REJECTED, colors::REJECTED),
+            (-1, TagState::Partial, colors::ACCENT, colors::REJECTED),
+        ];
+        for (rating, tag, edge, inside) in table {
+            let element = caption(&frame(rating), tag, None, false, false, None, size.width);
+            let pixels = headless::pixels(&mut renderer, element, size, t.table);
+            let case = format!("rating {rating}, {tag:?}");
+            assert_eq!(pixels(0, 11), edge.into_rgba8(), "edge, {case}");
+            assert_eq!(pixels(3, 11), inside.into_rgba8(), "inside, {case}");
+        }
     }
 }

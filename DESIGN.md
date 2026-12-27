@@ -156,10 +156,10 @@ Controls on a dark dialog card step up with it: the hover color becomes their re
 ### State
 
 - **Amber** (#D98E48, hover #E59E58, pressed #C67F3D, ink on it #2A2622): the caption of a tagged frame and the Ingest button. As a mark on a sheet or the table it takes *amber ink* (#D98E48 dark, #8A490C light): the Tagged count, the check and outline of a partial tag.
-- **Rejected** (#7A2B2B, white ink): the caption of a rejected frame. The reject glyph elsewhere takes *red ink* (#E06060 dark, #A62C2C light).
+- **Rejected** (#7A2B2B, white ink): the caption of a rejected frame. The reject glyph on the Hide toggle takes the error color.
 - **Focus blue** (#5A9BD9 dark, #2C5F98 light): the keyboard cursor. It rings the focused frame and borders the focused text field.
 - **Danger** (#CB4747, hover #B93C3C, pressed #9E3030, white ink): a button that destroys, and Unmark on a rejected frame.
-- **Error** (#F08080 dark, #A62C2C light), **warning** (#E5A853 dark, #7A5200 light) and **success** (#5CB87A dark, #3F6B3A light) are inks for text only.
+- **Error** (#F08080 dark, #A62C2C light), **warning** (#E5A853 dark, #7A5200 light) and **success** (#5CB87A dark, #3F6B3A light) are inks for text, and error also for the reject glyph on the Hide toggle. On a button that text takes full ink while the pointer is on it, because the error color is too faint on a hover fill.
 
 ### Color labels (data, indexed 1 to 7 to match XMP)
 

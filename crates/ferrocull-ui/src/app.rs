@@ -641,6 +641,15 @@ impl Ferrocull {
         )
     }
 
+    /// How many files a grid cell stands for: a folded burst's frames, and the
+    /// JPEG hidden behind a RAW.
+    fn files_behind(&self, idx: usize) -> usize {
+        let view = &self.config.view;
+        self.media
+            .group_of(idx, view.group_bursts, view.group_raw_jpeg)
+            .len()
+    }
+
     /// Show an action echo (rating/label/tag/undo feedback) in the status bar.
     fn echo(&mut self, message: String) {
         self.status_message = Some(StatusMessage::Echo(message));
@@ -1545,6 +1554,7 @@ fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
         state.media.items(),
         state.media.sorted_view(),
         |idx| state.tag_state(idx),
+        |idx| state.files_behind(idx),
         |idx| {
             state.media.burst_status(
                 idx,
@@ -1780,7 +1790,11 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
         let failed = file_count(state.last_ingest_failures.len());
         let label = format!("{failed} failed to ingest, show details");
         items = items.push(
-            kit::quiet(kit::error(label).wrapping(Wrapping::None)).on_press(Message::Destination(
+            kit::quiet_in(
+                text(label).size(11).wrapping(Wrapping::None),
+                tokens().error,
+            )
+            .on_press(Message::Destination(
                 destination_msg::Message::ToggleIngestFailures,
             )),
         );
@@ -1865,8 +1879,14 @@ mod tests {
     };
     use ferrocull_devices::ScannedFile;
 
-    use super::{ArrivalsWindow, Ferrocull, dispatch, files_shown, ingest_label};
-    use crate::messages::{Message, ScanEvent};
+    use iced::{Point, Size};
+
+    use super::{ArrivalsWindow, Ferrocull, dispatch, files_shown, ingest_label, panel_button};
+    use crate::{
+        headless,
+        messages::{Message, Panel, ScanEvent},
+        theme::height,
+    };
 
     /// An app holding the frames `a`, `b` and `c`, in that order, with its
     /// database and caches in `dir`.
@@ -1933,6 +1953,52 @@ mod tests {
     fn the_ingest_button_counts_what_it_copies() {
         assert_eq!(ingest_label(0), "Ingest");
         assert_eq!(ingest_label(3), "Ingest 3");
+    }
+
+    #[test]
+    fn a_panel_button_toggles_its_own_panel() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = app(&dir);
+        let renderer = headless::renderer();
+        for panel in [Panel::Left, Panel::Right] {
+            let size = Size::new(height::CONTROL, height::CONTROL);
+            let sent = headless::press(
+                &renderer,
+                panel_button(&state, panel),
+                size,
+                Point::new(13.0, 13.0),
+            );
+            assert!(
+                matches!(sent[..], [Message::TogglePanel(toggled)] if toggled == panel),
+                "{panel:?}: {sent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cell_counts_every_file_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        assert_eq!(state.files_behind(2), 1);
+
+        // Two frames within moments of `c` fold into a burst with it, and one
+        // of them hides a JPEG.
+        let c = state.media.item(2).clone();
+        for (name, jpeg_pair) in [("d", None), ("e", Some(PathBuf::from("/src/e.jpg")))] {
+            let mut item = c.clone();
+            item.path.set_file_name(name);
+            item.jpeg_pair = jpeg_pair;
+            state.media.insert(item, &state.config.params());
+        }
+        let mut jpeg = c;
+        jpeg.path.set_file_name("e.jpg");
+        jpeg.media_type = FileCategory::Photo;
+        state.media.insert(jpeg, &state.config.params());
+        assert_eq!(state.files_behind(2), 4);
+
+        state.config.view.group_bursts = false;
+        state.rebuild_view();
+        assert_eq!(state.files_behind(2), 1);
     }
 
     #[test]

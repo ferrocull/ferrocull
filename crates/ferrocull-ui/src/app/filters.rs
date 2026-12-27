@@ -38,6 +38,11 @@ pub(super) fn update(state: &mut Ferrocull, msg: filters::Message) -> Task<Messa
             return state.reset_grid_scroll();
         }
         filters::Message::FilterChanged(mode) => {
+            // The choice already on answers a press too, and must not cost the
+            // photographer their place.
+            if mode == state.config.view.filter_mode {
+                return Task::none();
+            }
             state.config.view.filter_mode = mode;
             state.persist_settings();
         }
@@ -189,5 +194,41 @@ impl Ferrocull {
             Some(idx) => self.anchor_grid_to(idx),
             None => self.reset_grid_scroll(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{dispatch, tests::app},
+        update,
+    };
+    use crate::messages::{filters::Message, grid};
+
+    #[test]
+    fn choosing_the_type_already_shown_keeps_the_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for message in [
+            grid::Message::Resized(200.0),
+            grid::Message::Scrolled {
+                offset: 0.0,
+                viewport_height: 200.0,
+                content_height: 600.0,
+            },
+            grid::Message::FocusEnd,
+        ] {
+            drop(dispatch(
+                &mut state,
+                crate::messages::Message::Grid(message),
+            ));
+        }
+        let place = (state.grid_scroll_y, state.grid_anchor);
+        assert!(place.0 > 0.0, "the last row is below the first screenful");
+
+        let current = state.config.view.filter_mode;
+        let scroll = update(&mut state, Message::FilterChanged(current));
+        assert_eq!(scroll.units(), 0, "scrolls asked of the widget");
+        assert_eq!((state.grid_scroll_y, state.grid_anchor), place);
     }
 }

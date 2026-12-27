@@ -171,6 +171,18 @@ pub(crate) fn quiet(t: &Tokens, selected: bool, status: button::Status) -> butto
     unfilled(t, selected, status, radius::CONTROL)
 }
 
+/// A quiet button whose text has a color of its own while nothing touches it.
+pub(crate) fn quiet_in(t: &Tokens, rest: Color, status: button::Status) -> button::Style {
+    let style = quiet(t, false, status);
+    match status {
+        button::Status::Active => button::Style {
+            text_color: rest,
+            ..style
+        },
+        _ => style,
+    }
+}
+
 /// One choice in its recessed track. The selected one is raised: in the light
 /// theme, where white on the well is a faint step, a small shadow lifts it.
 pub(crate) fn choice(t: &Tokens, selected: bool, status: button::Status) -> button::Style {
@@ -394,12 +406,13 @@ pub(crate) fn state_fill(paint: Paint) -> container::Style {
 }
 
 /// The burst control in a caption. The caption under it may be amber, red or
-/// nothing, so its states are steps of the caption's own ink.
+/// nothing, so its states are steps of the caption's own ink. They are small
+/// because on amber each step toward the ink takes contrast from the label.
 pub(crate) fn caption_button(ink: Color, status: button::Status) -> button::Style {
     let step = match status {
         button::Status::Active | button::Status::Disabled => None,
-        button::Status::Hovered => Some(0.16),
-        button::Status::Pressed => Some(0.28),
+        button::Status::Hovered => Some(0.08),
+        button::Status::Pressed => Some(0.14),
     };
     button::Style {
         background: step.map(|alpha| ink.scale_alpha(alpha).into()),
@@ -469,7 +482,10 @@ mod tests {
         widget::{button::Status, text_input},
     };
 
-    use super::{choice, danger, field, list_row, on_off, primary, quiet, remove, standard};
+    use super::{
+        caption_button, choice, danger, field, list_row, on_off, primary, quiet, quiet_in, remove,
+        standard,
+    };
     use crate::theme::{Tokens, colors, contrast, radius, themes};
 
     type ButtonStyle = fn(&Tokens, Status) -> iced::widget::button::Style;
@@ -505,6 +521,72 @@ mod tests {
                     for b in STATUSES.into_iter().skip(i + 1) {
                         assert_ne!(style(t, a), style(t, b), "{theme} {name}: {a:?} and {b:?}");
                     }
+                }
+            }
+        }
+    }
+
+    /// A label must stay readable while the pointer is on it, not only at rest.
+    #[test]
+    fn button_text_reads_on_every_fill() {
+        let buttons: [(&str, ButtonStyle); 12] = [
+            ("standard", standard),
+            ("primary", primary),
+            ("danger", danger),
+            ("quiet", |t, s| quiet(t, false, s)),
+            ("selected quiet", |t, s| quiet(t, true, s)),
+            ("failure link", |t, s| quiet_in(t, t.error, s)),
+            ("pane label", |t, s| {
+                quiet_in(t, t.ink_secondary_on_table, s)
+            }),
+            ("choice", |t, s| choice(t, false, s)),
+            ("selected choice", |t, s| choice(t, true, s)),
+            ("on/off", |t, s| on_off(t, false, s)),
+            ("list row", |t, s| list_row(t, false, s)),
+            ("selected list row", |t, s| list_row(t, true, s)),
+        ];
+        for (theme, t) in themes() {
+            for (name, style) in buttons {
+                for status in [Status::Active, Status::Hovered, Status::Pressed] {
+                    let style = style(t, status);
+                    let Some(Background::Color(fill)) = style.background else {
+                        continue;
+                    };
+                    let ratio = contrast(style.text_color, fill);
+                    assert!(ratio >= 4.5, "{theme} {name}, {status:?}: {ratio:.2}:1");
+                }
+            }
+        }
+    }
+
+    /// The burst control's fills are see-through, so what counts is their color
+    /// over the caption.
+    #[test]
+    fn the_burst_count_reads_on_every_caption() {
+        let over = |top: Color, ground: Color| {
+            let mix = |top_channel: f32, below: f32| below + (top_channel - below) * top.a;
+            Color::from_rgb(
+                mix(top.r, ground.r),
+                mix(top.g, ground.g),
+                mix(top.b, ground.b),
+            )
+        };
+        for (theme, t) in themes() {
+            for (ink, caption) in [
+                (colors::ON_ACCENT, colors::ACCENT),
+                (colors::ON_REJECTED, colors::REJECTED),
+                (t.ink_on_table, t.table),
+            ] {
+                for status in [Status::Hovered, Status::Pressed] {
+                    let Some(Background::Color(step)) = caption_button(ink, status).background
+                    else {
+                        panic!("{status:?} shows nothing");
+                    };
+                    let ratio = contrast(ink, over(step, caption));
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme}, {status:?} on {caption:?}: {ratio:.2}:1"
+                    );
                 }
             }
         }

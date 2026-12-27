@@ -16,6 +16,11 @@ pub(crate) enum StarEvent {
     Hover(Option<i8>),
 }
 
+/// Space between two stars of a [`star_rating_row`].
+pub(crate) const fn star_spacing(font_size: f32) -> f32 {
+    if font_size > 14.0 { 4.0 } else { 2.0 }
+}
+
 /// Five stars to press, filled up to the rating or up to the star under the
 /// pointer. Both inks come from the caller, who knows what lies behind them.
 pub(crate) fn star_rating_row(
@@ -32,8 +37,6 @@ pub(crate) fn star_rating_row(
         filled_color
     };
 
-    let star_spacing = if font_size > 14.0 { 4.0 } else { 2.0 };
-
     let stars = row((1..=5i8).map(|i| {
         let (symbol, color) = if i <= display_rating {
             (crate::icons::star_filled(), filled_color)
@@ -47,7 +50,7 @@ pub(crate) fn star_rating_row(
             .on_enter(StarEvent::Hover(Some(i)))
             .into()
     }))
-    .spacing(star_spacing);
+    .spacing(star_spacing(font_size));
 
     mouse_area(stars).on_exit(StarEvent::Hover(None)).into()
 }

@@ -213,6 +213,13 @@ pub(crate) fn quiet<'a, Message: 'a>(
         .style(|_, status| styles::quiet(tokens(), false, status))
 }
 
+/// A [`quiet`] button around a text of its own color. Under the pointer the text
+/// takes full ink like any other, because few colors read on the fill it gets.
+/// `label` sets no color itself.
+pub(crate) fn quiet_in<'a, Message: 'a>(label: Text<'a>, rest: Color) -> Button<'a, Message> {
+    quiet(label).style(move |_, status| styles::quiet_in(tokens(), rest, status))
+}
+
 /// A square button carrying one glyph. `selected` marks the state it switches
 /// as on.
 pub(crate) fn icon<'a, Message: 'a>(glyph: Text<'a>, selected: bool) -> Button<'a, Message> {
@@ -228,13 +235,16 @@ fn square<'a, Message: 'a>(glyph: Text<'a>, side: f32) -> Button<'a, Message> {
         .padding(0)
 }
 
+/// Room on either side of a [`caption_button`]'s content.
+pub(crate) const CAPTION_BUTTON_PADDING: f32 = 3.0;
+
 /// A control inside a caption, in the caption's own ink.
 pub(crate) fn caption_button<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     ink: Color,
 ) -> Button<'a, Message> {
     iced_button(centered(content))
-        .padding([0.0, 3.0])
+        .padding([0.0, CAPTION_BUTTON_PADDING])
         .style(move |_, status| styles::caption_button(ink, status))
 }
 

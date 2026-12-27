@@ -69,13 +69,13 @@ pub(crate) fn image_pane(
 ) -> Element<'static, PaneEvent> {
     let photograph = views::photograph(preview, view_state, PaneEvent::ViewStateChanged);
 
-    let label = text(label).size(12).color(if is_active {
+    let label_ink = if is_active {
         tokens().ink_on_table
     } else {
         tokens().ink_secondary_on_table
-    });
+    };
     let heading = row![
-        kit::quiet(label).on_press(PaneEvent::Clicked),
+        kit::quiet_in(text(label).size(12), label_ink).on_press(PaneEvent::Clicked),
         status::chip(item, is_tagged, tokens().ink_on_table),
     ]
     .spacing(spacing::XS)

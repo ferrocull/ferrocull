@@ -66,7 +66,7 @@ pub(crate) fn toggles(
 ) -> Element<'static, Message> {
     let hide_label = row![
         text("Hide").size(12),
-        icons::reject().size(10).color(tokens().red_ink),
+        icons::reject().size(10).color(tokens().error),
     ]
     .spacing(4)
     .align_y(Center);
@@ -151,7 +151,7 @@ mod tests {
         sort_controls, toggles,
     };
     use crate::{
-        headless::{lay_out, renderer},
+        headless::{lay_out, press, renderer},
         messages::filters::Message,
         theme::height,
     };
@@ -199,6 +199,22 @@ mod tests {
                     group.x + group.width
                 );
             }
+        }
+    }
+
+    #[test]
+    fn expand_answers_only_while_bursts_are_grouped() {
+        let renderer = renderer();
+        let size = Size::new(1000.0, 26.0);
+        for group_bursts in [false, true] {
+            let row = || toggles(false, false, group_bursts, false, false);
+            let expand = lay_out(&renderer, row(), size).children()[3].bounds();
+            let sent = press(&renderer, row(), size, expand.center());
+            assert_eq!(
+                matches!(sent[..], [Message::ExpandBurstsToggled]),
+                group_bursts,
+                "{sent:?}"
+            );
         }
     }
 

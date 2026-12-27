@@ -264,9 +264,15 @@ where
 
 #[cfg(test)]
 mod tests {
-    use iced::Rectangle;
+    use iced::{
+        Color, Element, Event, Point, Rectangle, Size,
+        advanced::{Layout, Shell, clipboard, layout::Limits, widget::Tree},
+        mouse,
+        window::RedrawRequest,
+    };
 
-    use super::grip_bounds;
+    use super::{Side, Splitter, State, grip_bounds};
+    use crate::headless;
 
     #[test]
     fn the_grip_sits_in_the_middle_of_the_gap() {
@@ -295,5 +301,40 @@ mod tests {
         };
         assert_eq!(grip_bounds(gap).height, 30.0);
         assert_eq!(grip_bounds(gap).y, 0.0);
+    }
+
+    /// iced redraws only on request, so without one the grip would neither
+    /// appear nor go.
+    #[test]
+    fn the_grip_follows_the_pointer_in_and_out_of_the_gap() {
+        let renderer = headless::renderer();
+        let size = Size::new(8.0, 100.0);
+        let mut gap: Element<'_, ()> = Splitter::new(8.0, 250.0, Side::Left, Color::BLACK).into();
+        let mut tree = Tree::new(&gap);
+        let node = gap
+            .as_widget_mut()
+            .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+        for (x, hovered, redraw) in [
+            (4.0, true, RedrawRequest::NextFrame),
+            (5.0, true, RedrawRequest::Wait),
+            (20.0, false, RedrawRequest::NextFrame),
+        ] {
+            let position = Point::new(x, 50.0);
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&mut messages);
+            gap.as_widget_mut().update(
+                &mut tree,
+                &Event::Mouse(mouse::Event::CursorMoved { position }),
+                Layout::new(&node),
+                mouse::Cursor::Available(position),
+                &renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(size),
+            );
+            assert_eq!(shell.redraw_request(), redraw, "pointer at {x}");
+            let state = tree.state.downcast_ref::<State>();
+            assert_eq!(state.hovered, hovered, "pointer at {x}");
+        }
     }
 }
