@@ -100,7 +100,7 @@ Today panels are square boxes with 1 px borders, amber marks selection, focus, p
 
 ### Sources
 
-- Prototype, machine-local and best effort: `/home/remi/Projects/ferrocull/.context/compound-engineering/ce-prototype/2026-12-26-new-look`, files `decisions.md` and `01-main-window/screens/001-main-window.html` (look A for panels and controls, look B for captions). A missing prototype is not a blocker and this plan governs any disagreement.
+- Prototype, machine-local and best effort: `.context/compound-engineering/ce-prototype/2026-12-26-new-look`, files `decisions.md` and `01-main-window/screens/001-main-window.html` (look A for panels and controls, look B for captions). A missing prototype is not a blocker and this plan governs any disagreement.
 - `DESIGN.md`, `CODING_STANDARDS.md`, `CONCEPTS.md`, `CONTRIBUTING.md`, `docs/elm-iced-architecture-report.md` section 5.
 - Code read: `crates/ferrocull-ui/src/` files `theme.rs`, `styles.rs`, `icons.rs`, `app.rs` (from `view`), `app/grid.rs`, `widgets/splitter.rs`, `widgets/event_gate.rs`, and every file in `views/`.
 - iced source read: `iced_widget-0.14.2` files `grid.rs`, `row.rs`, `button.rs`, `checkbox.rs`, `pick_list.rs`, `text_input.rs`, `scrollable.rs`, `helpers.rs`, and `iced-0.14.0/src/lib.rs`.
