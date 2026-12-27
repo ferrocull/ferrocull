@@ -1,13 +1,13 @@
 use ferrocull_core::NamedProfile;
 use iced::{
-    Element, Fill, Length,
-    widget::{Space, button, column, container, row, scrollable, text, text_input},
+    Element, Fill,
+    widget::{column, container, row, text},
 };
 
 use crate::{
+    kit,
     messages::profile::Message,
-    styles,
-    theme::{colors, spacing},
+    theme::{Surface, spacing},
 };
 
 pub(crate) fn profiles_panel(
@@ -15,73 +15,37 @@ pub(crate) fn profiles_panel(
     current: Option<&str>,
     save_name_input: &str,
 ) -> Element<'static, Message> {
-    let header = text("Profiles").size(13);
-
-    let mut content = column![header].spacing(spacing::SM);
-
-    if profiles.is_empty() {
-        let palette = crate::theme::palette();
-        content = content.push(
-            text("No saved profiles")
-                .size(11)
-                .color(palette.background.strong.text),
-        );
+    let list: Element<'static, Message> = if profiles.is_empty() {
+        kit::note("No saved profiles").into()
     } else {
-        let items: Vec<Element<'static, Message>> = profiles
-            .iter()
-            .map(|named| {
-                let name = &named.name;
-                let is_current = current.is_some_and(|c| c == name);
-
-                let name_text = if is_current {
-                    text(format!("{name} (active)"))
-                        .size(11)
-                        .color(colors::SUCCESS)
-                } else {
-                    text(name.clone()).size(11)
-                };
-
-                let load_btn = button(text("Load").size(11))
-                    .on_press(Message::ProfileSelected(name.clone()))
-                    .padding([2, 6])
-                    .style(styles::primary_button);
-
-                let delete_btn = button(text("X").size(11))
-                    .on_press(Message::DeleteRequested(name.clone()))
-                    .padding([2, 6])
-                    .style(button::danger);
-
-                row![name_text.width(Fill), load_btn, delete_btn,]
-                    .spacing(spacing::XS)
-                    .align_y(iced::Alignment::Center)
-                    .into()
-            })
-            .collect();
-
-        let list = column(items).spacing(spacing::XS);
-        let scroll = container(scrollable(list).height(Length::Shrink))
+        let rows = profiles.iter().map(|named| {
+            let name = named.name.clone();
+            let label = if current == Some(name.as_str()) {
+                kit::success(format!("{name} (active)"))
+            } else {
+                kit::body(name.clone())
+            };
+            row![
+                label.width(Fill).wrapping(text::Wrapping::WordOrGlyph),
+                kit::button("Load", Surface::Sheet)
+                    .on_press(Message::ProfileSelected(name.clone())),
+                kit::remove(Message::DeleteRequested(name)),
+            ]
+            .spacing(spacing::XS)
+            .align_y(iced::Alignment::Center)
+            .into()
+        });
+        container(kit::scroll(column(rows).spacing(spacing::XS)).spacing(spacing::XS))
             .max_height(120)
-            .width(Fill);
+            .width(Fill)
+            .into()
+    };
 
-        content = content.push(scroll);
-    }
-
-    content = content.push(Space::new().height(spacing::SM));
-
-    let save_row = row![
-        text_input("Profile name...", save_name_input)
-            .on_input(Message::NameChanged)
-            .size(11)
-            .width(Fill),
-        button(text("Save").size(11))
-            .on_press(Message::SaveRequested)
-            .padding([4, 8])
-            .style(styles::primary_button),
+    let save = row![
+        kit::field("Profile name\u{2026}", save_name_input).on_input(Message::NameChanged),
+        kit::button("Save", Surface::Sheet).on_press(Message::SaveRequested),
     ]
-    .spacing(spacing::XS)
-    .align_y(iced::Alignment::Center);
+    .spacing(spacing::XS);
 
-    content = content.push(save_row);
-
-    content.into()
+    kit::inset(column![kit::heading("Profiles"), list, save].spacing(spacing::SM)).into()
 }

@@ -124,9 +124,7 @@ pub(super) fn shortcuts_overlay() -> Element<'static, Message> {
     let close_btn = kit::button("Close", Surface::Card).on_press(Message::ToggleShortcuts);
 
     let interior = column![
-        text("Keyboard Shortcuts")
-            .size(16)
-            .font(crate::fonts::SANS_SEMIBOLD),
+        kit::title("Keyboard Shortcuts"),
         kit::scroll(columns).height(Fill),
         row![Space::new().width(Fill), close_btn],
     ]

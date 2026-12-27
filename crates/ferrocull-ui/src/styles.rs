@@ -216,13 +216,11 @@ pub(crate) fn check_box(t: &Tokens, is_on: bool, enabled: bool) -> container::St
     style
 }
 
+/// A row of a list. Its text is secondary until the pointer or the selection
+/// reaches it; a row's own name sets the ink itself.
 pub(crate) fn list_row(t: &Tokens, selected: bool, status: button::Status) -> button::Style {
     let selected = selected.then(|| selected_on_sheet(t));
-    let mut style = unfilled(t, selected, status, radius::INNER);
-    if status == button::Status::Active {
-        style.text_color = t.ink;
-    }
-    style
+    unfilled(t, selected, status, radius::INNER)
 }
 
 pub(crate) fn remove(t: &Tokens, status: button::Status) -> button::Style {
@@ -452,49 +450,6 @@ pub(crate) fn secondary_button(theme: &Theme, status: button::Status) -> button:
     }
 }
 
-/// Right half of the merged pattern control: a text input whose left corners
-/// are squared so the preset picker sits flush against it.
-#[must_use]
-pub(crate) fn pattern_input(theme: &Theme, status: text_input::Status) -> text_input::Style {
-    let mut style = text_input::default(theme, status);
-    style.border.radius = Radius {
-        top_left: 0.0,
-        bottom_left: 0.0,
-        ..Radius::from(radius::XS)
-    };
-    style
-}
-
-/// Left half of the merged pattern control: a chevron-only pick list whose
-/// right corners are squared to continue the input's outline.
-#[must_use]
-pub(crate) fn pattern_picker(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
-    let palette = theme.extended_palette();
-    let mut style = pick_list::default(theme, status);
-    style.background = palette.background.base.color.into();
-    style.border.radius = Radius {
-        top_right: 0.0,
-        bottom_right: 0.0,
-        ..Radius::from(radius::XS)
-    };
-    style
-}
-
-/// Amber progress bar for storage and ingest indicators.
-#[must_use]
-pub(crate) fn storage_progress(theme: &Theme) -> progress_bar::Style {
-    let palette = theme.extended_palette();
-    progress_bar::Style {
-        background: palette.background.strong.color.into(),
-        bar: colors::ACCENT.into(),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: radius::XS.into(),
-        },
-    }
-}
-
 /// Danger button for destructive actions (e.g., reject).
 #[must_use]
 pub(crate) fn danger_button(theme: &Theme, status: button::Status) -> button::Style {
@@ -549,109 +504,6 @@ pub(crate) fn scrim(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Color::from_rgba(0.06, 0.05, 0.05, 0.62).into()),
         ..Default::default()
-    }
-}
-
-/// Category rail item — amber "selected frame" cue when active, subtle hover
-/// otherwise. Mirrors the date-tree selection so the rail reads as native.
-pub(crate) fn settings_rail_item(
-    selected: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme: &Theme, status: button::Status| {
-        let palette = theme.extended_palette();
-
-        let bg = match (selected, status) {
-            (true, button::Status::Hovered) => colors::ACCENT_MUTED.scale_alpha(0.38),
-            (true, _) => colors::ACCENT_MUTED.scale_alpha(0.28),
-            (false, button::Status::Hovered) => palette.background.neutral.color,
-            (false, _) => Color::TRANSPARENT,
-        };
-
-        let text_color = if selected {
-            selected_amber_text(palette, status)
-        } else {
-            palette.background.base.text
-        };
-
-        button::Style {
-            background: Some(bg.into()),
-            text_color,
-            border: Border {
-                radius: radius::SM.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    }
-}
-
-/// Text on the amber selection tint (date tree, settings rail). Dark theme
-/// keeps the amber voice — brightened on hover where the tint deepens; light
-/// theme needs a dark amber ink to stay legible on the tint.
-fn selected_amber_text(palette: &iced::theme::palette::Extended, status: button::Status) -> Color {
-    match (palette.is_dark, status) {
-        (true, button::Status::Hovered) => colors::ACCENT_HOVER,
-        (true, _) => colors::ACCENT,
-        (false, _) => colors::ACCENT_DEEP,
-    }
-}
-
-/// Collapsible section header with distinct background.
-pub(crate) fn section_toggle(expanded: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme: &Theme, status: button::Status| {
-        let palette = theme.extended_palette();
-
-        let bg = match status {
-            button::Status::Hovered => palette.background.neutral.color,
-            button::Status::Pressed => palette.background.weakest.color,
-            _ => palette.background.weak.color,
-        };
-
-        let text_color = if expanded {
-            palette.background.base.text
-        } else {
-            palette.background.weak.text
-        };
-
-        button::Style {
-            background: Some(bg.into()),
-            text_color,
-            border: Border {
-                radius: radius::SM.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    }
-}
-
-/// Date tree item — transparent by default, subtle bg on hover, accent-tinted when selected.
-pub(crate) fn date_tree_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme: &Theme, status: button::Status| {
-        let palette = theme.extended_palette();
-
-        let bg = match (selected, status) {
-            (true, button::Status::Hovered) => colors::ACCENT_MUTED.scale_alpha(0.38),
-            (true, _) => colors::ACCENT_MUTED.scale_alpha(0.28),
-            (false, button::Status::Hovered) => palette.background.neutral.color,
-            (false, _) => Color::TRANSPARENT,
-        };
-
-        let text_color = if selected {
-            selected_amber_text(palette, status)
-        } else {
-            palette.background.base.text
-        };
-
-        button::Style {
-            background: Some(bg.into()),
-            text_color,
-            border: Border {
-                radius: radius::XS.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
     }
 }
 

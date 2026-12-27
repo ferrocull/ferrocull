@@ -1,46 +1,37 @@
 use iced::{
-    Element, Fill, Length,
-    widget::{button, column, container, scrollable, text, text_input},
+    Element, Fill,
+    widget::{column, container},
 };
 
-use crate::{messages::destination::Message, theme::spacing};
+use crate::{
+    kit,
+    messages::destination::Message,
+    theme::{Surface, spacing},
+};
 
 pub(crate) fn jobcode_panel<'a>(current_code: &str, history: &'a [String]) -> Element<'a, Message> {
-    let input_section = column![
-        text("Job Code").size(13),
-        text_input("e.g. CLIENT-001", current_code)
-            .on_input(Message::JobCodeChanged)
-            .size(12),
+    let input = column![
+        kit::heading("Job Code"),
+        kit::field("e.g. CLIENT-001", current_code).on_input(Message::JobCodeChanged),
     ]
     .spacing(spacing::XS);
 
-    let mut content = column![input_section].spacing(spacing::MD);
-
-    if !history.is_empty() {
-        let history_items: Vec<Element<'a, Message>> = history
-            .iter()
-            .map(|code| {
-                button(text(code).size(11))
-                    .on_press(Message::JobCodeSelected(code.clone()))
-                    .padding([4, 8])
-                    .width(Fill)
-                    .style(button::text)
-                    .into()
-            })
-            .collect();
-
-        let history_list = column(history_items).spacing(2);
-
-        let history_section = column![
-            text("Recent").size(12),
-            container(scrollable(history_list).height(Length::Shrink))
+    let recent = (!history.is_empty()).then(|| {
+        let codes = column(history.iter().map(|code| {
+            kit::list_row(kit::body(code), false, Surface::Sheet)
+                .on_press(Message::JobCodeSelected(code.clone()))
+                .into()
+        }));
+        column![
+            kit::inset(kit::label("Recent")),
+            container(kit::scroll(codes).spacing(spacing::XS))
                 .max_height(150)
                 .width(Fill),
         ]
-        .spacing(spacing::XS);
+        .spacing(2)
+    });
 
-        content = content.push(history_section);
-    }
-
-    content.into()
+    column![kit::inset(input), recent]
+        .spacing(spacing::SM)
+        .into()
 }

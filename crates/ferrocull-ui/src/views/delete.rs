@@ -1,30 +1,21 @@
 use iced::{
     Element,
-    widget::{checkbox, column, text},
+    widget::{column, text},
 };
 
-use crate::{
-    messages::destination::Message,
-    theme::{colors, spacing},
-};
+use crate::{kit, messages::destination::Message, theme::spacing};
 
 /// Delete-after-ingest toggle with warning.
 pub(crate) fn delete_panel(enabled: bool) -> Element<'static, Message> {
-    let toggle = checkbox(enabled)
-        .label("Delete source files after ingest")
-        .on_toggle(|_| Message::DeleteAfterIngestToggled)
-        .size(14)
-        .text_size(12);
-
-    let mut content = column![toggle].spacing(spacing::XS);
-
-    if enabled {
-        content = content.push(
-            text("Warning: Files will be permanently deleted from source")
-                .size(11)
-                .color(colors::WARNING),
-        );
-    }
-
-    content.into()
+    let toggle = kit::on_off(
+        text("Delete source files after ingest").size(12),
+        enabled,
+        Some(Message::DeleteAfterIngestToggled),
+    );
+    let warning = enabled.then(|| {
+        kit::inset(kit::warning(
+            "Warning: Files will be permanently deleted from source",
+        ))
+    });
+    column![toggle, warning].spacing(spacing::XS).into()
 }

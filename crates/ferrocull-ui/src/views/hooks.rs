@@ -1,65 +1,49 @@
 use ferrocull_core::Hook;
 use iced::{
-    Element, Fill, Length,
-    widget::{Space, button, checkbox, column, container, row, scrollable, text, text_input},
+    Element, Fill,
+    widget::{column, container, row, text},
 };
 
-use crate::{messages::profile::Message, styles, theme::spacing};
+use crate::{
+    kit,
+    messages::profile::Message,
+    theme::{Surface, spacing},
+};
 
 pub(crate) fn hooks_panel(hooks: &[Hook]) -> Element<'static, Message> {
-    let header = text("Post-Ingest Hooks").size(13);
-
-    let mut content = column![header].spacing(spacing::SM);
-
-    if hooks.is_empty() {
-        let palette = crate::theme::palette();
-        content = content.push(
-            text("No hooks configured")
-                .size(11)
-                .color(palette.background.strong.text),
-        );
+    let list: Element<'static, Message> = if hooks.is_empty() {
+        kit::inset(kit::note("No hooks configured")).into()
     } else {
-        let items: Vec<Element<'static, Message>> = hooks
-            .iter()
-            .enumerate()
-            .map(|(idx, hook)| {
-                let enabled_checkbox =
-                    checkbox(hook.enabled).on_toggle(move |_| Message::HookToggled(idx));
-
-                let name_label = text(hook.name.clone()).size(11).width(Length::Fixed(80.0));
-
-                let command_input = text_input("command", &hook.command)
-                    .size(11)
-                    .width(Fill)
-                    .on_input(move |cmd| Message::HookCommandEdited(idx, cmd));
-
-                let remove_btn = button(text("X").size(11))
-                    .on_press(Message::HookRemoved(idx))
-                    .padding([2, 6])
-                    .style(button::danger);
-
-                row![enabled_checkbox, name_label, command_input, remove_btn]
-                    .spacing(spacing::XS)
-                    .align_y(iced::Alignment::Center)
-                    .into()
-            })
-            .collect();
-
-        let list = column(items).spacing(spacing::XS);
-        let scroll = container(scrollable(list).height(Length::Shrink))
+        let rows = hooks.iter().enumerate().map(|(idx, hook)| {
+            let name = text(hook.name.clone())
+                .size(12)
+                .wrapping(text::Wrapping::None);
+            row![
+                kit::on_off(name, hook.enabled, Some(Message::HookToggled(idx)))
+                    .width(96)
+                    .clip(true),
+                kit::field("command", &hook.command)
+                    .on_input(move |command| Message::HookCommandEdited(idx, command)),
+                kit::remove(Message::HookRemoved(idx)),
+            ]
+            .spacing(spacing::XS)
+            .align_y(iced::Alignment::Center)
+            .into()
+        });
+        // The check boxes start where the panel's text does by their own padding.
+        container(kit::scroll(column(rows).spacing(spacing::XS)).spacing(spacing::XS))
+            .padding(iced::padding::right(spacing::SM))
             .max_height(150)
-            .width(Fill);
+            .width(Fill)
+            .into()
+    };
 
-        content = content.push(scroll);
-    }
-
-    content
-        .push(Space::new().height(spacing::XS))
-        .push(
-            button(text("Add Hook...").size(11))
-                .on_press(Message::HookAddRequested)
-                .padding([4, 8])
-                .style(styles::primary_button),
-        )
-        .into()
+    let add = kit::button("Add Hook\u{2026}", Surface::Sheet).on_press(Message::HookAddRequested);
+    column![
+        kit::inset(kit::label("Run after an ingest")),
+        list,
+        kit::inset(add),
+    ]
+    .spacing(spacing::SM)
+    .into()
 }

@@ -3,11 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use ferrocull_core::media::{DateSelection, Item};
 use iced::{
     Element, Fill,
-    widget::{Space, button, column, container, lazy, row, text},
+    widget::{Button, Space, column, lazy, row, text},
 };
 use jiff::tz::TimeZone;
 
-use crate::{messages::filters::Message, styles, theme::spacing};
+use crate::{
+    kit,
+    messages::filters::Message,
+    theme::{Surface, spacing},
+};
 
 type DateCounts = BTreeMap<i16, BTreeMap<i8, BTreeMap<i8, usize>>>;
 
@@ -44,14 +48,6 @@ const fn month_name(month: i8) -> &'static str {
         11 => "November",
         12 => "December",
         _ => unreachable!(),
-    }
-}
-
-fn expand_icon(expanded: bool) -> iced::widget::Text<'static> {
-    if expanded {
-        crate::icons::chevron_expanded()
-    } else {
-        crate::icons::chevron_collapsed()
     }
 }
 
@@ -97,9 +93,7 @@ pub(crate) fn date_tree<'a>(
         let counts = date_counts(items);
 
         if counts.is_empty() {
-            return Element::from(
-                container(text("No dates available").size(12)).padding(spacing::SM),
-            );
+            return Element::from(kit::inset(kit::note("No dates available")));
         }
 
         let mut rows: Vec<Element<'static, Message>> = Vec::new();
@@ -110,22 +104,11 @@ pub(crate) fn date_tree<'a>(
             let is_expanded = exp_years.contains(&year);
             let is_selected = selected_date == Some(DateSelection::year_only(year));
 
+            let fold = kit::fold(is_expanded).on_press(Message::YearExpanded(year));
             rows.push(
-                button(
-                    row![
-                        button(expand_icon(is_expanded).size(10))
-                            .padding([2, 4])
-                            .style(button::text)
-                            .on_press(Message::YearExpanded(year)),
-                        text(format!("{year} ({year_total})")).size(12),
-                    ]
-                    .align_y(iced::Alignment::Center),
-                )
-                .padding([2, 6])
-                .width(Fill)
-                .style(styles::date_tree_item(is_selected))
-                .on_press(Message::DateToggled(DateSelection::year_only(year)))
-                .into(),
+                date_row(0, Some(fold), year.to_string(), year_total, is_selected)
+                    .on_press(Message::DateToggled(DateSelection::year_only(year)))
+                    .into(),
             );
 
             if is_expanded {
@@ -140,27 +123,24 @@ pub(crate) fn date_tree<'a>(
             }
         }
 
-        let sort_toggle = button(
+        let sort_toggle = kit::icon(
             if ascending {
                 crate::icons::sort_ascending()
             } else {
                 crate::icons::sort_descending()
-            }
-            .size(11),
+            },
+            false,
         )
-        .padding([2, 6])
-        .style(styles::secondary_button)
         .on_press(Message::DateSortToggled);
-        let header = container(
+        let header = kit::inset(
             row![
-                text("Filter by Date").size(13),
+                kit::heading("Filter by Date"),
                 Space::new().width(Fill),
                 sort_toggle,
             ]
             .align_y(iced::Alignment::Center),
         )
-        .padding([spacing::SM, 0.0])
-        .width(Fill);
+        .padding(iced::padding::left(spacing::SM));
 
         Element::from(column![header, column(rows)].spacing(spacing::XS))
     })
@@ -181,21 +161,15 @@ fn push_month_rows(
         let is_expanded = exp_months.contains(&(year, month));
         let is_selected = selected_date == Some(DateSelection::year_month(year, month));
 
+        let fold = kit::fold(is_expanded).on_press(Message::MonthExpanded(year, month));
         rows.push(
-            button(
-                row![
-                    Space::new().width(16.0),
-                    button(expand_icon(is_expanded).size(10))
-                        .padding([2, 4])
-                        .style(button::text)
-                        .on_press(Message::MonthExpanded(year, month)),
-                    text(format!("{} ({month_count})", month_name(month))).size(11),
-                ]
-                .align_y(iced::Alignment::Center),
+            date_row(
+                1,
+                Some(fold),
+                month_name(month).to_owned(),
+                month_count,
+                is_selected,
             )
-            .padding([2, 6])
-            .width(Fill)
-            .style(styles::date_tree_item(is_selected))
             .on_press(Message::DateToggled(DateSelection::year_month(year, month)))
             .into(),
         );
@@ -207,22 +181,42 @@ fn push_month_rows(
                     selected_date == Some(DateSelection::year_month_day(year, month, day));
 
                 rows.push(
-                    button(
-                        row![
-                            Space::new().width(44.0),
-                            text(format!("{day} ({count})")).size(11),
-                        ]
-                        .align_y(iced::Alignment::Center),
-                    )
-                    .padding([2, 6])
-                    .width(Fill)
-                    .style(styles::date_tree_item(is_day_selected))
-                    .on_press(Message::DateToggled(DateSelection::year_month_day(
-                        year, month, day,
-                    )))
-                    .into(),
+                    date_row(2, None, day.to_string(), count, is_day_selected)
+                        .on_press(Message::DateToggled(DateSelection::year_month_day(
+                            year, month, day,
+                        )))
+                        .into(),
                 );
             }
         }
     }
+}
+
+/// One date of the tree with the number of files under it. `depth` counts the
+/// levels above it.
+fn date_row(
+    depth: u8,
+    fold: Option<Button<'static, Message>>,
+    label: String,
+    count: usize,
+    is_selected: bool,
+) -> Button<'static, Message> {
+    const INDENT: f32 = 16.0;
+    // Brings a year's chevron in line with the text of the panel.
+    const LEFT: f32 = 3.0;
+
+    let fold = fold.map_or_else(|| Space::new().width(kit::FOLD).into(), Element::from);
+    let content = row![
+        fold,
+        kit::body(label),
+        Space::new().width(Fill),
+        text(count.to_string()).size(11),
+    ]
+    .spacing(spacing::XS)
+    .align_y(iced::Alignment::Center);
+    kit::list_row(content, is_selected, Surface::Sheet).padding(iced::Padding {
+        left: LEFT + INDENT * f32::from(depth),
+        right: spacing::SM,
+        ..iced::Padding::ZERO
+    })
 }

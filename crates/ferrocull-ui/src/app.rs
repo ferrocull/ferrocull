@@ -33,7 +33,7 @@ use iced::{
     keyboard::{self, Event as KeyboardEvent, Modifiers},
     task::sipper,
     widget::{
-        Row, Space, center, column, container, mouse_area, opaque, responsive, row, stack, text,
+        Row, Space, center, column, container, mouse_area, opaque, row, stack, text,
         text::Wrapping, tooltip,
     },
 };
@@ -1190,9 +1190,7 @@ fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
 
     let n = state.last_ingest_failures.len();
     let interior = column![
-        text(format!("{n} file{} failed to ingest", plural(n)))
-            .size(16)
-            .font(crate::fonts::SANS_SEMIBOLD),
+        kit::title(format!("{n} file{} failed to ingest", plural(n))),
         list,
         row![retry_btn, close_btn]
             .spacing(spacing::SM)
@@ -1342,50 +1340,39 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
 /// scrim. Click-outside or `Esc` dismiss it; the card is `opaque` so clicks on
 /// it don't fall through to the scrim.
 ///
-/// The card sizes as a ratio of the window, clamped to a min/max — big enough to
-/// breathe on large monitors without sprawling, and shrinking to fit small
-/// windows rather than overflowing.
+/// The card keeps one size in both categories, so it does not jump when the user
+/// switches, and gives way in a window smaller than itself.
 fn settings_overlay<'a>(state: &'a Ferrocull, s: &'a SettingsState) -> Element<'a, Message> {
     use settings_msg::Category;
 
-    let card = responsive(move |size| {
-        let width = (size.width * 0.6).clamp(560.0, 900.0);
-        let height = (size.height * 0.78).clamp(440.0, 680.0);
+    const SIZE: iced::Size = iced::Size::new(620.0, 440.0);
 
-        let pane = match s.category {
-            Category::Appearance => views::settings::appearance_pane(state.theme_preference),
-            Category::Storage => views::settings::storage_pane(
-                s,
-                state.thumbnail_resolution,
-                state
-                    .cache_root()
-                    .expect("cache root unresolved")
-                    .display()
-                    .to_string(),
-                state.scan_in_flight(),
-            ),
-        };
+    let pane = match s.category {
+        Category::Appearance => views::settings::appearance_pane(state.theme_preference),
+        Category::Storage => views::settings::storage_pane(
+            s,
+            state.thumbnail_resolution,
+            state
+                .cache_root()
+                .expect("cache root unresolved")
+                .display()
+                .to_string(),
+            state.scan_in_flight(),
+        ),
+    };
+    let body = row![
+        views::settings::rail(s.category),
+        kit::scroll(pane)
+            .spacing(spacing::XS)
+            .width(Fill)
+            .height(Fill),
+    ]
+    .spacing(spacing::LG);
+    let card = kit::card(column![kit::title("Settings"), body].spacing(spacing::LG))
+        .max_width(SIZE.width)
+        .max_height(SIZE.height);
 
-        let body = row![
-            views::settings::rail(s.category),
-            container(pane).width(Fill),
-        ]
-        .spacing(spacing::LG)
-        .height(Fill);
-
-        let interior = column![
-            text("Settings").size(16).font(crate::fonts::SANS_SEMIBOLD),
-            body,
-        ]
-        .spacing(spacing::LG);
-
-        let card = kit::card(interior)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height));
-
-        center(opaque(Element::from(card).map(Message::Settings))).into()
-    });
-
+    let card = center(opaque(Element::from(card).map(Message::Settings))).padding(spacing::SM);
     modal_scrim(card, Message::Settings(settings_msg::Message::Close))
 }
 
@@ -1452,12 +1439,14 @@ fn side_panel<'a>(
     width: f32,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let title = container(kit::heading(title)).padding([spacing::SM, spacing::MD]);
+    let title = container(kit::title(title)).padding([spacing::SM, spacing::MD]);
+    // Rows and quiet buttons run closer to the edge than the panel's text, by
+    // the padding they carry, so their labels line up with it.
     let body = container(content).padding(iced::Padding {
         top: 0.0,
-        right: spacing::MD - 2.0,
+        right: spacing::XS - 2.0,
         bottom: spacing::SM,
-        left: spacing::MD,
+        left: spacing::XS,
     });
 
     kit::sheet(column![title, kit::scroll(body).height(Fill)])
@@ -1655,39 +1644,24 @@ fn config_panel(state: &Ferrocull) -> Element<'_, Message> {
     let delete_content =
         views::delete::delete_panel(state.delete_after_ingest).map(Message::Destination);
 
+    let section = |title, section, content| {
+        collapsible_section(
+            title,
+            state.sections.is_expanded(section),
+            Message::ToggleSection(section),
+            content,
+        )
+    };
     let content = column![
         profiles_content,
-        Space::new().height(spacing::LG),
-        collapsible_section(
-            "Destination",
-            state.sections.is_expanded(Section::Destination),
-            Message::ToggleSection(Section::Destination),
-            destination_content,
-        ),
         Space::new().height(spacing::SM),
-        collapsible_section(
-            "Rename",
-            state.sections.is_expanded(Section::Rename),
-            Message::ToggleSection(Section::Rename),
-            rename_content,
-        ),
-        Space::new().height(spacing::SM),
+        section("Destination", Section::Destination, destination_content),
+        section("Rename", Section::Rename, rename_content),
+        section("Backup", Section::Backup, backup_content),
+        section("Hooks", Section::Hooks, hooks_content),
+        Space::new().height(spacing::XS),
         jobcode_content,
-        Space::new().height(spacing::SM),
-        collapsible_section(
-            "Backup",
-            state.sections.is_expanded(Section::Backup),
-            Message::ToggleSection(Section::Backup),
-            backup_content,
-        ),
-        Space::new().height(spacing::SM),
-        collapsible_section(
-            "Hooks",
-            state.sections.is_expanded(Section::Hooks),
-            Message::ToggleSection(Section::Hooks),
-            hooks_content,
-        ),
-        Space::new().height(spacing::LG),
+        Space::new().height(spacing::XS),
         delete_content,
     ]
     .spacing(spacing::XS);

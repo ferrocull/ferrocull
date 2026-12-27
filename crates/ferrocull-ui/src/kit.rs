@@ -36,6 +36,8 @@ const GLYPH: f32 = 14.0;
 const CHECK_BOX: f32 = 14.0;
 /// Side of a color label square in a control.
 const SWATCH: f32 = 14.0;
+/// Side of the button that folds a tree entry.
+pub(crate) const FOLD: f32 = 20.0;
 /// Room above and below one line of label text that brings a field to
 /// [`height::CONTROL`]. iced lays a line out at 1.3 times its size.
 const FIELD_PADDING: f32 = (height::CONTROL - LABEL * 1.3) / 2.0;
@@ -65,12 +67,29 @@ pub(crate) fn well<'a, Message: 'a>(
         .style(|_| styles::well(tokens()))
 }
 
+/// The name of a panel or a dialog, one step above the headings inside it.
+pub(crate) fn title<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
+    heading(label).size(15)
+}
+
 /// The heading over a group of controls.
 pub(crate) fn heading<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
     text(label)
         .size(13)
         .font(fonts::SANS_SEMIBOLD)
         .style(|_| styles::ink(tokens().ink))
+}
+
+/// The name of a list entry, or a line that reads at full strength.
+pub(crate) fn body<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
+    text(label).size(LABEL).style(|_| styles::ink(tokens().ink))
+}
+
+/// The name of the field under it.
+pub(crate) fn label<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
+    text(label)
+        .size(LABEL)
+        .style(|_| styles::ink(tokens().ink_secondary))
 }
 
 /// Supporting text: hints, paths, counts.
@@ -90,6 +109,21 @@ pub(crate) fn warning<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
     text(label)
         .size(11)
         .style(|_| styles::ink(tokens().warning))
+}
+
+/// Text that says a setting is in force.
+pub(crate) fn success<'a>(label: impl IntoFragment<'a>) -> Text<'a> {
+    text(label)
+        .size(LABEL)
+        .style(|_| styles::ink(tokens().success))
+}
+
+/// Panel content that has no fill of its own, moved in to where the text of the
+/// rows and buttons above and below it starts.
+pub(crate) fn inset<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Container<'a, Message> {
+    container(content).padding([0.0, spacing::SM])
 }
 
 /// `content` centred in the height of the button around it.
@@ -294,18 +328,30 @@ pub(crate) fn list_row<'a, Message: 'a>(
         .style(move |_, status| styles::list_row(tokens_on(surface), selected, status))
 }
 
+/// The small button that folds and unfolds an entry of a tree.
+pub(crate) fn fold<'a, Message: 'a>(expanded: bool) -> Button<'a, Message> {
+    iced_button(container(chevron(expanded).size(10)).center(Fill))
+        .width(FOLD)
+        .height(FOLD)
+        .padding(0)
+        .style(|_, status| styles::quiet(tokens(), false, status))
+}
+
+fn chevron<'a>(expanded: bool) -> Text<'a> {
+    if expanded {
+        icons::chevron_expanded()
+    } else {
+        icons::chevron_collapsed()
+    }
+}
+
 /// The header that folds and unfolds a section of a panel.
 pub(crate) fn section_header<'a, Message: 'a>(
     title: &'a str,
     expanded: bool,
 ) -> Button<'a, Message> {
-    let chevron = if expanded {
-        icons::chevron_expanded()
-    } else {
-        icons::chevron_collapsed()
-    };
     let content = row![
-        chevron
+        chevron(expanded)
             .size(10)
             .style(|_| styles::ink(tokens().ink_secondary)),
         heading(title),

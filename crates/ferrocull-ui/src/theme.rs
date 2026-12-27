@@ -89,13 +89,6 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 /// Every colour role of one theme. Views and styles read colours from here, so
 /// a role reads the same everywhere and both themes stay complete.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "roles gain their readers as the views move to the kit"
-    )
-)]
 pub(crate) struct Tokens {
     /// The neutral ground behind sheets and photographs.
     pub(crate) table: Color,
@@ -193,6 +186,8 @@ static LIGHT: Tokens = Tokens {
 pub(crate) enum Surface {
     Sheet,
     Card,
+    /// An inset area.
+    Well,
 }
 
 /// The dark roles for a control on a card.
@@ -200,6 +195,13 @@ static DARK_CARD: Tokens = Tokens {
     control: DARK.hover,
     hover: DARK.floating_hover,
     ..DARK
+};
+
+/// The light theme on an inset area, which is as dark as a control: controls
+/// there are white, like the selected choice in its track.
+static LIGHT_WELL: Tokens = Tokens {
+    control: Color::WHITE,
+    ..LIGHT
 };
 
 impl Tokens {
@@ -228,9 +230,10 @@ pub(crate) fn tokens() -> &'static Tokens {
 #[must_use]
 pub(crate) fn tokens_on(surface: Surface) -> &'static Tokens {
     match (cached().is_dark, surface) {
-        (true, Surface::Sheet) => &DARK,
+        (true, Surface::Sheet | Surface::Well) => &DARK,
         (true, Surface::Card) => &DARK_CARD,
         (false, Surface::Sheet | Surface::Card) => &LIGHT,
+        (false, Surface::Well) => &LIGHT_WELL,
     }
 }
 
@@ -241,9 +244,7 @@ pub(crate) mod colors {
 
     pub(crate) const ACCENT: Color = rgb(0xD9, 0x8E, 0x48); // Warm amber
     pub(crate) const ACCENT_HOVER: Color = rgb(0xE5, 0x9E, 0x58);
-    pub(crate) const ACCENT_MUTED: Color = rgb(0xA0, 0x6A, 0x35); // Subdued for backgrounds
     pub(crate) const ACCENT_PRESSED: Color = rgb(0xC6, 0x7F, 0x3D); // Pressed primary-button fill; keeps 4.5:1 with ON_ACCENT
-    pub(crate) const ACCENT_DEEP: Color = rgb(0x6E, 0x44, 0x19); // Dark amber ink for selected text on amber tints in the light theme
 
     pub(crate) const ON_ACCENT: Color = rgb(0x2A, 0x26, 0x22); // Warm-black ink on amber button fills (both themes)
 
@@ -276,11 +277,6 @@ pub(crate) mod colors {
 
     pub(crate) const RATING_STAR: Color = rgb(0xE5, 0xA8, 0x53); // Rating stars/badge — WARNING's hue, its own role
 
-    // Secondary text, one warm taupe stepped per theme so each clears the
-    // 4.5:1 contrast floor against its own panel.
-    pub(crate) const TEXT_MUTED_DARK: Color = rgb(0xA8, 0x96, 0x82);
-    pub(crate) const TEXT_MUTED_LIGHT: Color = rgb(0x6B, 0x5D, 0x4E);
-
     // Indexed to match ColorLabel discriminants 1-7
     pub(crate) const COLOR_LABEL_1: Color = rgb(0xD9, 0x4F, 0x4F); // Warm red
     pub(crate) const COLOR_LABEL_2: Color = rgb(0xE5, 0xC0, 0x4D); // Gold
@@ -303,17 +299,6 @@ pub(crate) const COLOR_LABELS: [Color; 8] = [
     colors::COLOR_LABEL_7,
 ];
 
-/// Secondary text ink: the warm taupe of the chrome, in the step that reads on
-/// the current theme's panels.
-#[must_use]
-pub(crate) fn text_muted() -> Color {
-    if cached().is_dark {
-        colors::TEXT_MUTED_DARK
-    } else {
-        colors::TEXT_MUTED_LIGHT
-    }
-}
-
 pub(crate) mod spacing {
     pub(crate) const XS: f32 = 4.0;
     pub(crate) const SM: f32 = 8.0;
@@ -322,9 +307,7 @@ pub(crate) mod spacing {
 }
 
 pub(crate) mod radius {
-    pub(crate) const XS: f32 = 2.0;
     pub(crate) const SM: f32 = 4.0;
-    pub(crate) const MD: f32 = 6.0;
 
     /// Panels, bars and dialog cards.
     pub(crate) const SHEET: f32 = 10.0;
@@ -391,11 +374,12 @@ pub(crate) fn contrast(a: Color, b: Color) -> f32 {
 
 /// Every set of roles by name, for tests that hold in each.
 #[cfg(test)]
-pub(crate) fn themes() -> [(&'static str, &'static Tokens); 3] {
+pub(crate) fn themes() -> [(&'static str, &'static Tokens); 4] {
     [
         ("dark", &DARK),
         ("dark card", &DARK_CARD),
         ("light", &LIGHT),
+        ("light well", &LIGHT_WELL),
     ]
 }
 
@@ -404,7 +388,7 @@ mod tests {
     use ferrocull_core::ColorLabel;
     use iced::Color;
 
-    use super::{COLOR_LABELS, colors, contrast, dark_theme, light_theme, themes};
+    use super::{COLOR_LABELS, colors, contrast, themes};
 
     /// HSV hue (degrees) and saturation of a color, for asserting a label's hue
     /// still matches its XMP name.
@@ -492,6 +476,11 @@ mod tests {
                     colors::ON_ACCENT,
                     colors::ACCENT_PRESSED,
                 ),
+                (
+                    "ink on a rejected caption",
+                    colors::ON_REJECTED,
+                    colors::REJECTED,
+                ),
                 ("white on danger", Color::WHITE, colors::DANGER_REST),
                 (
                     "white on hovered danger",
@@ -525,24 +514,6 @@ mod tests {
                     ("error on hover", t.error, t.hover),
                     ("error on pressed", t.error, t.pressed),
                 ],
-            );
-        }
-    }
-
-    /// Secondary text carries the chrome's warm taupe, which sits close enough
-    /// to both panel surfaces to fail quietly. Each theme's step must clear
-    /// 4.5:1 against the `weakest` background the sidebars are drawn on.
-    #[test]
-    fn muted_text_clears_the_contrast_floor() {
-        for (theme_name, theme, ink) in [
-            ("dark", dark_theme(), colors::TEXT_MUTED_DARK),
-            ("light", light_theme(), colors::TEXT_MUTED_LIGHT),
-        ] {
-            let panel = theme.extended_palette().background.weakest.color;
-            let ratio = contrast(ink, panel);
-            assert!(
-                ratio >= 4.5,
-                "{theme_name} secondary text reads {ratio:.2}:1 on its panel"
             );
         }
     }
