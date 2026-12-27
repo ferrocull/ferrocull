@@ -110,6 +110,7 @@ pub(super) fn shortcuts_overlay(shown: f32) -> Element<'static, Message> {
         vec![
             shortcut_row(&["Ctrl", "Z"], "Undo"),
             shortcut_row(&["Ctrl", "Shift", "Z"], "Redo"),
+            shortcut_row(&["Ctrl", "G"], "Show / hide ingest"),
             shortcut_row(&["Ctrl", ","], "Settings"),
             shortcut_row(&["?", "F1"], "This help"),
             shortcut_row(&["Esc"], "Close / clear focus"),

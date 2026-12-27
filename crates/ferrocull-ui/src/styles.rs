@@ -148,7 +148,8 @@ pub(crate) enum MarkKind {
 }
 
 /// A toggle that marks a frame. Tagged takes the caption's amber; rejected stays
-/// neutral, and its red cross says it.
+/// neutral, and its red cross says it. Its fill steps away from the ink, unlike
+/// other controls, so the colored glyph gains contrast under the pointer.
 pub(crate) fn mark(
     t: &Tokens,
     kind: MarkKind,
@@ -165,11 +166,11 @@ pub(crate) fn mark(
     };
     let step = match status {
         button::Status::Active => 0.0,
-        button::Status::Hovered => 0.08,
-        button::Status::Pressed => 0.14,
+        button::Status::Hovered => 0.25,
+        button::Status::Pressed => 0.5,
         button::Status::Disabled => return style,
     };
-    style.background = Some(mix(fill, t.ink, step).into());
+    style.background = Some(mix(fill, t.field, step).into());
     style
 }
 
@@ -541,8 +542,8 @@ mod tests {
     };
 
     use super::{
-        MarkKind, caption_button, choice, field, glass, list_row, mark, on_off, primary, quiet,
-        quiet_in, remove, standard,
+        MarkKind, caption_button, choice, field, glass, list_row, mark, mark_glyph, on_off,
+        primary, quiet, quiet_in, remove, standard,
     };
     use crate::theme::{Tokens, colors, contrast, radius, themes};
 
@@ -555,6 +556,24 @@ mod tests {
         Status::Pressed,
         Status::Disabled,
     ];
+
+    /// The glyph of a toggle that is on says the state, so it shows in all of
+    /// them.
+    #[test]
+    fn a_mark_that_is_on_keeps_its_glyph_readable() {
+        for (theme, t) in themes() {
+            for kind in [MarkKind::Tag, MarkKind::Reject] {
+                for status in [Status::Active, Status::Hovered, Status::Pressed] {
+                    let Some(Background::Color(fill)) = mark(t, kind, true, status).background
+                    else {
+                        panic!("{theme} {kind:?} {status:?} has no fill");
+                    };
+                    let ratio = contrast(mark_glyph(t, kind, true), fill);
+                    assert!(ratio >= 3.0, "{theme} {kind:?} {status:?}: {ratio:.2}:1");
+                }
+            }
+        }
+    }
 
     /// The brightest and the darkest photograph both leave the text on glass
     /// readable, and so do the shades between.

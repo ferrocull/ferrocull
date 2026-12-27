@@ -412,7 +412,8 @@ impl iced_wgpu::Primitive for Frost {
             }
             (Step::Surface, false) => (&pipeline.solid, Read::Blurred),
             (Step::Veil, true) => (&pipeline.veil, Read::Copy),
-            // There is no backdrop to lay over it, so it does not fade.
+            // There is no backdrop to lay over the surface and its content. Fading
+            // the surface alone would leave the text on nothing, so neither fades.
             (Step::Veil, false) => return,
         };
 

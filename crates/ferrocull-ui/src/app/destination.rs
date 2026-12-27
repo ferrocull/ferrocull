@@ -156,8 +156,9 @@ fn results_to_ingest_result(results: Vec<FileResult>) -> IngestResult {
 /// Why a file was not ingested, for the dialog that already names the file.
 fn failure_reason(error: &ingest::Error) -> String {
     match error {
-        ingest::Error::Copy(CopyError::Read { source, .. }) => {
-            format!("Could not read it from its source: {}", cause(source))
+        // The file read may be one paired with the file the dialog names.
+        ingest::Error::Copy(CopyError::Read { src, source }) => {
+            format!("Could not read {}: {}", src.display(), cause(source))
         }
         ingest::Error::Copy(CopyError::Io { dest, source, .. }) => {
             format!("Could not copy it to {}: {}", dest.display(), cause(source))
@@ -165,8 +166,8 @@ fn failure_reason(error: &ingest::Error) -> String {
         ingest::Error::Copy(CopyError::DestinationExists { path }) => {
             format!("Another file is already there: {}", path.display())
         }
-        ingest::Error::Copy(CopyError::SourceChanged { .. }) => {
-            String::from("It changed on its source while it was being copied.")
+        ingest::Error::Copy(CopyError::SourceChanged { src }) => {
+            format!("{} changed while it was being copied.", src.display())
         }
         ingest::Error::Copy(CopyError::DestinationChanged { path }) => {
             format!("The copy was changed during the ingest: {}", path.display())
@@ -515,7 +516,7 @@ mod tests {
             source: os_error(28),
         });
         assert!(copy.contains("/photos/IMG_1234.CR3: "), "{copy}");
-        assert!(read.contains("from its source: "), "{read}");
+        assert!(read.contains("/cards/A/IMG_1234.CR3: "), "{read}");
         assert!(!read.contains("/photos"), "{read}");
         assert!(sidecar.contains("/photos/IMG_1234.CR3: "), "{sidecar}");
         for reason in [copy, read, sidecar] {

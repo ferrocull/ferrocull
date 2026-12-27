@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     icons, kit,
+    media_view::TagState,
     messages::{
         Message, Panel, Section, compare as compare_msg, destination as destination_msg,
         filters as filters_msg, grid as grid_msg, settings as settings_msg, sources as sources_msg,
@@ -382,7 +383,8 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
     let item_ctrl = views::rating::item_controls(
         active_item.rating,
         active_item.color_label,
-        state.selected.contains(&active_index),
+        // The button acts on the whole hidden group, so it speaks for all of it.
+        state.tag_state(active_index) == TagState::Tagged,
         state.hovered_star,
         state.group_has_rating(active_index, -1),
     )
@@ -454,7 +456,8 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
     let item_ctrl = views::rating::item_controls(
         item.rating,
         item.color_label,
-        is_tagged,
+        // The button acts on the whole hidden group, so it speaks for all of it.
+        state.tag_state(p.index) == TagState::Tagged,
         state.hovered_star,
         state.group_has_rating(p.index, -1),
     )

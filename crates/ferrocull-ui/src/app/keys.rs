@@ -14,7 +14,7 @@ use iced::{
 };
 
 use super::{Ferrocull, Modal, ViewMode};
-use crate::messages::{Message, compare, grid, preview, settings};
+use crate::messages::{Message, Panel, compare, grid, preview, settings};
 
 const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.union(Modifiers::SHIFT);
 
@@ -227,6 +227,11 @@ impl Ferrocull {
         }
         match modifiers {
             Modifiers::NONE => self.handle_unmodified_char(letter),
+            // Photo Mechanic's Ingest. The full-screen views cover the panel.
+            Modifiers::COMMAND if letter == 'g' => match self.view_mode {
+                ViewMode::Grid => Task::done(Message::TogglePanel(Panel::Right)),
+                ViewMode::Compare(_) | ViewMode::Preview(_) => Task::none(),
+            },
             _ => handle_command_chord(letter, modifiers),
         }
     }
@@ -646,6 +651,16 @@ mod tests {
     }
 
     #[test]
+    fn the_ingest_key_opens_its_panel_in_the_grid_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let ingest = || character("g").holding(Modifiers::COMMAND);
+        assert_presses(&mut state, [(ingest(), &["TogglePanel(Right)"])]);
+        state.view_mode = preview(0);
+        assert_presses(&mut state, [(ingest(), &[])]);
+    }
+
+    #[test]
     fn culling_keys_need_a_focused_frame_in_the_grid() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
@@ -1021,7 +1036,10 @@ mod tests {
         for view_mode in every_view() {
             state.view_mode = view_mode;
             for letter in ["t", "x", "h", "v", "b", "i", "o", "g", "l"] {
-                for held in all_modifiers().filter(|held| *held != Modifiers::NONE) {
+                // Ctrl+G is a shortcut of its own: Photo Mechanic's Ingest.
+                let is_bound =
+                    |held| held == Modifiers::NONE || (letter == "g" && held == Modifiers::COMMAND);
+                for held in all_modifiers().filter(|held| !is_bound(*held)) {
                     assert_presses(&mut state, [(character(letter).holding(held), &[])]);
                 }
             }
