@@ -105,7 +105,7 @@ fn source_row(
 
     let label = row![
         icon.size(14),
-        kit::body(name).wrapping(text::Wrapping::None)
+        text(name).size(12).wrapping(text::Wrapping::None)
     ]
     .spacing(spacing::SM)
     .align_y(Center);

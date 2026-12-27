@@ -253,7 +253,7 @@ Keyboard focus shows on text fields only, as a blue border: iced 0.14 gives butt
 - **Choice group:** exclusive choices in a recessed track (file type, rating, layout). The selected one is raised, not colored.
 - **On/off:** a check box with its label. The box fills with ink when on.
 - **Drop-down and text field:** a 1px border, since these are what the user edits. The rename pattern joins both into one shape.
-- **List row:** full width, highlighted under the pointer; the selected one keeps a fill.
+- **List row:** full width, taller when its text wraps, highlighted under the pointer; the selected one keeps a fill.
 - **Section header:** a chevron and a heading; the whole row folds the section.
 - **Color label swatch:** a 14px square; the chosen one gets an ink ring.
 

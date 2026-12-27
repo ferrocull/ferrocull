@@ -208,7 +208,7 @@ fn date_row(
     let fold = fold.map_or_else(|| Space::new().width(kit::FOLD).into(), Element::from);
     let content = row![
         fold,
-        kit::body(label),
+        text(label).size(12),
         Space::new().width(Fill),
         text(count.to_string()).size(11),
     ]
@@ -219,4 +219,34 @@ fn date_row(
         right: spacing::SM,
         ..iced::Padding::ZERO
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::Size;
+
+    use super::{Message, date_row};
+    use crate::{
+        headless::{pixels, renderer},
+        theme::tokens,
+    };
+
+    #[test]
+    fn only_the_selected_date_takes_full_ink() {
+        let ground = tokens().sheet;
+        let secondary = tokens().ink_secondary.into_rgba8()[0];
+        let mut renderer = renderer();
+        let mut brightest = |is_selected| {
+            let row = date_row(0, None, "2026".to_owned(), 12, is_selected)
+                .on_press(Message::MonthExpanded(2026, 1));
+            let pixel = pixels(&mut renderer, row, Size::new(200.0, 24.0), ground);
+            (0..200)
+                .flat_map(|x| (0..24).map(move |y| (x, y)))
+                .map(|(x, y)| pixel(x, y)[0])
+                .max()
+        };
+
+        assert!(brightest(false) <= Some(secondary));
+        assert!(brightest(true) > Some(secondary));
+    }
 }

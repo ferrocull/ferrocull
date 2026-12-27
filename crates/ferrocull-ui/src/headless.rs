@@ -1,9 +1,9 @@
 //! Lays real views out without a window, for tests that check sizes.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Instant};
 
 use iced::{
-    Color, Element, Event, Font, Pixels, Point, Rectangle, Renderer, Size,
+    Color, Element, Event, Pixels, Point, Rectangle, Renderer, Size,
     advanced::{
         Layout, Shell, clipboard,
         graphics::text::font_system,
@@ -11,10 +11,11 @@ use iced::{
         renderer::{Headless, Renderer as _, Style},
         widget::Tree,
     },
-    mouse,
+    mouse, window,
 };
 
-/// A software renderer that measures text with the fonts the app draws with.
+/// A software renderer that measures text with the fonts the app draws with,
+/// its default one included, so a size never depends on the system's fonts.
 pub(crate) fn renderer() -> Renderer {
     let mut fonts = font_system().write().expect("font system poisoned");
     for bytes in crate::fonts::ALL {
@@ -23,7 +24,7 @@ pub(crate) fn renderer() -> Renderer {
     drop(fonts);
 
     iced::futures::executor::block_on(<Renderer as Headless>::new(
-        Font::DEFAULT,
+        crate::fonts::SANS,
         Pixels(16.0),
         Some("tiny-skia"),
     ))
@@ -31,9 +32,9 @@ pub(crate) fn renderer() -> Renderer {
 }
 
 /// The layout `element` takes in at most `available`.
-pub(crate) fn lay_out<Message>(
+pub(crate) fn lay_out<'a, Message: 'a>(
     renderer: &Renderer,
-    element: impl Into<Element<'static, Message>>,
+    element: impl Into<Element<'a, Message>>,
     available: Size,
 ) -> Node {
     let mut element = element.into();
@@ -62,6 +63,17 @@ pub(crate) fn pixels<Message>(
         .as_widget_mut()
         .layout(&mut tree, renderer, &Limits::new(Size::ZERO, size));
     let bounds = Rectangle::with_size(size);
+    // A button draws as disabled until its first redraw event.
+    element.as_widget_mut().update(
+        &mut tree,
+        &Event::Window(window::Event::RedrawRequested(Instant::now())),
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        renderer,
+        &mut clipboard::Null,
+        &mut Shell::new(&mut Vec::new()),
+        &bounds,
+    );
     renderer.reset(bounds);
     element.as_widget().draw(
         &tree,

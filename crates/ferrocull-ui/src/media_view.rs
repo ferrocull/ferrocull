@@ -11,7 +11,7 @@
 //! (no per-item entity objects, no `Rc`/`RefCell`).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Bound::{Excluded, Unbounded},
     path::{Path, PathBuf},
 };
@@ -363,15 +363,18 @@ impl MediaView {
             .collapsed_burst_members(idx, group_bursts)
             .unwrap_or_else(|| std::slice::from_ref(&idx));
 
+        // The date headers count every card's group on each frame, so a long
+        // burst must not cost the square of its length.
+        let mut seen = HashSet::with_capacity(members.len());
         let mut group: Vec<usize> = Vec::with_capacity(members.len());
         for &member in members {
-            if !group.contains(&member) {
+            if seen.insert(member) {
                 group.push(member);
             }
             if group_raw_jpeg
                 && let Some(jpeg) = &self.items[member].jpeg_pair
                 && let Some(jpeg_idx) = self.item_index.get(jpeg).copied()
-                && !group.contains(&jpeg_idx)
+                && seen.insert(jpeg_idx)
             {
                 group.push(jpeg_idx);
             }

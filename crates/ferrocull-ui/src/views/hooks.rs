@@ -1,7 +1,7 @@
 use ferrocull_core::Hook;
 use iced::{
     Element,
-    widget::{column, row, text},
+    widget::{column, row, text, tooltip},
 };
 
 use crate::{
@@ -18,10 +18,12 @@ pub(crate) fn hooks_panel(hooks: &[Hook]) -> Element<'static, Message> {
             let name = text(hook.name.clone())
                 .size(12)
                 .wrapping(text::Wrapping::None);
+            let toggle = kit::on_off(name, hook.enabled, Some(Message::HookToggled(idx)))
+                .width(96)
+                .clip(true);
             row![
-                kit::on_off(name, hook.enabled, Some(Message::HookToggled(idx)))
-                    .width(96)
-                    .clip(true),
+                // The column cuts a long name off, so the tip gives all of it.
+                kit::tip(toggle, hook.name.clone(), tooltip::Position::Top),
                 kit::field("command", &hook.command)
                     .on_input(move |command| Message::HookCommandEdited(idx, command)),
                 kit::remove(Message::HookRemoved(idx)),

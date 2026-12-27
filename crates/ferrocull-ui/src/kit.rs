@@ -379,15 +379,16 @@ pub(crate) fn field_with_menu<'a, Message: Clone + 'a>(
     iced::widget::stack![picker, chevron, row![Space::new().width(STRIP), input]].into()
 }
 
-/// One row of a list the user picks from.
+/// One row of a list the user picks from, taller when its text wraps.
 pub(crate) fn list_row<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     selected: bool,
     surface: Surface,
 ) -> Button<'a, Message> {
-    iced_button(centered(content))
+    // The empty space holds a row of one line to the full height.
+    let content = row![content.into(), Space::new().height(height::ROW)].align_y(Center);
+    iced_button(content)
         .width(Fill)
-        .height(height::ROW)
         .padding([0.0, spacing::SM])
         .style(move |_, status| styles::list_row(tokens_on(surface), selected, status))
 }
@@ -411,14 +412,9 @@ pub(crate) fn section_header<'a, Message: 'a>(
     title: &'a str,
     expanded: bool,
 ) -> Button<'a, Message> {
-    let content = row![
-        chevron(expanded)
-            .size(10)
-            .style(|_| styles::ink(tokens().ink_secondary)),
-        heading(title),
-    ]
-    .spacing(spacing::SM)
-    .align_y(Center);
+    let content = row![chevron(expanded).size(10), heading(title),]
+        .spacing(spacing::SM)
+        .align_y(Center);
 
     quiet(content).width(Fill)
 }
