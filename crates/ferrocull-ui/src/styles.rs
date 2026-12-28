@@ -9,6 +9,7 @@ use iced::{
 };
 
 use crate::{
+    media_view::TagState,
     theme::{COLOR_LABELS, Tokens, colors, mix, radius},
     views::status::Paint,
     widgets::glass::Material,
@@ -133,29 +134,28 @@ pub(crate) fn primary(t: &Tokens, status: button::Status) -> button::Style {
     filled(fill, colors::ON_ACCENT, radius::CONTROL)
 }
 
-/// The two marks a full-screen view sets with a labelled toggle.
+/// A mark a full-screen view sets with a labelled toggle, and its state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MarkKind {
-    Tag,
-    Reject,
+pub(crate) enum Mark {
+    Tag(TagState),
+    /// Whether the frame is rejected.
+    Reject(bool),
 }
 
 /// A toggle that marks a frame. Tagged takes the caption's amber; rejected stays
 /// neutral, and its red cross says it. Its fill steps away from the ink, unlike
-/// other controls, so the colored glyph gains contrast under the pointer.
-pub(crate) fn mark(
-    t: &Tokens,
-    kind: MarkKind,
-    is_on: bool,
-    status: button::Status,
-) -> button::Style {
+/// other controls, so the colored glyph gains contrast under the pointer. A group
+/// tagged in part takes the caption's outline: the fill would claim all of it.
+pub(crate) fn mark(t: &Tokens, mark: Mark, status: button::Status) -> button::Style {
     let mut style = standard(t, status);
-    if !is_on {
-        return style;
-    }
-    let fill = match kind {
-        MarkKind::Tag => t.tagged,
-        MarkKind::Reject => t.selected_row,
+    let fill = match mark {
+        Mark::Tag(TagState::Untagged) | Mark::Reject(false) => return style,
+        Mark::Tag(TagState::Partial) => {
+            (style.border.width, style.border.color) = (1.0, t.amber_ink);
+            return style;
+        }
+        Mark::Tag(TagState::Tagged) => t.tagged,
+        Mark::Reject(true) => t.selected_row,
     };
     let step = match status {
         button::Status::Active => 0.0,
@@ -168,11 +168,11 @@ pub(crate) fn mark(
 }
 
 /// The glyph of a [`mark`] toggle, which shows the state.
-pub(crate) fn mark_glyph(t: &Tokens, kind: MarkKind, is_on: bool) -> Color {
-    match (kind, is_on) {
-        (_, false) => t.ink_secondary,
-        (MarkKind::Tag, true) => t.amber_ink,
-        (MarkKind::Reject, true) => t.error,
+pub(crate) fn mark_glyph(t: &Tokens, mark: Mark) -> Color {
+    match mark {
+        Mark::Tag(TagState::Untagged) | Mark::Reject(false) => t.ink_secondary,
+        Mark::Tag(TagState::Partial | TagState::Tagged) => t.amber_ink,
+        Mark::Reject(true) => t.error,
     }
 }
 
@@ -519,10 +519,13 @@ mod tests {
     };
 
     use super::{
-        MarkKind, caption_button, choice, field, glass, list_row, mark, mark_glyph, on_off,
-        primary, quiet, quiet_in, remove, standard,
+        Mark, caption_button, choice, field, glass, list_row, mark, mark_glyph, on_off, primary,
+        quiet, quiet_in, remove, standard,
     };
-    use crate::theme::{Tokens, colors, mix, radius, themes};
+    use crate::{
+        media_view::TagState,
+        theme::{Tokens, colors, mix, radius, themes},
+    };
 
     type ButtonStyle = fn(&Tokens, Status) -> iced::widget::button::Style;
     type SelectableStyle = fn(&Tokens, bool, Status) -> iced::widget::button::Style;
@@ -539,14 +542,17 @@ mod tests {
     #[test]
     fn a_mark_that_is_on_keeps_its_glyph_readable() {
         for (theme, t) in themes() {
-            for kind in [MarkKind::Tag, MarkKind::Reject] {
+            for on in [
+                Mark::Tag(TagState::Partial),
+                Mark::Tag(TagState::Tagged),
+                Mark::Reject(true),
+            ] {
                 for status in [Status::Active, Status::Hovered, Status::Pressed] {
-                    let Some(Background::Color(fill)) = mark(t, kind, true, status).background
-                    else {
-                        panic!("{theme} {kind:?} {status:?} has no fill");
+                    let Some(Background::Color(fill)) = mark(t, on, status).background else {
+                        panic!("{theme} {on:?} {status:?} has no fill");
                     };
-                    let ratio = mark_glyph(t, kind, true).relative_contrast(fill);
-                    assert!(ratio >= 3.0, "{theme} {kind:?} {status:?}: {ratio:.2}:1");
+                    let ratio = mark_glyph(t, on).relative_contrast(fill);
+                    assert!(ratio >= 3.0, "{theme} {on:?} {status:?}: {ratio:.2}:1");
                 }
             }
         }
@@ -587,11 +593,14 @@ mod tests {
     /// not: a control that ignores the pointer reads as broken.
     #[test]
     fn every_button_answers_every_state() {
-        let buttons: [(&str, ButtonStyle); 12] = [
+        let buttons: [(&str, ButtonStyle); 13] = [
             ("standard", standard),
             ("primary", primary),
-            ("tag on", |t, s| mark(t, MarkKind::Tag, true, s)),
-            ("reject on", |t, s| mark(t, MarkKind::Reject, true, s)),
+            ("tag on", |t, s| mark(t, Mark::Tag(TagState::Tagged), s)),
+            ("tag in part", |t, s| {
+                mark(t, Mark::Tag(TagState::Partial), s)
+            }),
+            ("reject on", |t, s| mark(t, Mark::Reject(true), s)),
             ("remove", remove),
             ("quiet", |t, s| quiet(t, false, s)),
             ("selected quiet", |t, s| quiet(t, true, s)),
@@ -615,11 +624,14 @@ mod tests {
     /// A label must stay readable while the pointer is on it, not only at rest.
     #[test]
     fn button_text_reads_on_every_fill() {
-        let buttons: [(&str, ButtonStyle); 13] = [
+        let buttons: [(&str, ButtonStyle); 14] = [
             ("standard", standard),
             ("primary", primary),
-            ("tag on", |t, s| mark(t, MarkKind::Tag, true, s)),
-            ("reject on", |t, s| mark(t, MarkKind::Reject, true, s)),
+            ("tag on", |t, s| mark(t, Mark::Tag(TagState::Tagged), s)),
+            ("tag in part", |t, s| {
+                mark(t, Mark::Tag(TagState::Partial), s)
+            }),
+            ("reject on", |t, s| mark(t, Mark::Reject(true), s)),
             ("quiet", |t, s| quiet(t, false, s)),
             ("selected quiet", |t, s| quiet(t, true, s)),
             ("failure link", |t, s| quiet_in(t, t.error, s)),
@@ -673,11 +685,26 @@ mod tests {
         }
     }
 
+    /// A burst tagged in part is told from a tagged one and from an untagged one.
+    #[test]
+    fn a_tag_toggle_shows_a_part_by_its_outline_alone() {
+        for (theme, t) in themes() {
+            let [untagged, partial, tagged] =
+                [TagState::Untagged, TagState::Partial, TagState::Tagged]
+                    .map(|state| mark(t, Mark::Tag(state), Status::Active));
+            assert_eq!(partial.background, untagged.background, "{theme}");
+            assert_ne!(partial.background, tagged.background, "{theme}");
+            assert_eq!(partial.border.color, t.amber_ink, "{theme}");
+            assert!(partial.border.width > 0.0, "{theme}");
+            assert_eq!(untagged.border.width, 0.0, "{theme}");
+        }
+    }
+
     /// Both fills are grey, so only their lightness tells them apart.
     #[test]
     fn a_reject_toggle_that_is_on_stands_out_from_one_that_is_off() {
         for (theme, t) in themes() {
-            let fill = |is_on| match mark(t, MarkKind::Reject, is_on, Status::Active).background {
+            let fill = |is_on| match mark(t, Mark::Reject(is_on), Status::Active).background {
                 Some(Background::Color(fill)) => fill,
                 _ => panic!("{theme} has no fill"),
             };

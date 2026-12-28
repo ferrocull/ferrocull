@@ -612,13 +612,15 @@ impl Ferrocull {
         if self.ingest_panel.is_shown() {
             self.panel_widths.right = right;
         }
-        let beside = match panel {
-            Panel::Left => right,
-            Panel::Right => left,
+        let (shown, beside) = match panel {
+            Panel::Left => (left, right),
+            Panel::Right => (right, left),
         };
         let room = window::panel_room(self.window_size.width, beside);
-        let widest = room.clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH);
-        let dragged = width.clamp(PANEL_MIN_WIDTH, widest);
+        // A panel squeezed below its least width stays there until there is room.
+        let narrowest = PANEL_MIN_WIDTH.min(shown);
+        let widest = room.clamp(narrowest, PANEL_MAX_WIDTH);
+        let dragged = width.clamp(narrowest, widest);
         match panel {
             Panel::Left => self.panel_widths.left = dragged,
             Panel::Right => self.panel_widths.right = dragged,

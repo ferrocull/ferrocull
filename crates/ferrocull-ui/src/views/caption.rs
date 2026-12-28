@@ -83,10 +83,9 @@ mod width {
 #[derive(Clone, Copy)]
 struct Content<'a> {
     marks: &'a [Mark],
-    /// The burst control's text, when the frame stands in a burst.
-    burst: Option<&'a str>,
+    burst: Option<BurstStatus>,
     rating: i8,
-    has_label: bool,
+    label: Option<ColorLabel>,
     is_pair: bool,
     file_name: &'a str,
     is_hovered: bool,
@@ -98,10 +97,13 @@ struct Content<'a> {
 enum Part {
     Mark(Mark),
     FileName(String),
-    Burst,
+    Burst {
+        key: Timestamp,
+        label: String,
+    },
     Pair,
-    Label,
-    Rating,
+    Label(ColorLabel),
+    Rating(i8),
     /// Five stars to press, in the rating's place.
     Stars,
 }
@@ -153,11 +155,17 @@ fn fit(content: Content<'_>, inner: u32) -> Vec<Part> {
     let is_ingested = |mark: &&Mark| **mark == Mark::Ingested;
     let culling = content.marks.iter().filter(|mark| !is_ingested(mark));
     let ingested = content.marks.iter().find(is_ingested).map(state);
-    let burst = content
-        .burst
-        .map(|label| (Part::Burst, width::BURST + width::text(label)));
-    let rating = (!has_stars && content.rating > 0).then_some((Part::Rating, width::RATING));
-    let label = content.has_label.then_some((Part::Label, width::LABEL));
+    let burst = content.burst.map(|status| {
+        let label = burst::cell_label(status);
+        let width = width::BURST + width::text(&label);
+        let key = status.key();
+        (Part::Burst { key, label }, width)
+    });
+    let rating =
+        (!has_stars && content.rating > 0).then_some((Part::Rating(content.rating), width::RATING));
+    let label = content
+        .label
+        .map(|label| (Part::Label(label), width::LABEL));
     // The way into a burst outranks a state while the pointer is there to use
     // it.
     let (third, fourth) = if has_stars {
@@ -229,13 +237,12 @@ pub(crate) fn caption(
         .expect("item path has no filename")
         .to_string_lossy();
     let marks = status::marks(item, tag);
-    let mut burst_label = burst.map(burst::cell_label);
     let parts = fit(
         Content {
             marks: &marks,
-            burst: burst_label.as_deref(),
+            burst,
             rating: item.rating,
-            has_label: item.color_label.is_some(),
+            label: item.color_label,
             is_pair,
             file_name: &file_name,
             is_hovered,
@@ -252,18 +259,12 @@ pub(crate) fn caption(
         match part {
             Part::Mark(mark) => left = left.push(status::icon(mark, paint).size(TEXT)),
             Part::FileName(name) => left = left.push(file_name_text(name, ink)),
-            Part::Burst => {
-                let (status, label) = burst
-                    .zip(burst_label.take())
-                    .expect("burst part without a burst");
-                right = right.push(burst_control(label, ink, Event::BurstToggle(status.key())));
+            Part::Burst { key, label } => {
+                right = right.push(burst_control(label, ink, Event::BurstToggle(key)));
             }
-            Part::Pair => right = right.push(mono("R+J", ink)),
-            Part::Label => {
-                let label = item.color_label.expect("label part without a color label");
-                right = right.push(label_square(label, ink));
-            }
-            Part::Rating => right = right.push(rating_mark(item.rating, ink)),
+            Part::Pair => right = right.push(mono("R+J").color(ink)),
+            Part::Label(label) => right = right.push(label_square(label, ink)),
+            Part::Rating(rating) => right = right.push(rating_mark(rating, ink)),
             Part::Stars => right = right.push(stars(item.rating, hovered_star, ink)),
         }
     }
@@ -293,12 +294,11 @@ fn line() -> Row<'static, Event> {
     Row::new().spacing(GAP).align_y(iced::Alignment::Center)
 }
 
-fn mono<'a>(content: impl text::IntoFragment<'a>, ink: Color) -> text::Text<'a> {
+fn mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(content)
         .size(TEXT)
         .font(fonts::MONO)
         .wrapping(text::Wrapping::None)
-        .color(ink)
 }
 
 /// The file name in exactly the width [`fit`] gave it. A character Plex Mono
@@ -310,11 +310,14 @@ fn mono<'a>(content: impl text::IntoFragment<'a>, ink: Color) -> text::Text<'a> 
 )]
 fn file_name_text(name: String, ink: Color) -> Element<'static, Event> {
     let width = name.chars().count() as f32 * CHARACTER;
-    container(mono(name, ink)).width(width).clip(true).into()
+    container(mono(name).color(ink))
+        .width(width)
+        .clip(true)
+        .into()
 }
 
 fn burst_control(label: String, ink: Color, on_press: Event) -> Element<'static, Event> {
-    let content = row![icons::burst().size(TEXT).color(ink), mono(label, ink)]
+    let content = row![icons::burst().size(TEXT), mono(label)]
         .spacing(GLYPH_GAP)
         .align_y(iced::Alignment::Center);
     kit::caption_button(content, ink)
@@ -326,7 +329,7 @@ fn burst_control(label: String, ink: Color, on_press: Event) -> Element<'static,
 fn rating_mark(rating: i8, ink: Color) -> Element<'static, Event> {
     row![
         icons::star_filled().size(TEXT).color(ink),
-        mono(rating.to_string(), ink),
+        mono(rating.to_string()).color(ink),
     ]
     .spacing(GLYPH_GAP)
     .align_y(iced::Alignment::Center)
@@ -356,7 +359,7 @@ mod tests {
 
     use super::{
         BurstStatus, Content, Event, GAP, Mark, PADDING,
-        Part::{self, Burst, Label, Pair, Rating, Stars},
+        Part::{self, Label, Pair, Rating, Stars},
         TagState, caption, fit,
     };
     use crate::{headless, theme::tokens, views::status::tests::item};
@@ -364,6 +367,19 @@ mod tests {
     const REJECTED: Part = Part::Mark(Mark::Rejected);
     const TAGGED: Part = Part::Mark(Mark::Tagged);
     const INGESTED: Part = Part::Mark(Mark::Ingested);
+
+    const BURST: BurstStatus = BurstStatus::Collapsed {
+        key: Timestamp::UNIX_EPOCH,
+        count: 12,
+    };
+    const YELLOW: Part = Label(ColorLabel::Yellow);
+
+    fn burst() -> Part {
+        Part::Burst {
+            key: Timestamp::UNIX_EPOCH,
+            label: "12".to_owned(),
+        }
+    }
 
     fn name(form: &str) -> Part {
         Part::FileName(form.to_owned())
@@ -373,7 +389,7 @@ mod tests {
         marks: &[],
         burst: None,
         rating: 0,
-        has_label: false,
+        label: None,
         is_pair: false,
         file_name: "DSC_0123.NEF",
         is_hovered: false,
@@ -382,9 +398,9 @@ mod tests {
     /// no frame shows it beside a star rating.
     const EVERY_REJECTED: Content<'static> = Content {
         marks: &[Mark::Rejected, Mark::Tagged, Mark::Ingested],
-        burst: Some("12"),
+        burst: Some(BURST),
         rating: -1,
-        has_label: true,
+        label: Some(ColorLabel::Yellow),
         is_pair: true,
         ..CLEAN
     };
@@ -405,11 +421,25 @@ mod tests {
     fn a_full_caption_drops_the_pair_mark_first() {
         assert_eq!(
             fit(EVERY_REJECTED, 1800),
-            [REJECTED, TAGGED, INGESTED, name("DSC_0123"), Burst, Label]
+            [
+                REJECTED,
+                TAGGED,
+                INGESTED,
+                name("DSC_0123"),
+                burst(),
+                YELLOW
+            ]
         );
         assert_eq!(
             fit(EVERY_RATED, 1800),
-            [TAGGED, INGESTED, name("DSC_0123"), Burst, Label, Rating]
+            [
+                TAGGED,
+                INGESTED,
+                name("DSC_0123"),
+                burst(),
+                YELLOW,
+                Rating(5)
+            ]
         );
     }
 
@@ -421,10 +451,10 @@ mod tests {
                 TAGGED,
                 INGESTED,
                 name("DSC_0123.NEF"),
-                Burst,
+                burst(),
                 Pair,
-                Label,
-                Rating
+                YELLOW,
+                Rating(5)
             ]
         );
     }
@@ -433,10 +463,10 @@ mod tests {
     fn hovering_puts_the_stars_in_the_ratings_place() {
         assert_eq!(
             fit(hovered(EVERY_RATED), 1800),
-            [TAGGED, INGESTED, Burst, Pair, Label, Stars]
+            [TAGGED, INGESTED, burst(), Pair, YELLOW, Stars]
         );
         let rated = Content { rating: 3, ..CLEAN };
-        assert_eq!(fit(rated, 1210), [name("DSC_0123.NEF"), Rating]);
+        assert_eq!(fit(rated, 1210), [name("DSC_0123.NEF"), Rating(3)]);
         assert_eq!(fit(hovered(rated), 1210), [name("\u{2026}C_0123"), Stars]);
     }
 
@@ -444,12 +474,12 @@ mod tests {
     fn a_caption_too_narrow_for_stars_stays_as_it_is_at_rest() {
         let content = Content {
             marks: &[Mark::Tagged],
-            burst: Some("12"),
+            burst: Some(BURST),
             rating: 3,
             ..CLEAN
         };
-        assert_eq!(fit(content, 530), [TAGGED, Burst]);
-        assert_eq!(fit(hovered(content), 530), [TAGGED, Burst]);
+        assert_eq!(fit(content, 530), [TAGGED, burst()]);
+        assert_eq!(fit(hovered(content), 530), [TAGGED, burst()]);
     }
 
     #[test]
@@ -484,11 +514,6 @@ mod tests {
             ..item(rating, true)
         }
     }
-
-    const BURST: BurstStatus = BurstStatus::Collapsed {
-        key: Timestamp::UNIX_EPOCH,
-        count: 12,
-    };
 
     /// Bounds of every part of a laid-out caption, from its left edge.
     fn part_bounds(caption: &Node) -> Vec<Rectangle> {

@@ -346,7 +346,7 @@ impl iced_wgpu::Primitive for Frost {
         let backdrop = pipeline
             .backdrops
             .get_mut(&self.pane)
-            .expect("the backdrop was just made");
+            .expect("no backdrop for the glass pane being prepared");
         backdrop.origin = origin;
         backdrop.in_use = true;
 

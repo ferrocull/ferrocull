@@ -216,18 +216,17 @@ pub(crate) fn primary<'a, Message: 'a>(label: impl IntoFragment<'a>) -> Button<'
 pub(crate) fn mark<'a, Message: 'a>(
     glyph: Text<'a>,
     label: &'a str,
-    kind: styles::MarkKind,
-    is_on: bool,
+    mark: styles::Mark,
     surface: Surface,
 ) -> Button<'a, Message> {
     let glyph = glyph
         .size(SMALL)
-        .style(move |_| styles::ink(styles::mark_glyph(tokens_on(surface), kind, is_on)));
+        .style(move |_| styles::ink(styles::mark_glyph(tokens_on(surface), mark)));
     let content = row![glyph, text(label).size(TEXT)]
         .spacing(6)
         .align_y(Center);
     standard(content, surface)
-        .style(move |_, status| styles::mark(tokens_on(surface), kind, is_on, status))
+        .style(move |_, status| styles::mark(tokens_on(surface), mark, status))
 }
 
 /// A button with no fill at rest, for an action that supports another.
@@ -417,11 +416,14 @@ pub(crate) fn section_header<'a, Message: 'a>(
     title: &'a str,
     expanded: bool,
 ) -> Button<'a, Message> {
-    let content = row![chevron(expanded).size(10), heading(title),]
+    let title = text(title).size(TEXT).font(fonts::SANS_SEMIBOLD);
+    let content = row![chevron(expanded).size(10), title]
         .spacing(spacing::SM)
         .align_y(Center);
 
-    quiet(content).width(Fill)
+    quiet(content)
+        .width(Fill)
+        .style(|_, status| styles::quiet_in(tokens(), tokens().ink, status))
 }
 
 /// A folded-away part of a section, under one line that opens it.

@@ -20,7 +20,6 @@ use super::{
 };
 use crate::{
     icons, kit,
-    media_view::TagState,
     messages::{
         Message, Panel, Section, compare as compare_msg, destination as destination_msg,
         filters as filters_msg, grid as grid_msg, settings as settings_msg, sources as sources_msg,
@@ -148,12 +147,10 @@ fn middle(state: &Ferrocull) -> Element<'_, Message> {
     ]
     .padding(iced::Padding {
         top: MARGIN,
-        // The scrollbar runs beside the bars, never under them.
-        right: if state.media.is_view_empty() {
-            0.0
-        } else {
-            views::thumbnails::SCROLLBAR_GUTTER
-        },
+        // The scrollbar runs beside the bars, never under them. An empty grid
+        // keeps its room: a toolbar that grew when a filter hid everything could
+        // drop the very menu the filter was chosen in.
+        right: views::thumbnails::SCROLLBAR_GUTTER,
         bottom: MARGIN,
         left: 0.0,
     });
@@ -171,9 +168,7 @@ fn middle(state: &Ferrocull) -> Element<'_, Message> {
 /// What stands in for the grid when it has no photograph, and the way on from
 /// there.
 fn nothing_to_show(state: &Ferrocull) -> Element<'_, Message> {
-    let (heading, hint, action) = if state.scan_in_flight() {
-        ("Looking for photographs\u{2026}", None, None)
-    } else if state.config.selected_sources.is_empty() {
+    let (heading, hint, action) = if state.config.selected_sources.is_empty() {
         if state.sources.is_empty() {
             let add = kit::button("Add Directory\u{2026}", Surface::Sheet)
                 .on_press(Message::Sources(sources_msg::Message::AddDirectoryClicked));
@@ -197,6 +192,8 @@ fn nothing_to_show(state: &Ferrocull) -> Element<'_, Message> {
             Some("Clear them to see everything from the selected sources."),
             Some(clear),
         )
+    } else if state.scan_in_flight() {
+        ("Looking for photographs\u{2026}", None, None)
     } else {
         (
             "No photographs here",
@@ -375,7 +372,7 @@ fn item_controls(state: &Ferrocull, index: usize, surface: Surface) -> Element<'
         item.rating,
         item.color_label,
         // The button acts on the whole hidden group, so it speaks for all of it.
-        state.tag_state(index) == TagState::Tagged,
+        state.tag_state(index),
         state.hovered_star,
         state.group_has_rating(index, -1),
         surface,
@@ -1022,6 +1019,49 @@ mod tests {
         assert_eq!(still, right);
     }
 
+    /// Beside a much wider panel, a narrow one shows below the width a drag may
+    /// give it. Dragging it either way must not make it jump there.
+    #[test]
+    fn a_panel_squeezed_below_its_least_width_does_not_jump() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.window_size = MIN_SIZE;
+        drop(dispatch(&mut state, Message::TogglePanel(Panel::Right)));
+        state.panel_widths.left = 600.0;
+        state.panel_widths.right = 150.0;
+        let (left, right) = open_panel_widths(&state);
+        assert!(right < 150.0, "{right} is not squeezed");
+
+        for step in [-5.0, 5.0] {
+            drop(dispatch(
+                &mut state,
+                Message::PanelResized(Panel::Right, right + step),
+            ));
+            let (still, dragged) = open_panel_widths(&state);
+            assert_eq!(still, left, "dragged by {step}");
+            assert!((dragged - right).abs() <= 1.0, "{right} to {dragged}");
+        }
+    }
+
+    /// A filter that hides everything must not widen the toolbar, which would
+    /// show every filter in the line and drop the open Filter menu.
+    #[test]
+    fn the_toolbar_is_as_wide_over_an_empty_grid() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let renderer = headless::renderer();
+        let toolbar_width = |shown: &crate::app::Ferrocull| {
+            let node = headless::lay_out(&renderer, middle(shown), Size::new(995.0, 700.0));
+            node.children()[1].children()[0].bounds().width
+        };
+        let filled = toolbar_width(&state);
+
+        state.config.selected_ratings.insert(5);
+        state.rebuild_view();
+        assert!(state.media.is_view_empty());
+        assert_eq!(toolbar_width(&state), filled);
+    }
+
     #[test]
     fn the_toolbar_ends_open_the_two_panels() {
         let dir = tempfile::tempdir().unwrap();
@@ -1051,11 +1091,16 @@ mod tests {
 
         state.config.selected_ratings.insert(5);
         state.rebuild_view();
-        let sent = press_action(&state);
-        assert!(
-            matches!(sent[..], [Message::Filters(filters::Message::ClearAll)]),
-            "{sent:?}"
-        );
+        // The files are listed long before the last thumbnail is made.
+        for thumbnail_jobs in [0, 1] {
+            state.thumbnail_jobs_in_flight = thumbnail_jobs;
+            let sent = press_action(&state);
+            assert!(
+                matches!(sent[..], [Message::Filters(filters::Message::ClearAll)]),
+                "{thumbnail_jobs} jobs: {sent:?}"
+            );
+        }
+        state.thumbnail_jobs_in_flight = 0;
 
         state.media = crate::media_view::MediaView::new();
         state.config.selected_sources.clear();

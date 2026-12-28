@@ -273,7 +273,7 @@ Keyboard focus shows on text fields only, as a border in the focus color: iced 0
 ### Kit
 - **Standard button:** filled with the control color. For any action that is not Ingest.
 - **Primary button:** amber. Ingest, and retrying an ingest's failed files.
-- **Tag and Reject:** toggles that take the color of their mark while it is on. Their fill then steps away from the ink under the pointer, so the glyph stays readable.
+- **Tag and Reject:** toggles that take the color of their mark while it is on. Their fill then steps away from the ink under the pointer, so the glyph stays readable. Over a folded burst tagged only in part, Tag has the amber outline and check without the fill.
 - **Menu button:** a label and a chevron. It opens a surface under it, and stays marked while what it holds is in force.
 - **Danger button:** red with white text.
 - **Quiet button and icon button:** no fill until the pointer reaches them. For an action that supports another.

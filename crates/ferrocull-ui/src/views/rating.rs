@@ -6,7 +6,8 @@ use iced::{
 
 use crate::{
     icons, kit,
-    styles::MarkKind,
+    media_view::TagState,
+    styles::Mark,
     theme::{Surface, spacing, tokens},
 };
 
@@ -72,7 +73,7 @@ pub(crate) enum ItemEvent {
 pub(crate) fn item_controls(
     rating: i8,
     color_label: Option<ColorLabel>,
-    is_tagged: bool,
+    tag: TagState,
     hovered_star: Option<i8>,
     group_rejected: bool,
     surface: Surface,
@@ -88,18 +89,22 @@ pub(crate) fn item_controls(
             .on_press(ItemEvent::ColorLabelToggled(label))
             .into()
     }));
+    let tag_hint = match tag {
+        TagState::Untagged => "Tag (T)",
+        TagState::Partial => "Tag all (T)",
+        TagState::Tagged => "Untag (T)",
+    };
     let tag = kit::tip(
-        kit::mark(icons::tag_check(), "Tag", MarkKind::Tag, is_tagged, surface)
+        kit::mark(icons::tag_check(), "Tag", Mark::Tag(tag), surface)
             .on_press(ItemEvent::TagToggled),
-        if is_tagged { "Untag (T)" } else { "Tag (T)" },
+        tag_hint,
         tooltip::Position::Top,
     );
     let reject = kit::tip(
         kit::mark(
             icons::reject(),
             "Reject",
-            MarkKind::Reject,
-            group_rejected,
+            Mark::Reject(group_rejected),
             surface,
         )
         .on_press(ItemEvent::RejectToggled),
