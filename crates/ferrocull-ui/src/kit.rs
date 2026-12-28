@@ -37,9 +37,9 @@ const CHECK_BOX: f32 = 14.0;
 const SWATCH: f32 = 14.0;
 /// Side of the button that folds a tree entry.
 pub(crate) const FOLD: f32 = 20.0;
-/// Room above and below one line of label text that brings a field to
+/// Room above and below one line of label text that brings a control to
 /// [`height::CONTROL`]. iced lays a line out at 1.3 times its size.
-const FIELD_PADDING: f32 = (height::CONTROL - TEXT * 1.3) / 2.0;
+const LABEL_PADDING: f32 = (height::CONTROL - TEXT * 1.3) / 2.0;
 
 /// A panel, bar or other area lying on the table.
 pub(crate) fn sheet<'a, Message: 'a>(
@@ -197,17 +197,18 @@ pub(crate) fn menu_button<'a, Message: 'a>(
     quiet(content).style(move |_, status| styles::quiet(tokens(), is_marked, status))
 }
 
+/// The amber button. It grows with a label that wraps, so a narrow panel never
+/// cuts off what the button is about to do.
 pub(crate) fn primary<'a, Message: 'a>(label: impl IntoFragment<'a>) -> Button<'a, Message> {
-    iced_button(centered(
+    iced_button(
         text(label)
             .size(TEXT)
             .font(fonts::SANS_SEMIBOLD)
             .width(Fill)
             .align_x(Center),
-    ))
+    )
     .width(Shrink)
-    .height(height::CONTROL)
-    .padding([0.0, 14.0])
+    .padding([LABEL_PADDING, 14.0])
     .style(|_, status| styles::primary(tokens(), status))
 }
 
@@ -343,7 +344,7 @@ pub(crate) fn field<'a, Message: Clone + 'a>(
 ) -> TextInput<'a, Message> {
     text_input(placeholder, value)
         .size(TEXT)
-        .padding(Padding::from([FIELD_PADDING, 8.0]))
+        .padding(Padding::from([LABEL_PADDING, 8.0]))
         .style(|_, status| styles::field(tokens(), radius::CONTROL.into(), status))
 }
 
@@ -365,7 +366,7 @@ pub(crate) fn field_with_menu<'a, Message: Clone + 'a>(
         .handle(pick_list::Handle::None)
         .font(fonts::MONO)
         .text_size(TEXT)
-        .padding(Padding::from([FIELD_PADDING, 8.0]))
+        .padding(Padding::from([LABEL_PADDING, 8.0]))
         .style(|_, status| styles::drop_down(tokens(), status))
         .menu_style(|_| styles::menu(tokens()))
         .width(Fill);
