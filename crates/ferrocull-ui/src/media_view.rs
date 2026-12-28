@@ -363,8 +363,6 @@ impl MediaView {
             .collapsed_burst_members(idx, group_bursts)
             .unwrap_or_else(|| std::slice::from_ref(&idx));
 
-        // The date headers count every card's group on each frame, so a long
-        // burst must not cost the square of its length.
         let mut seen = HashSet::with_capacity(members.len());
         let mut group: Vec<usize> = Vec::with_capacity(members.len());
         for &member in members {
@@ -380,6 +378,27 @@ impl MediaView {
             }
         }
         group
+    }
+
+    /// How many files [`Self::group_of`] returns for `idx`. The date headers ask
+    /// for every card on each frame, so a lone card is counted without building
+    /// its group.
+    #[must_use]
+    pub(crate) fn files_behind(
+        &self,
+        idx: usize,
+        group_bursts: bool,
+        group_raw_jpeg: bool,
+    ) -> usize {
+        if self.collapsed_burst_members(idx, group_bursts).is_some() {
+            return self.group_of(idx, group_bursts, group_raw_jpeg).len();
+        }
+        let hides_jpeg = group_raw_jpeg
+            && self.items[idx]
+                .jpeg_pair
+                .as_ref()
+                .is_some_and(|jpeg| self.item_index.contains_key(jpeg));
+        1 + usize::from(hides_jpeg)
     }
 
     /// Tag state of the logical unit `idx` stands for, over the same

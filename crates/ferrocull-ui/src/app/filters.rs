@@ -33,7 +33,6 @@ pub(super) fn update(state: &mut Ferrocull, msg: filters::Message) -> Task<Messa
     match msg {
         filters::Message::SortChanged(order) => return state.handle_sort_changed(order),
         filters::Message::DirectionChanged { ascending } => {
-            // Like a file type already on, it must not cost the place.
             if ascending == state.config.view.ascending {
                 return Task::none();
             }
@@ -210,7 +209,7 @@ mod tests {
     use crate::messages::{filters::Message, grid};
 
     #[test]
-    fn choosing_the_type_already_shown_keeps_the_place() {
+    fn choosing_what_is_already_shown_keeps_the_place() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
         for message in [
@@ -230,9 +229,16 @@ mod tests {
         let place = (state.grid_scroll_y, state.grid_anchor);
         assert!(place.0 > 0.0, "the last row is below the first screenful");
 
-        let current = state.config.view.filter_mode;
-        let scroll = update(&mut state, Message::FilterChanged(current));
-        assert_eq!(scroll.units(), 0, "scrolls asked of the widget");
-        assert_eq!((state.grid_scroll_y, state.grid_anchor), place);
+        let shown = [
+            Message::FilterChanged(state.config.view.filter_mode),
+            Message::DirectionChanged {
+                ascending: state.config.view.ascending,
+            },
+        ];
+        for message in shown {
+            let scroll = update(&mut state, message);
+            assert_eq!(scroll.units(), 0, "scrolls asked of the widget");
+            assert_eq!((state.grid_scroll_y, state.grid_anchor), place);
+        }
     }
 }

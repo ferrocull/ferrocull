@@ -257,7 +257,7 @@ impl Ferrocull {
             }
             (ViewMode::Compare(_), 'o') => Message::Compare(compare::Message::Exit),
             (ViewMode::Compare(_), 'g') => Message::Compare(compare::Message::Promote),
-            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleLockScroll),
+            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleSyncZoom),
             (ViewMode::Compare(_), 'z') => Message::Compare(compare::Message::ResetZoom),
             (ViewMode::Preview(_), 'z') => Message::Preview(preview::Message::ResetZoom),
             // I: Photo Mechanic's Info binding, here the info strip.
@@ -469,7 +469,7 @@ mod tests {
             select_index: 0,
             candidate_index: 1,
             active_pane,
-            lock_scroll: true,
+            sync_zoom: true,
             select_view_state: ViewState::new(),
             candidate_view_state: ViewState::new(),
             layout: compare::Layout::Horizontal,
@@ -1284,7 +1284,7 @@ mod tests {
                 (character("v"), &["Compare(EnterVertical)"]),
                 (character("o"), &["Compare(Exit)"]),
                 (character("g"), &["Compare(Promote)"]),
-                (character("l"), &["Compare(ToggleLockScroll)"]),
+                (character("l"), &["Compare(ToggleSyncZoom)"]),
                 (character("z"), &["Compare(ResetZoom)"]),
                 (character("i"), &["ToggleInfoStrip"]),
                 (character("b"), &[]),
@@ -1311,6 +1311,7 @@ mod tests {
                 (named(Named::Escape), &["PopoverDismissed"]),
             ],
         );
+        assert_eq!(state.focused_index, Some(1), "a key moved the focus");
     }
 
     #[test]

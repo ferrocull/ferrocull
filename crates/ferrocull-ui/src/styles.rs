@@ -3,26 +3,19 @@
 use ferrocull_core::ColorLabel;
 use iced::{
     Background, Border, Color, Shadow, Vector,
-    border::Radius,
+    border::{Radius, rounded},
     overlay::menu,
     widget::{button, container, pick_list, progress_bar, scrollable, slider, text, text_input},
 };
 
 use crate::{
-    theme::{COLOR_LABELS, Tokens, colors, radius},
+    theme::{COLOR_LABELS, Tokens, colors, mix, radius},
     views::status::Paint,
     widgets::glass::Material,
 };
 
 /// Opacity of a disabled control's fill and ink.
 const DISABLED: f32 = 0.5;
-
-fn rounded(radius: impl Into<Radius>) -> Border {
-    Border {
-        radius: radius.into(),
-        ..Border::default()
-    }
-}
 
 /// A surface with one fill and nothing else.
 fn surface(fill: Color, radius: f32) -> container::Style {
@@ -181,16 +174,6 @@ pub(crate) fn mark_glyph(t: &Tokens, kind: MarkKind, is_on: bool) -> Color {
         (MarkKind::Tag, true) => t.amber_ink,
         (MarkKind::Reject, true) => t.error,
     }
-}
-
-/// `from` moved `step` of the way to `to`.
-fn mix(from: Color, to: Color, step: f32) -> Color {
-    let channel = |start: f32, end: f32| start + (end - start) * step;
-    Color::from_rgb(
-        channel(from.r, to.r),
-        channel(from.g, to.g),
-        channel(from.b, to.b),
-    )
 }
 
 /// The fill and ink every control without a fill at rest shares. `selected`
@@ -545,7 +528,7 @@ mod tests {
         MarkKind, caption_button, choice, field, glass, list_row, mark, mark_glyph, on_off,
         primary, quiet, quiet_in, remove, standard,
     };
-    use crate::theme::{Tokens, colors, contrast, radius, themes};
+    use crate::theme::{Tokens, colors, mix, radius, themes};
 
     type ButtonStyle = fn(&Tokens, Status) -> iced::widget::button::Style;
     type SelectableStyle = fn(&Tokens, bool, Status) -> iced::widget::button::Style;
@@ -568,7 +551,7 @@ mod tests {
                     else {
                         panic!("{theme} {kind:?} {status:?} has no fill");
                     };
-                    let ratio = contrast(mark_glyph(t, kind, true), fill);
+                    let ratio = mark_glyph(t, kind, true).relative_contrast(fill);
                     assert!(ratio >= 3.0, "{theme} {kind:?} {status:?}: {ratio:.2}:1");
                 }
             }
@@ -588,19 +571,15 @@ mod tests {
                 } else {
                     photograph.min(material.limit)
                 };
-                let mixed = |tint: f32| behind + (tint - behind) * material.cover;
-                let ground = Color::from_rgb(
-                    mixed(material.tint.r),
-                    mixed(material.tint.g),
-                    mixed(material.tint.b),
-                );
+                let behind = Color::from_rgb(behind, behind, behind);
+                let ground = mix(behind, material.tint, material.cover);
                 for (name, ink) in [
                     ("ink", t.ink),
                     ("secondary ink", t.ink_secondary),
                     ("amber ink", t.amber_ink),
                     ("error", t.error),
                 ] {
-                    let ratio = contrast(ink, ground);
+                    let ratio = ink.relative_contrast(ground);
                     assert!(
                         ratio >= 4.5,
                         "{theme}: {name} reads {ratio:.2}:1 over {photograph}"
@@ -666,7 +645,7 @@ mod tests {
                     let Some(Background::Color(fill)) = style.background else {
                         continue;
                     };
-                    let ratio = contrast(style.text_color, fill);
+                    let ratio = style.text_color.relative_contrast(fill);
                     assert!(ratio >= 4.5, "{theme} {name}, {status:?}: {ratio:.2}:1");
                 }
             }
@@ -677,14 +656,6 @@ mod tests {
     /// over the caption.
     #[test]
     fn the_burst_count_reads_on_every_caption() {
-        let over = |top: Color, ground: Color| {
-            let mix = |top_channel: f32, below: f32| below + (top_channel - below) * top.a;
-            Color::from_rgb(
-                mix(top.r, ground.r),
-                mix(top.g, ground.g),
-                mix(top.b, ground.b),
-            )
-        };
         for (theme, t) in themes() {
             for (ink, caption) in [
                 (t.ink, t.tagged),
@@ -697,7 +668,7 @@ mod tests {
                     else {
                         panic!("{status:?} shows nothing");
                     };
-                    let ratio = contrast(ink, over(step, caption));
+                    let ratio = ink.relative_contrast(mix(caption, step, step.a));
                     assert!(
                         ratio >= 4.5,
                         "{theme}, {status:?} on {caption:?}: {ratio:.2}:1"
@@ -726,7 +697,7 @@ mod tests {
                 else {
                     panic!("{theme} {name}: selected without a fill");
                 };
-                let ratio = contrast(fill, t.sheet);
+                let ratio = fill.relative_contrast(t.sheet);
                 assert!(
                     ratio > 1.2,
                     "{theme}: a selected {name} reads {ratio:.2}:1 on its sheet"

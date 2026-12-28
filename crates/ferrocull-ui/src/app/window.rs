@@ -171,7 +171,7 @@ fn middle(state: &Ferrocull) -> Element<'_, Message> {
 /// What stands in for the grid when it has no photograph, and the way on from
 /// there.
 fn nothing_to_show(state: &Ferrocull) -> Element<'_, Message> {
-    let (heading, hint, action) = if state.scanning || state.scan_in_flight() {
+    let (heading, hint, action) = if state.scan_in_flight() {
         ("Looking for photographs\u{2026}", None, None)
     } else if state.config.selected_sources.is_empty() {
         if state.sources.is_empty() {
@@ -370,30 +370,32 @@ fn map_item_event(path: PathBuf, event: views::rating::ItemEvent) -> Message {
     }
 }
 
+fn item_controls(state: &Ferrocull, index: usize) -> Element<'static, Message> {
+    let item = state.media.item(index);
+    views::rating::item_controls(
+        item.rating,
+        item.color_label,
+        // The button acts on the whole hidden group, so it speaks for all of it.
+        state.tag_state(index) == TagState::Tagged,
+        state.hovered_star,
+        state.group_has_rating(index, -1),
+    )
+    .map(map_item_event.with(item.path.clone()))
+}
+
 fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Message> {
     let select_item = state.media.item(cmp.select_index);
     let candidate_item = state.media.item(cmp.candidate_index);
     let active_pane = cmp.active_pane;
-    let (active_index, active_item) = match active_pane {
-        compare_msg::Pane::Select => (cmp.select_index, select_item),
-        compare_msg::Pane::Candidate => (cmp.candidate_index, candidate_item),
+    let active_index = match active_pane {
+        compare_msg::Pane::Select => cmp.select_index,
+        compare_msg::Pane::Candidate => cmp.candidate_index,
     };
-    let active_path = active_item.path.clone();
-
-    let item_ctrl = views::rating::item_controls(
-        active_item.rating,
-        active_item.color_label,
-        // The button acts on the whole hidden group, so it speaks for all of it.
-        state.tag_state(active_index) == TagState::Tagged,
-        state.hovered_star,
-        state.group_has_rating(active_index, -1),
-    )
-    .map(map_item_event.with(active_path));
 
     let top = views::compare::top_bar(
         state.ordinal_position(cmp.select_index),
         state.media.visible_len(),
-        cmp.lock_scroll,
+        cmp.sync_zoom,
     );
     let info = |values: &_, differing| {
         let t = tokens();
@@ -444,7 +446,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         state.selected.contains(&cmp.candidate_index),
         candidate_info,
     );
-    let bottom = views::compare::bottom_bar(cmp.layout, item_ctrl);
+    let bottom = views::compare::bottom_bar(cmp.layout, item_controls(state, active_index));
 
     views::compare::compose(cmp.layout, top, select_pane, candidate_pane, bottom)
 }
@@ -453,15 +455,7 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
     let item = state.media.item(p.index);
     let is_tagged = state.selected.contains(&p.index);
 
-    let item_ctrl = views::rating::item_controls(
-        item.rating,
-        item.color_label,
-        // The button acts on the whole hidden group, so it speaks for all of it.
-        state.tag_state(p.index) == TagState::Tagged,
-        state.hovered_star,
-        state.group_has_rating(p.index, -1),
-    )
-    .map(map_item_event.with(item.path.clone()));
+    let item_ctrl = item_controls(state, p.index);
 
     // Emphasis means "differs from the other frame", so with only one frame on
     // screen every field stays in the muted tone.
@@ -820,10 +814,6 @@ fn files_shown(visible: usize, total: usize) -> String {
     }
 }
 
-/// The status bar's left readout: how much of the scan is on screen, how many
-/// frames are tagged, the always-on session tally of rated and rejected, and
-/// the undo depth while there is something to undo. The tally counts come from
-/// the counters `MediaView` maintains at every rating mutation.
 fn status_readout(state: &Ferrocull, with_tally: bool) -> Element<'_, Message> {
     let total = state.media.len();
     if total == 0 {

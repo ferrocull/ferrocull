@@ -186,17 +186,22 @@ static LIGHT_WELL: Tokens = Tokens {
     ..LIGHT
 };
 
+/// `from` moved `step` of the way to `to`.
+pub(crate) fn mix(from: Color, to: Color, step: f32) -> Color {
+    let channel = |start: f32, end: f32| start + (end - start) * step;
+    Color::from_rgb(
+        channel(from.r, to.r),
+        channel(from.g, to.g),
+        channel(from.b, to.b),
+    )
+}
+
 impl Tokens {
     /// The selected fill under the pointer: a step from `selected` toward the
     /// ink.
     #[must_use]
     pub(crate) fn selected_hover(&self) -> Color {
-        let step = |from: f32, to: f32| from + (to - from) * 0.15;
-        Color::from_rgb(
-            step(self.selected.r, self.ink.r),
-            step(self.selected.g, self.ink.g),
-            step(self.selected.b, self.ink.b),
-        )
+        mix(self.selected, self.ink, 0.15)
     }
 }
 
@@ -275,7 +280,6 @@ pub(crate) mod radius {
 
 /// Control heights, in logical pixels.
 pub(crate) mod height {
-    /// Status bar, and the bars of preview and compare.
     pub(crate) const BAR: f32 = 44.0;
     pub(crate) const CONTROL: f32 = 28.0;
     /// A choice inside its track.
@@ -297,26 +301,6 @@ fn iced_theme(name: &'static str, t: &Tokens) -> Theme {
     Theme::custom(name, palette)
 }
 
-/// WCAG relative luminance.
-#[cfg(test)]
-fn luminance(c: Color) -> f32 {
-    fn channel(v: f32) -> f32 {
-        if v <= 0.039_28 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-}
-
-/// WCAG contrast ratio between two colors.
-#[cfg(test)]
-pub(crate) fn contrast(a: Color, b: Color) -> f32 {
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-}
-
 /// Every set of roles by name, for tests that hold in each.
 #[cfg(test)]
 pub(crate) fn themes() -> [(&'static str, &'static Tokens); 4] {
@@ -333,7 +317,7 @@ mod tests {
     use ferrocull_core::ColorLabel;
     use iced::Color;
 
-    use super::{COLOR_LABELS, colors, contrast, themes};
+    use super::{COLOR_LABELS, colors, themes};
 
     /// HSV hue (degrees) and saturation of a color, for asserting a label's hue
     /// still matches its XMP name.
@@ -366,7 +350,7 @@ mod tests {
 
     fn assert_contrast(floor: f32, theme: &str, pairs: &[(&str, Color, Color)]) {
         for &(name, ink, ground) in pairs {
-            let ratio = contrast(ink, ground);
+            let ratio = ink.relative_contrast(ground);
             assert!(
                 ratio >= floor,
                 "{theme}: {name} reads {ratio:.2}:1, under {floor}:1"

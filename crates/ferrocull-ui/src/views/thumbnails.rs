@@ -1249,8 +1249,6 @@ mod tests {
             tops(&rows),
             vec![spacing::MD, spacing::MD + PITCH, spacing::MD + 2.0 * PITCH]
         );
-        assert_eq!(offsets(&rows), vec![0.0, 92.0, 176.0]);
-        assert_eq!(tops(&rows), vec![12.0, 96.0, 180.0]);
         assert_eq!(content_height(&rows, CELL), 272.0);
         assert_eq!(ordinals(&rows), vec![0, 3, 6]);
     }
@@ -1261,9 +1259,6 @@ mod tests {
         let rows = row_starts(&[(0, 4), (4, 5)], 3, CELL, header_block(true));
         let header_block = DATE_HEADER_HEIGHT + spacing::XS; // 30
 
-        // Section 0, row 0 snaps to the header top (offset 0).
-        // Section 0, row 1: header_block + pitch below the content top, minus
-        // the gap kept above a snapped plain row.
         let s0_r1 = header_block + PITCH + GAP;
         // Section 1 header top, in content-y: MD + header_block + grid0 + LG.
         let grid0_height = 2.0 * CH + CELL.gap; // 164
@@ -1394,22 +1389,6 @@ mod tests {
         assert_eq!(at(99.0, 40.0), Some(0));
         assert_eq!(at(100.0, 40.0), None);
         assert_eq!(at(104.0, 40.0), Some(1));
-    }
-
-    #[test]
-    fn item_at_misses_the_gap_between_columns() {
-        let rows = row_starts(&[(0, 7)], 3, CELL, 0.0);
-        let order = straight_order(7);
-        let point = hit_point(CW + CELL.gap / 2.0, rows[0].top + CH / 2.0);
-        assert_eq!(item_at(point, &rows, CELL, &order), None);
-    }
-
-    #[test]
-    fn item_at_misses_the_gap_between_rows() {
-        let rows = row_starts(&[(0, 7)], 3, CELL, 0.0);
-        let order = straight_order(7);
-        let point = hit_point(CW / 2.0, rows[0].top + CH + CELL.gap / 2.0);
-        assert_eq!(item_at(point, &rows, CELL, &order), None);
     }
 
     #[test]

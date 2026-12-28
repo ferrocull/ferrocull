@@ -31,12 +31,12 @@ pub(crate) enum PaneEvent {
 pub(crate) fn top_bar(
     select_position: Option<usize>,
     total: usize,
-    lock_scroll: bool,
+    sync_zoom: bool,
 ) -> Element<'static, Message> {
     let lock = kit::on_off(
         text("Sync zoom").size(kit::TEXT),
-        lock_scroll,
-        Some(Message::Compare(compare::Message::ToggleLockScroll)),
+        sync_zoom,
+        Some(Message::Compare(compare::Message::ToggleSyncZoom)),
     );
     let close = kit::icon(icons::close(), false).on_press(Message::Compare(compare::Message::Exit));
     kit::bar(
@@ -188,14 +188,13 @@ mod tests {
     use super::{PaneEvent, ViewState, image_pane};
     use crate::{headless, styles, theme::themes, views::status::tests::item};
 
-    /// The outline marks the active pane by colour alone.
     #[test]
-    fn only_the_colour_of_the_outline_says_which_pane_is_active() {
+    fn only_the_active_pane_shows_an_outline() {
         for (theme, t) in themes() {
             let (active, inactive) = (styles::pane(t, true).border, styles::pane(t, false).border);
-            assert_eq!(active.width, inactive.width, "{theme}");
+            assert!(active.width > 0.0, "{theme}");
+            assert_eq!(active.color, t.focus, "{theme}");
             assert_eq!(inactive.color, Color::TRANSPARENT, "{theme}");
-            assert_ne!(active.color, inactive.color, "{theme}");
         }
     }
 

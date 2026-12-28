@@ -727,6 +727,7 @@ mod tests {
             Some(PathBuf::from("/tmp/ferro-cache"))
         );
         assert_eq!(loaded.view.sort_order, SortOrder::Rating);
+        assert!(loaded.preferences.reduce_motion);
         assert!(!loaded.view.ascending);
         assert_eq!(loaded.view.filter_mode, FilterMode::RawOnly);
         assert!(loaded.view.hide_rejected);

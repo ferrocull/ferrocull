@@ -197,7 +197,6 @@ pub(crate) fn menu_button<'a, Message: 'a>(
     quiet(content).style(move |_, status| styles::quiet(tokens(), is_marked, status))
 }
 
-/// The one amber button of a view: it ingests.
 pub(crate) fn primary<'a, Message: 'a>(label: impl IntoFragment<'a>) -> Button<'a, Message> {
     iced_button(centered(
         text(label)

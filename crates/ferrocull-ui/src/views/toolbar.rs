@@ -119,9 +119,6 @@ impl<'a> Toolbar<'a> {
         kit::tip(button, label, tooltip::Position::Bottom).into()
     }
 
-    /// The settings, and the way to the ingest panel. That button is the amber
-    /// one until the panel is open, where the amber moves on to the button that
-    /// starts the ingest.
     fn trailing(self) -> Element<'a, Message> {
         let settings = kit::tip(
             kit::icon(icons::settings(), false)
@@ -427,15 +424,25 @@ mod tests {
     #[test]
     fn expand_answers_only_while_bursts_are_grouped() {
         let renderer = renderer();
+        let mut session = session();
         for group_bursts in [false, true] {
-            let toggle = super::toggle(
-                "Expand bursts",
-                false,
-                group_bursts.then_some(filters::Message::ExpandBurstsToggled),
-            );
-            let size = Size::new(200.0, height::CONTROL);
-            let sent = press(&renderer, toggle, size, iced::Point::new(20.0, 14.0));
-            assert_eq!(!sent.is_empty(), group_bursts);
+            session.view.group_bursts = group_bursts;
+            // The menu has one control per line, so presses down its left side
+            // reach each of them.
+            let answers = (0..600_u16).step_by(8).any(|y| {
+                let mut toolbar = toolbar(&session);
+                toolbar.popover = Some(Popover::View);
+                let at = iced::Point::new(40.0, f32::from(y));
+                press(&renderer, toolbar.view_menu(), Size::new(400.0, 600.0), at)
+                    .iter()
+                    .any(|sent| {
+                        matches!(
+                            sent,
+                            Message::Filters(filters::Message::ExpandBurstsToggled)
+                        )
+                    })
+            });
+            assert_eq!(answers, group_bursts);
         }
     }
 

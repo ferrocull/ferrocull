@@ -45,7 +45,6 @@ pub(crate) struct Material {
     /// How much of the backdrop's color is left, from 0 to 1.
     pub(crate) saturation: f32,
     pub(crate) radius: f32,
-    /// Cast straight down: its sideways offset is not drawn.
     pub(crate) shadow: Shadow,
 }
 

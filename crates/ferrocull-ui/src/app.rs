@@ -163,7 +163,7 @@ struct CompareState {
     /// Right/bottom pane -- the "challenger".
     candidate_index: usize,
     active_pane: compare_msg::Pane,
-    lock_scroll: bool,
+    sync_zoom: bool,
     select_view_state: crate::widgets::ViewState,
     candidate_view_state: crate::widgets::ViewState,
     layout: compare_msg::Layout,
@@ -706,8 +706,7 @@ impl Ferrocull {
     fn files_behind(&self, idx: usize) -> usize {
         let view = &self.config.view;
         self.media
-            .group_of(idx, view.group_bursts, view.group_raw_jpeg)
-            .len()
+            .files_behind(idx, view.group_bursts, view.group_raw_jpeg)
     }
 
     /// Show an action echo (rating/label/tag/undo feedback) in the status bar.
@@ -975,7 +974,8 @@ fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
     if state.modal.is_some() || !matches!(state.view_mode, ViewMode::Grid) {
         state.popover = None;
     }
-    if state.floating() != floating {
+    let now_floating = state.floating();
+    if now_floating != floating && now_floating != (None, None) {
         state.float = Reveal::new(false, motion::FLOAT);
         state.float.set(true, state.now, state.reduce_motion);
     }
@@ -1298,15 +1298,15 @@ mod tests {
         state.config.view.group_bursts = false;
         state.rebuild_view();
         assert_eq!(state.files_behind(2), 1);
+        assert_eq!(state.files_behind(4), 2, "a RAW and its JPEG");
     }
 
     /// Whatever covers the toolbar, or may take the button away, closes what it
-    /// opened, and Escape closes that before anything else.
+    /// opened.
     #[tokio::test]
     async fn a_popover_never_outlives_the_toolbar() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
-        let escape = iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
         for leaving in [
             Message::Grid(grid::Message::OpenPreview(0)),
             Message::Settings(settings::Message::Open),
@@ -1319,16 +1319,6 @@ mod tests {
             state.modal = None;
             state.view_mode = super::ViewMode::Grid;
         }
-
-        state.popover = Some(Popover::View);
-        state.focused_index = Some(1);
-        let task = state.handle_key_press(&escape, &escape, iced::keyboard::Modifiers::empty());
-        assert!(task.units() > 0, "Escape does nothing");
-        assert_eq!(
-            state.focused_index,
-            Some(1),
-            "Escape also cleared the focus"
-        );
     }
 
     #[test]

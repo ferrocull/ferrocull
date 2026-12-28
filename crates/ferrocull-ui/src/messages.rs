@@ -33,7 +33,7 @@ pub(crate) mod compare {
         /// Promote candidate to select, find new candidate (G key)
         Promote,
         /// Toggle synchronized zoom/pan (L key)
-        ToggleLockScroll,
+        ToggleSyncZoom,
         /// Active pane changed (for ratings/actions)
         ActivePaneChanged(Pane),
         /// Navigate candidate to next image (arrows)

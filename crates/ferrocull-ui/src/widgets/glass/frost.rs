@@ -12,8 +12,7 @@ use iced_wgpu::{graphics::Viewport, primitive, wgpu};
 
 use super::{Material, Pane};
 
-/// Bytes of the shader's uniforms: six vectors of four numbers.
-const UNIFORMS: usize = 24;
+const UNIFORM_FLOATS: usize = 24;
 
 /// How far the blurred copy is scaled down.
 const REDUCTION: u32 = 4;
@@ -195,7 +194,7 @@ impl Pipeline {
         let uniforms = [(); 3].map(|()| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("glass"),
-                size: (UNIFORMS * size_of::<f32>()) as u64,
+                size: (UNIFORM_FLOATS * size_of::<f32>()) as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
@@ -271,7 +270,7 @@ impl Frost {
         surface: Rectangle,
         scale: f32,
         is_srgb: bool,
-    ) -> [f32; UNIFORMS] {
+    ) -> [f32; UNIFORM_FLOATS] {
         let Material {
             tint,
             cover,
