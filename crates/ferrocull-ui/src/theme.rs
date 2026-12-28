@@ -172,6 +172,7 @@ pub(crate) enum Surface {
 static DARK_CARD: Tokens = Tokens {
     control: DARK.hover,
     hover: DARK.floating_hover,
+    selected_row: DARK.selected,
     ..DARK
 };
 

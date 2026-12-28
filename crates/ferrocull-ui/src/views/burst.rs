@@ -38,7 +38,7 @@ pub(crate) fn strip_control<Message: Clone + 'static>(
     status: BurstStatus,
     on_press: Message,
 ) -> Element<'static, Message> {
-    kit::button_with_glyph(icons::burst(), strip_label(status), Surface::Sheet)
+    kit::button_with_glyph(icons::burst(), strip_label(status), Surface::Card)
         .on_press(on_press)
         .into()
 }

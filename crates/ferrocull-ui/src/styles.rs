@@ -673,6 +673,19 @@ mod tests {
         }
     }
 
+    /// Both fills are grey, so only their lightness tells them apart.
+    #[test]
+    fn a_reject_toggle_that_is_on_stands_out_from_one_that_is_off() {
+        for (theme, t) in themes() {
+            let fill = |is_on| match mark(t, MarkKind::Reject, is_on, Status::Active).background {
+                Some(Background::Color(fill)) => fill,
+                _ => panic!("{theme} has no fill"),
+            };
+            let ratio = fill(true).relative_contrast(fill(false));
+            assert!(ratio > 1.1, "{theme}: {ratio:.2}:1");
+        }
+    }
+
     #[test]
     fn a_selected_control_stands_out_at_rest() {
         let pairs: [(&str, SelectableStyle); 3] =

@@ -7,7 +7,7 @@ use iced::{
 use crate::{
     icons, kit,
     styles::MarkKind,
-    theme::{spacing, tokens},
+    theme::{Surface, spacing, tokens},
 };
 
 /// Events emitted by star rating interactions.
@@ -75,6 +75,7 @@ pub(crate) fn item_controls(
     is_tagged: bool,
     hovered_star: Option<i8>,
     group_rejected: bool,
+    surface: Surface,
 ) -> Element<'static, ItemEvent> {
     let t = tokens();
     let stars =
@@ -88,14 +89,20 @@ pub(crate) fn item_controls(
             .into()
     }));
     let tag = kit::tip(
-        kit::mark(icons::tag_check(), "Tag", MarkKind::Tag, is_tagged)
+        kit::mark(icons::tag_check(), "Tag", MarkKind::Tag, is_tagged, surface)
             .on_press(ItemEvent::TagToggled),
         if is_tagged { "Untag (T)" } else { "Tag (T)" },
         tooltip::Position::Top,
     );
     let reject = kit::tip(
-        kit::mark(icons::reject(), "Reject", MarkKind::Reject, group_rejected)
-            .on_press(ItemEvent::RejectToggled),
+        kit::mark(
+            icons::reject(),
+            "Reject",
+            MarkKind::Reject,
+            group_rejected,
+            surface,
+        )
+        .on_press(ItemEvent::RejectToggled),
         if group_rejected {
             "Un-reject (X)"
         } else {

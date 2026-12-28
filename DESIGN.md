@@ -152,7 +152,7 @@ Every color is a role in `theme.rs` (`Tokens`), defined once per theme. Views re
 | Line | #767676 | #7E7E7E | Borders of fields and check boxes, slider rails |
 | Field | #1A1A1A | #FFFFFF | Text fields |
 
-Controls on dark glass step up with it: the hover color becomes their resting fill.
+Controls on dark glass step up with it: the hover color becomes their resting fill, and the selected color the fill of a toggle that is on.
 
 ### Ink
 

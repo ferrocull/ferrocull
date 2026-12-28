@@ -218,15 +218,16 @@ pub(crate) fn mark<'a, Message: 'a>(
     label: &'a str,
     kind: styles::MarkKind,
     is_on: bool,
+    surface: Surface,
 ) -> Button<'a, Message> {
     let glyph = glyph
         .size(SMALL)
-        .style(move |_| styles::ink(styles::mark_glyph(tokens(), kind, is_on)));
+        .style(move |_| styles::ink(styles::mark_glyph(tokens_on(surface), kind, is_on)));
     let content = row![glyph, text(label).size(TEXT)]
         .spacing(6)
         .align_y(Center);
-    standard(content, Surface::Sheet)
-        .style(move |_, status| styles::mark(tokens(), kind, is_on, status))
+    standard(content, surface)
+        .style(move |_, status| styles::mark(tokens_on(surface), kind, is_on, status))
 }
 
 /// A button with no fill at rest, for an action that supports another.

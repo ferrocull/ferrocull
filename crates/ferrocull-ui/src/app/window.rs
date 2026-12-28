@@ -369,7 +369,7 @@ fn map_item_event(path: PathBuf, event: views::rating::ItemEvent) -> Message {
     }
 }
 
-fn item_controls(state: &Ferrocull, index: usize) -> Element<'static, Message> {
+fn item_controls(state: &Ferrocull, index: usize, surface: Surface) -> Element<'static, Message> {
     let item = state.media.item(index);
     views::rating::item_controls(
         item.rating,
@@ -378,6 +378,7 @@ fn item_controls(state: &Ferrocull, index: usize) -> Element<'static, Message> {
         state.tag_state(index) == TagState::Tagged,
         state.hovered_star,
         state.group_has_rating(index, -1),
+        surface,
     )
     .map(map_item_event.with(item.path.clone()))
 }
@@ -445,7 +446,10 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         state.selected.contains(&cmp.candidate_index),
         candidate_info,
     );
-    let bottom = views::compare::bottom_bar(cmp.layout, item_controls(state, active_index));
+    let bottom = views::compare::bottom_bar(
+        cmp.layout,
+        item_controls(state, active_index, Surface::Sheet),
+    );
 
     views::compare::compose(cmp.layout, top, select_pane, candidate_pane, bottom)
 }
@@ -454,7 +458,7 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
     let item = state.media.item(p.index);
     let is_tagged = state.selected.contains(&p.index);
 
-    let item_ctrl = item_controls(state, p.index);
+    let item_ctrl = item_controls(state, p.index, Surface::Card);
 
     // Emphasis means "differs from the other frame", so with only one frame on
     // screen every field stays in the muted tone.
