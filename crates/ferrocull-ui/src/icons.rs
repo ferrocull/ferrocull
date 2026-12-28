@@ -105,12 +105,10 @@ pub(crate) fn close<'a>() -> Text<'a> {
     bootstrap::x_lg()
 }
 
-/// The reject mark: captions, filter toggle, session tally.
 pub(crate) fn reject<'a>() -> Text<'a> {
     bootstrap::x_lg()
 }
 
-/// The tag check: captions and the session tally.
 pub(crate) fn tag_check<'a>() -> Text<'a> {
     bootstrap::check_lg()
 }

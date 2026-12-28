@@ -42,13 +42,11 @@ fn position<'a, Message: 'a>(position: Option<usize>, total: usize) -> Element<'
     container(label).padding([0.0, spacing::XS]).into()
 }
 
-/// Steps to the frame before.
 fn previous<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
     let button = kit::icon(icons::nav_previous(), false).on_press(on_press);
     kit::tip(button, "Previous", tooltip::Position::Top).into()
 }
 
-/// Steps to the frame after.
 fn next<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
     let button = kit::icon(icons::nav_next(), false).on_press(on_press);
     kit::tip(button, "Next", tooltip::Position::Top).into()

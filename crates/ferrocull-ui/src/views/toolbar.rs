@@ -49,11 +49,8 @@ pub(crate) struct Toolbar<'a> {
 /// Which filters a toolbar has room for, the others being in the popover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fit {
-    /// Every filter.
     All,
-    /// The file types.
     Types,
-    /// None.
     Nothing,
 }
 

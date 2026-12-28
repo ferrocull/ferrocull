@@ -209,13 +209,11 @@ impl MediaView {
         &self.sorted_view
     }
 
-    /// Item index → burst key, for the grid (caption toggle target).
     #[must_use]
     pub(crate) fn burst_of(&self) -> &HashMap<usize, Timestamp> {
         &self.burst_of
     }
 
-    /// Burst key → members. The grid derives the burst count from the length.
     #[must_use]
     pub(crate) fn burst_map(&self) -> &HashMap<Timestamp, Vec<usize>> {
         &self.burst_map

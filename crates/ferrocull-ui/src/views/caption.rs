@@ -213,7 +213,7 @@ fn shorten(file_name: &str, most: u32) -> Option<String> {
     Some(format!("\u{2026}{tail}"))
 }
 
-/// The caption of `item` in a cell whose photograph area is `cell_width` wide.
+/// The caption of `item` in `caption_width`.
 pub(crate) fn caption(
     item: &Item,
     tag: TagState,
@@ -221,7 +221,7 @@ pub(crate) fn caption(
     is_pair: bool,
     is_hovered: bool,
     hovered_star: Option<i8>,
-    cell_width: f32,
+    caption_width: f32,
 ) -> Element<'static, Event> {
     let file_name = item
         .path
@@ -240,7 +240,7 @@ pub(crate) fn caption(
             file_name: &file_name,
             is_hovered,
         },
-        inner_width(cell_width),
+        inner_width(caption_width),
     );
 
     let paint = status::paint(tokens(), &marks, tokens().ink_on_table);
@@ -279,14 +279,14 @@ pub(crate) fn caption(
         .into()
 }
 
-/// The room for content in a caption `cell_width` wide, in tenths of a pixel.
+/// The room for content in a caption `caption_width` wide, in tenths of a pixel.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "a caption is a few hundred pixels wide, and the width is floored at zero"
 )]
-fn inner_width(cell_width: f32) -> u32 {
-    ((cell_width - 2.0 * PADDING).max(0.0) * 10.0) as u32
+fn inner_width(caption_width: f32) -> u32 {
+    ((caption_width - 2.0 * PADDING).max(0.0) * 10.0) as u32
 }
 
 fn line() -> Row<'static, Event> {
@@ -350,12 +350,7 @@ fn label_square(label: ColorLabel, ink: Color) -> Element<'static, Event> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use ferrocull_core::{
-        ColorLabel, FileCategory,
-        media::{CaptureSettings, CaptureTime, Item},
-    };
+    use ferrocull_core::{ColorLabel, media::Item};
     use iced::{Point, Rectangle, Size, advanced::layout::Node};
     use jiff::Timestamp;
 
@@ -364,7 +359,7 @@ mod tests {
         Part::{self, Burst, Label, Pair, Rating, Stars},
         TagState, caption, fit,
     };
-    use crate::{headless, theme::tokens};
+    use crate::{headless, theme::tokens, views::status::tests::item};
 
     const REJECTED: Part = Part::Mark(Mark::Rejected);
     const TAGGED: Part = Part::Mark(Mark::Tagged);
@@ -484,22 +479,9 @@ mod tests {
     }
 
     fn frame(rating: i8) -> Item {
-        let second = "2024-01-01T12:00:00Z"
-            .parse::<Timestamp>()
-            .expect("bad timestamp");
         Item {
-            path: PathBuf::from("/cards/A/DSC_0123.NEF"),
-            size: 0,
-            media_type: FileCategory::Raw,
-            capture_time: CaptureTime::new(second, 0),
-            capture_settings: CaptureSettings::default(),
-            is_ingested: true,
-            jpeg_pair: None,
-            paired: Vec::new(),
-            sidecars: Vec::new(),
-            xmp_sidecar: None,
-            rating,
             color_label: Some(ColorLabel::Yellow),
+            ..item(rating, true)
         }
     }
 

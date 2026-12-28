@@ -27,13 +27,12 @@ pub(crate) enum PaneEvent {
     ViewStateChanged(widgets::Event),
 }
 
-/// Renders the top bar with position, scroll lock and close button.
 pub(crate) fn top_bar(
     select_position: Option<usize>,
     total: usize,
     sync_zoom: bool,
 ) -> Element<'static, Message> {
-    let lock = kit::on_off(
+    let sync = kit::on_off(
         text("Sync zoom").size(kit::TEXT),
         sync_zoom,
         Some(Message::Compare(compare::Message::ToggleSyncZoom)),
@@ -42,7 +41,7 @@ pub(crate) fn top_bar(
     kit::bar(
         views::position(select_position, total),
         kit::tip(
-            lock,
+            sync,
             "Zoom and pan both frames together (L)",
             tooltip::Position::Bottom,
         ),

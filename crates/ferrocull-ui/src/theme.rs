@@ -1,7 +1,4 @@
 //! Theme system with Light/Dark mode and OS preference detection.
-//!
-//! Every surface is a true grey, so nothing tints the photographs, and amber is
-//! the only color the interface has of its own: tagged frames and ingest.
 
 use std::cell::Cell;
 
@@ -66,7 +63,6 @@ pub(crate) struct Tokens {
     /// The board behind a grid photograph and its caption, a faint neutral step
     /// from the table that holds a portrait frame and its file name together.
     pub(crate) mount: Color,
-    /// The mount under the pointer.
     pub(crate) mount_hover: Color,
     /// The mount of the focused frame, inside its ring.
     pub(crate) mount_focus: Color,
@@ -317,7 +313,7 @@ mod tests {
     use ferrocull_core::ColorLabel;
     use iced::Color;
 
-    use super::{COLOR_LABELS, colors, themes};
+    use super::{COLOR_LABELS, Tokens, colors, themes};
 
     /// HSV hue (degrees) and saturation of a color, for asserting a label's hue
     /// still matches its XMP name.
@@ -355,6 +351,67 @@ mod tests {
                 ratio >= floor,
                 "{theme}: {name} reads {ratio:.2}:1, under {floor}:1"
             );
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::unneeded_field_pattern,
+        reason = "`..` would let a new role go unchecked"
+    )]
+    fn every_surface_and_ink_is_a_true_grey() {
+        for (theme, t) in themes() {
+            let &Tokens {
+                is_light: _,
+                table,
+                mount,
+                mount_hover,
+                mount_focus,
+                sheet,
+                well,
+                control,
+                hover,
+                pressed,
+                selected,
+                selected_row,
+                floating,
+                floating_hover,
+                line,
+                field,
+                ink,
+                ink_secondary,
+                ink_on_table,
+                ink_secondary_on_table,
+                focus,
+                amber_ink: _,
+                tagged: _,
+                error: _,
+            } = t;
+            for color in [
+                table,
+                mount,
+                mount_hover,
+                mount_focus,
+                sheet,
+                well,
+                control,
+                hover,
+                pressed,
+                selected,
+                selected_row,
+                floating,
+                floating_hover,
+                line,
+                field,
+                ink,
+                ink_secondary,
+                ink_on_table,
+                ink_secondary_on_table,
+                focus,
+            ] {
+                let [r, g, b, _] = color.into_rgba8();
+                assert!(r == g && g == b, "{theme}: {color:?} is tinted");
+            }
         }
     }
 

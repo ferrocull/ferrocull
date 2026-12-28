@@ -7,11 +7,7 @@ use iced::{
 };
 use jiff::tz::TimeZone;
 
-use crate::{
-    kit,
-    messages::filters::Message,
-    theme::{Surface, spacing},
-};
+use crate::{kit, messages::filters::Message, theme::spacing};
 
 type DateCounts = BTreeMap<i16, BTreeMap<i8, BTreeMap<i8, usize>>>;
 
@@ -210,7 +206,7 @@ fn date_row(
     ]
     .spacing(spacing::XS)
     .align_y(iced::Alignment::Center);
-    kit::list_row(content, is_selected, Surface::Sheet).padding(iced::Padding {
+    kit::list_row(content, is_selected).padding(iced::Padding {
         left: LEFT + INDENT * f32::from(depth),
         right: spacing::SM,
         ..iced::Padding::ZERO

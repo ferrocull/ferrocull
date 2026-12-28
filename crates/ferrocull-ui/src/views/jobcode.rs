@@ -3,11 +3,7 @@ use iced::{
     widget::{column, text},
 };
 
-use crate::{
-    kit,
-    messages::destination::Message,
-    theme::{Surface, spacing},
-};
+use crate::{kit, messages::destination::Message, theme::spacing};
 
 pub(crate) fn jobcode_panel<'a>(current_code: &str, history: &'a [String]) -> Element<'a, Message> {
     let input = kit::field("e.g. CLIENT-001", current_code).on_input(Message::JobCodeChanged);
@@ -17,7 +13,7 @@ pub(crate) fn jobcode_panel<'a>(current_code: &str, history: &'a [String]) -> El
             let label = text(code)
                 .size(kit::TEXT)
                 .wrapping(text::Wrapping::WordOrGlyph);
-            kit::list_row(label, false, Surface::Sheet)
+            kit::list_row(label, false)
                 .on_press(Message::JobCodeSelected(code.clone()))
                 .into()
         }));

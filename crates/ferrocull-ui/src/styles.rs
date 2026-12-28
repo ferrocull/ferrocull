@@ -474,13 +474,13 @@ pub(crate) fn label_mark(label: ColorLabel, ring: Color) -> container::Style {
 /// the two corners concentric.
 pub(crate) const RING_GAP: f32 = 4.0;
 
-/// The keyboard cursor: a ring drawn in the inset around a card.
-pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
+/// An outline that keeps its room while it does not show.
+fn ring(t: &Tokens, is_shown: bool, radius: f32) -> container::Style {
     container::Style {
         border: Border {
-            radius: (radius::MOUNT + RING_GAP).into(),
+            radius: radius.into(),
             width: 2.0,
-            color: if is_focused {
+            color: if is_shown {
                 t.focus
             } else {
                 Color::TRANSPARENT
@@ -490,20 +490,14 @@ pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
     }
 }
 
+/// The keyboard cursor: a ring drawn in the inset around a card.
+pub(crate) fn focus_ring(t: &Tokens, is_focused: bool) -> container::Style {
+    ring(t, is_focused, radius::MOUNT + RING_GAP)
+}
+
 /// A compare pane, outlined while it is the active one.
 pub(crate) fn pane(t: &Tokens, is_active: bool) -> container::Style {
-    container::Style {
-        border: Border {
-            radius: radius::SHEET.into(),
-            width: 2.0,
-            color: if is_active {
-                t.focus
-            } else {
-                Color::TRANSPARENT
-            },
-        },
-        ..Default::default()
-    }
+    ring(t, is_active, radius::SHEET)
 }
 
 /// Where a photograph will be once it is decoded.

@@ -90,7 +90,6 @@ const CELL_INSET: f32 = styles::RING_GAP;
 /// Space between the mount's edge and the photograph, beside and above it. A
 /// caption starts its text on the same line.
 const MAT: f32 = caption::PADDING;
-/// Space between a photograph and its caption.
 const CAPTION_GAP: f32 = 3.0;
 const CAPTION_HEIGHT: f32 = 24.0;
 

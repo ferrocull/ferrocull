@@ -349,7 +349,6 @@ fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
     dialog(card, close, state.float_shown())
 }
 
-/// Map a rating/color/reject item event to the corresponding grid message.
 fn map_item_event(path: PathBuf, event: views::rating::ItemEvent) -> Message {
     match event {
         views::rating::ItemEvent::RatingToggled(rating) => {
@@ -596,8 +595,6 @@ fn sources_panel(state: &Ferrocull) -> Element<'_, Message> {
     )
 }
 
-/// Thumbnail grid element with all context and cache keys.
-/// Click always emits `CellClicked(path)` — modifier-dependent behavior is applied here.
 fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
     let command_held = state.modifiers.command();
     let shift_held = state.modifiers.shift();
@@ -607,13 +604,7 @@ fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
         state.media.sorted_view(),
         |idx| state.tag_state(idx),
         |idx| state.files_behind(idx),
-        |idx| {
-            state.media.burst_status(
-                idx,
-                state.config.view.ascending,
-                state.config.view.sort_order,
-            )
-        },
+        |idx| state.burst_status(idx),
         &state.loaded_thumbs,
         state.today,
         state.config.view.thumbnail_size,
@@ -776,18 +767,17 @@ fn ingest_label(tagged: usize, deletes: bool, is_running: bool) -> String {
 /// `fraction` drives the bar fill independently of the `completed`/`total`
 /// counts in the label, so byte-accurate progress can back a file-count label.
 fn progress_indicator<'a>(
-    label: Option<&str>,
     completed: usize,
     total: usize,
     fraction: f32,
     kind: styles::Progress,
 ) -> Element<'a, Message> {
-    let label_text = label.map_or_else(
-        || format!("{completed}/{total}"),
-        |l| format!("{l}: {completed}/{total}"),
-    );
+    let label = match kind {
+        styles::Progress::Ingest => format!("Ingest: {completed}/{total}"),
+        styles::Progress::Neutral => format!("{completed}/{total}"),
+    };
     row![
-        text(label_text).size(kit::SMALL).wrapping(Wrapping::None),
+        text(label).size(kit::SMALL).wrapping(Wrapping::None),
         kit::progress(fraction, kind).length(120),
     ]
     .spacing(spacing::SM)
@@ -872,7 +862,6 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
             ingest.bytes_copied as f32 / ingest.total_bytes as f32
         };
         items = items.push(progress_indicator(
-            Some("Ingest"),
             ingest.files_completed,
             ingest.total_files,
             fraction,
@@ -909,7 +898,6 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
     #[expect(clippy::cast_precision_loss, reason = "progress fraction needs float")]
     if let Some(ref thumb) = state.thumbnail_progress {
         items = items.push(progress_indicator(
-            None,
             thumb.completed,
             thumb.total,
             thumb.completed as f32 / thumb.total as f32,
@@ -1045,7 +1033,6 @@ mod tests {
         }
     }
 
-    /// Each empty grid offers the one thing that fills it.
     #[test]
     fn an_empty_grid_offers_the_way_on() {
         let dir = tempfile::tempdir().unwrap();

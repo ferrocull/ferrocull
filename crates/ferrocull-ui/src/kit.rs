@@ -388,14 +388,13 @@ pub(crate) fn field_with_menu<'a, Message: Clone + 'a>(
 pub(crate) fn list_row<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     selected: bool,
-    surface: Surface,
 ) -> Button<'a, Message> {
     // The empty space holds a row of one line to the full height.
     let content = row![content.into(), Space::new().height(height::ROW)].align_y(Center);
     iced_button(content)
         .width(Fill)
         .padding([0.0, spacing::SM])
-        .style(move |_, status| styles::list_row(tokens_on(surface), selected, status))
+        .style(move |_, status| styles::list_row(tokens(), selected, status))
 }
 
 /// The small button that folds and unfolds an entry of a tree.
@@ -462,7 +461,6 @@ pub(crate) fn progress<'a>(fraction: f32, kind: styles::Progress) -> iced::widge
         .style(move |_| styles::progress(tokens(), kind))
 }
 
-/// A slider over `range`.
 pub(crate) fn slide<'a, Message: Clone + 'a>(
     range: std::ops::RangeInclusive<u32>,
     value: u32,
