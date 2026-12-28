@@ -98,7 +98,7 @@ pub(super) fn shortcuts_overlay(shown: f32) -> Element<'static, Message> {
             shortcut_row(&["H", "V"], "Compare side-by-side / stacked"),
             shortcut_row(&["G"], "Promote candidate"),
             shortcut_row(&["O"], "Exit compare"),
-            shortcut_row(&["L"], "Sync zoom"),
+            shortcut_row(&["L"], "Lock scrolling"),
             shortcut_row(&["Z"], "Reset zoom"),
             shortcut_row(&["I"], "Show / hide the info strip"),
             shortcut_row(&["Tab"], "Switch active pane"),

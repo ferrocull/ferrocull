@@ -33,7 +33,7 @@ pub(crate) fn top_bar(
     sync_zoom: bool,
 ) -> Element<'static, Message> {
     let sync = kit::on_off(
-        text("Sync zoom").size(kit::TEXT),
+        text("Lock scrolling").size(kit::TEXT),
         sync_zoom,
         Some(Message::Compare(compare::Message::ToggleSyncZoom)),
     );
