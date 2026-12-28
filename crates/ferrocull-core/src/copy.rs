@@ -450,10 +450,33 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let [src, dest, backup] = ["src", "dest", "backup"].map(|name| dir.path().join(name));
 
-        copy_with_checksum(&src, &dest, slice::from_ref(&backup), |_| {})
+        let error = copy_with_checksum(&src, &dest, slice::from_ref(&backup), |_| {})
             .expect_err("a missing source was copied");
 
+        assert!(
+            matches!(&error, Error::Read { src: path, .. } if *path == src),
+            "{error}"
+        );
         assert!(!dest.exists() && !backup.exists(), "empty copy left");
+    }
+
+    /// Linux opens a directory and refuses to read it, as a failing card does
+    /// with a file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_source_that_fails_while_read_is_not_blamed_on_the_destination() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let [src, dest] = ["src", "dest"].map(|name| dir.path().join(name));
+        fs::create_dir(&src).expect("failed to create source");
+
+        let error = copy_with_checksum(&src, &dest, &[], |_| {})
+            .expect_err("an unreadable source was copied");
+
+        assert!(
+            matches!(&error, Error::Read { src: path, .. } if *path == src),
+            "{error}"
+        );
+        assert!(!dest.exists(), "empty copy left");
     }
 
     #[test]
