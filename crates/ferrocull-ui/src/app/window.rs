@@ -306,11 +306,11 @@ pub(super) fn dialog_header<'a>(
     .into()
 }
 
-/// The files the last ingest could not copy, each with its reason, and a retry
-/// for exactly those files.
+/// The files the last ingest could not copy and that are still to be ingested,
+/// each with its reason, and a retry for exactly those files.
 fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
     let close = Message::Destination(destination_msg::Message::ToggleIngestFailures);
-    let rows = state.last_ingest_failures.iter().map(|failure| {
+    let rows = state.failures_to_retry().map(|failure| {
         let name = failure
             .source
             .file_name()
@@ -333,7 +333,7 @@ fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
         Message::Destination(destination_msg::Message::RetryFailedIngest),
     ));
 
-    let failed = file_count(state.last_ingest_failures.len());
+    let failed = file_count(state.failures_to_retry().count());
     let card = column![
         dialog_header(format!("{failed} not ingested"), close.clone()),
         kit::note("Still tagged. Fix the cause, then try again."),
@@ -870,8 +870,9 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
         ));
     }
 
-    if !state.last_ingest_failures.is_empty() && state.ingest_progress.is_none() {
-        let failed = file_count(state.last_ingest_failures.len());
+    let failures = state.failures_to_retry().count();
+    if failures > 0 && state.ingest_progress.is_none() {
+        let failed = file_count(failures);
         let label = format!("{failed} failed to ingest, show details");
         items = items.push(
             kit::quiet_in(
@@ -950,16 +951,16 @@ fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
-    use iced::{Point, Size};
+    use iced::{Point, Size, widget::text};
 
     use super::{
-        MIN_GRID_WIDTH, MIN_SIZE, files_shown, ingest_label, middle, nothing_to_show,
-        open_panel_widths, panel_widths,
+        MIN_GRID_WIDTH, MIN_SIZE, files_shown, ingest_footer, ingest_label, middle,
+        nothing_to_show, open_panel_widths, panel_widths,
     };
     use crate::{
         app::{dispatch, tests::app},
-        headless,
-        messages::{Message, Panel, filters, sources},
+        headless, kit,
+        messages::{Message, Panel, filters, grid, sources},
     };
 
     #[test]
@@ -978,6 +979,41 @@ mod tests {
         );
         assert_eq!(ingest_label(3, true, true), "Ingesting\u{2026}");
         assert!(ingest_label(0, true, false).starts_with("Tag"));
+    }
+
+    /// A panel squeezed by the other one gets narrower than a drag allows.
+    #[test]
+    fn the_ingest_button_shows_its_whole_label_at_any_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        drop(dispatch(&mut state, Message::Grid(grid::Message::TagAll)));
+        state.delete_after_ingest = true;
+        let renderer = headless::renderer();
+        let mut heights = std::collections::BTreeSet::new();
+        for width in 80..=600_u16 {
+            let available = Size::new(f32::from(width), 500.0);
+            let footer = headless::lay_out(&renderer, ingest_footer(&state), available);
+            let button = footer.children().last().expect("a footer without a button");
+            let placed = button.children()[0].bounds();
+            let label = text(ingest_label(3, true, false))
+                .size(kit::TEXT)
+                .font(crate::fonts::SANS_SEMIBOLD);
+            let whole = headless::lay_out::<Message>(
+                &renderer,
+                label,
+                Size::new(placed.width, f32::INFINITY),
+            );
+            let button = button.bounds();
+            assert!(
+                whole.bounds().height <= button.height,
+                "the label is cut off at {width}"
+            );
+            assert!(button.y + button.height <= footer.bounds().height + 0.01);
+            #[expect(clippy::cast_possible_truncation, reason = "a small height")]
+            heights.insert(button.height.round() as i32);
+        }
+        assert_eq!(heights.first(), Some(&28), "one line");
+        assert!(heights.len() > 1, "the label never wrapped");
     }
 
     #[test]

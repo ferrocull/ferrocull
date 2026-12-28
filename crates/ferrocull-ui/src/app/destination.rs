@@ -284,14 +284,24 @@ impl Ferrocull {
         self.start_ingest_for(&files)
     }
 
-    /// Re-run ingest for exactly the files that failed last time.
+    /// The files that failed last time and are still to be ingested. Untagging or
+    /// rejecting one takes it out, and tagging it again brings it back. One that
+    /// is no longer loaded stays, so its failure does not go unseen.
+    pub(super) fn failures_to_retry(&self) -> impl Iterator<Item = &FailureInfo> {
+        self.last_ingest_failures.iter().filter(|failure| {
+            self.media
+                .index_of(&failure.source)
+                .is_none_or(|idx| self.selected.contains(&idx))
+        })
+    }
+
+    /// Re-run ingest for exactly the files of [`Self::failures_to_retry`].
     fn handle_retry_failed_ingest(&mut self) -> Task<Message> {
-        let total = self.last_ingest_failures.len();
+        let total = self.failures_to_retry().count();
         // filter_map, not map+expect: a rescan between failure and retry can
         // legitimately drop failed sources from the loaded set.
         let files: Vec<(usize, Option<String>)> = self
-            .last_ingest_failures
-            .iter()
+            .failures_to_retry()
             .filter_map(|failure| {
                 self.media
                     .index_of(&failure.source)
@@ -507,10 +517,10 @@ mod tests {
 
     use super::{
         super::{StatusMessage, dispatch, tests::app},
-        Cell, FileCategory, Item, Message, PathBuf, Pattern, failure_reason, item_to_media_file,
-        results_to_ingest_result,
+        Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, PathBuf, Pattern,
+        failure_reason, item_to_media_file, results_to_ingest_result,
     };
-    use crate::messages::{filters, grid};
+    use crate::messages::{destination, filters, grid};
 
     /// The reason names the side that failed: a pulled card and a full disk are
     /// fixed in different places.
@@ -564,6 +574,48 @@ mod tests {
         );
         assert!(!reason.to_lowercase().contains("backup"), "{reason}");
         assert_eq!(reason.lines().count(), 1, "{reason}");
+    }
+
+    /// `d` and `e` failed, and so did `gone`, which is no longer loaded.
+    #[test]
+    fn a_retry_takes_only_the_failed_files_still_tagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let paths = ["/src/d.CR3", "/src/e.CR3", "/src/gone.CR3"].map(PathBuf::from);
+        let [d, e, gone] = &paths;
+        for (path, second) in [(d, 180), (e, 240)] {
+            let failed = Item {
+                path: path.clone(),
+                capture_time: CaptureTime::new(Timestamp::from_second(second).unwrap(), 0),
+                ..item(CaptureSettings::default())
+            };
+            state.media.insert(failed, &state.config.params());
+        }
+        drop(dispatch(&mut state, Message::Grid(grid::Message::TagAll)));
+        state.last_ingest_failures = paths
+            .iter()
+            .map(|source| FailureInfo {
+                source: source.clone(),
+                error: String::from("error"),
+                rendered_dest: None,
+            })
+            .collect();
+        let to_retry = |shown: &Ferrocull| -> Vec<PathBuf> {
+            let failures = shown.failures_to_retry();
+            failures.map(|failure| failure.source.clone()).collect()
+        };
+
+        let reject = Message::Grid(grid::Message::RejectFile(d.clone()));
+        drop(dispatch(&mut state, reject.clone()));
+        assert_eq!(to_retry(&state), [e.clone(), gone.clone()]);
+        drop(dispatch(&mut state, Message::Grid(grid::Message::Undo)));
+        assert_eq!(to_retry(&state), paths);
+
+        drop(dispatch(&mut state, reject));
+        let retry = Message::Destination(destination::Message::RetryFailedIngest);
+        drop(dispatch(&mut state, retry));
+        let progress = state.ingest_progress.expect("the retry did not start");
+        assert_eq!(progress.total_files, 1);
     }
 
     #[test]
