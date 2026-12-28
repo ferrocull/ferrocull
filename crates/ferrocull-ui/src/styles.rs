@@ -659,9 +659,10 @@ mod tests {
         for (theme, t) in themes() {
             for (ink, caption) in [
                 (t.ink, t.tagged),
-                (t.ink_on_table, t.mount),
+                (t.ink_on_table, t.mount_hover),
                 (t.ink_on_table, t.mount_focus),
-                (t.ink_secondary_on_table, t.mount),
+                (t.ink_secondary_on_table, t.mount_hover),
+                (t.ink_secondary_on_table, t.mount_focus),
             ] {
                 for status in [Status::Hovered, Status::Pressed] {
                     let Some(Background::Color(step)) = caption_button(ink, status).background

@@ -161,7 +161,7 @@ Controls on dark glass step up with it: the hover color becomes their resting fi
 | Ink | #EDEDED | #1D1D1D |
 | Secondary ink | #B0B0B0 | #555555 |
 | Ink on the table | #D6D6D6 | #262626 |
-| Secondary ink on the table | #A6A6A6 | #484848 |
+| Secondary ink on the table | #B4B4B4 | #484848 |
 
 ### State
 
