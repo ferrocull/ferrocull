@@ -393,6 +393,17 @@ impl Ferrocull {
             };
             sender.send(snapshot(&tracker)).await;
 
+            // The dialog leaves out what only helps a diagnosis, such as the
+            // system's error code. Debug, because an XMP error's text omits its
+            // cause.
+            for failure in results.iter().filter_map(|result| result.as_ref().err()) {
+                tracing::warn!(
+                    source = %failure.source.display(),
+                    destination = %failure.destination.display(),
+                    error = ?failure.error,
+                    "file not ingested"
+                );
+            }
             results_to_ingest_result(results)
         });
 
@@ -547,7 +558,11 @@ mod tests {
             backup_failures: vec![unreadable(), unreadable()],
         })]);
         let reason = &result.failures[0].error;
-        assert!(!reason.contains("Backup"), "{reason}");
+        assert!(
+            reason.starts_with("Could not read /cards/A/IMG_1234.JPG: "),
+            "{reason}"
+        );
+        assert!(!reason.to_lowercase().contains("backup"), "{reason}");
         assert_eq!(reason.lines().count(), 1, "{reason}");
     }
 
