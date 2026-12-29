@@ -626,12 +626,12 @@ fn an_extra_that_meets_another_file_is_reported_until_that_file_is_gone() {
             assert_eq!([path, named], [&existing, &existing], "{name}, {attempt}");
             assert!(!success.source_deleted, "{name}, {attempt}");
             assert!(fx.source().exists(), "{name}, {attempt}");
-            for (path, contents) in [
+            for (file, contents) in [
                 (&extra, b"from the card".as_slice()),
                 (&existing, b"another file"),
                 (&backup, b"from the card"),
             ] {
-                assert_eq!(fs::read(path).expect("file missing"), contents, "{attempt}");
+                assert_eq!(fs::read(file).expect("file missing"), contents, "{attempt}");
             }
         }
 
