@@ -343,6 +343,7 @@ pub(crate) struct IngestResult {
 pub(crate) struct PostIngest {
     pub enabled_hooks: Vec<Hook>,
     pub dest_dir: PathBuf,
+    pub videos_dest_dir: PathBuf,
 }
 
 #[derive(Debug, Clone)]
