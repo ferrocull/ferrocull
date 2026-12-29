@@ -124,11 +124,11 @@ pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message>
             state.arrivals_window = ArrivalsWindow::Untag.only_during_scan(state.scan_in_flight());
         }
         grid::Message::RejectFile(path) => state.toggle_rating(&path, -1),
-        grid::Message::BurstToggled(key) => {
-            // The card can still be shown after its burst broke up or took
-            // another key, and the badge that was clicked is gone then.
-            if let Some(members) = state.media.burst_map().get(&key) {
-                let target = members[0];
+        grid::Message::BurstToggled(idx, key) => {
+            // The card can still be shown after it left the burst it was drawn
+            // in, and the badge that was clicked is gone then.
+            if state.media.burst_of().get(&idx) == Some(&key) {
+                let target = state.media.burst_map()[&key][0];
                 return state.toggle_burst(key, target);
             }
         }
@@ -1967,7 +1967,6 @@ mod tests {
         assert_eq!(state.focused_ordinal_in_view(200.0), Some(1), "after");
     }
 
-    /// Handles `event` as the grid reports it, with these modifiers held.
     fn on_grid(state: &mut Ferrocull, event: Event, shift: bool, command: bool) {
         send(state, grid_message(event, shift, command));
     }
@@ -2061,19 +2060,67 @@ mod tests {
         }
     }
 
+    /// Rejecting `s` splits the burst: `p`, `q` and `r` keep its key, and `t` is
+    /// left on its own.
+    #[test]
+    fn a_click_on_the_badge_of_a_card_just_split_off_leaves_the_burst_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for (name, second) in [("p", 200), ("q", 201), ("r", 202), ("s", 203), ("t", 204)] {
+            add_frame(&mut state, name, second);
+        }
+        hide_rejected(&mut state);
+        state.focused_index = state.media.index_of(&path("p"));
+        send(&mut state, grid::Message::ToggleFocusedBurst);
+        let split_off = state.media.index_of(&path("t")).unwrap();
+        let key = state.media.burst_of()[&split_off];
+
+        send(&mut state, grid::Message::RejectFile(path("s")));
+        assert!(state.media.is_visible(split_off));
+        assert_eq!(state.media.burst_map()[&key].len(), 3);
+        let badge = Event::BurstToggle(split_off, key);
+        on_grid(&mut state, badge, false, false);
+        assert!(state.media.is_burst_expanded(key));
+    }
+
+    #[test]
+    fn a_click_on_the_badge_of_a_card_just_rejected_leaves_its_burst_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        add_frame(&mut state, "f", 120);
+        hide_rejected(&mut state);
+        let key = state.media.burst_of()[&REPRESENTATIVE];
+        let badge = |idx| Event::BurstToggle(idx, key);
+
+        on_grid(&mut state, badge(REPRESENTATIVE), false, false);
+        assert!(state.media.is_burst_expanded(key), "a badge still shown");
+
+        let rejected = REPRESENTATIVE + 1;
+        send(&mut state, grid::Message::RejectFile(path("d")));
+        assert!(!state.media.is_visible(rejected));
+        on_grid(&mut state, badge(rejected), false, false);
+        assert!(state.media.is_burst_expanded(key), "a badge that has gone");
+    }
+
     #[tokio::test]
     async fn a_click_on_a_card_still_shown_acts_on_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
-        state.focused_index = Some(0);
-        for (_, event, shift, command) in card_clicks(&state, 1) {
+        for (name, event, shift, command) in card_clicks(&state, 1) {
+            state.focused_index = Some(0);
             on_grid(&mut state, event, shift, command);
+            let focus = state.focused_index;
+            let when = format!("after a {name}");
+            match name {
+                "Shift+click" => assert_tagged(&state, &["a", "b"], &when),
+                "click" => assert_eq!(focus, Some(1), "{when}"),
+                // The tag the Shift+click left comes off again.
+                "Ctrl+click" => assert_tagged(&state, &["a"], &when),
+                "double click" => assert!(matches!(state.view_mode, ViewMode::Preview(_))),
+                "star" => assert_eq!(state.media.item(1).rating, 3),
+                _ => unreachable!("no expectation for a {name}"),
+            }
         }
-        assert_focus(&state, Some("b"), "after the clicks");
-        // Shift+click tagged both, and Ctrl+click took the tag off `b` again.
-        assert_tagged(&state, &["a"], "after the clicks");
-        assert_eq!(state.media.item(1).rating, 3);
-        assert!(matches!(state.view_mode, ViewMode::Preview(_)));
     }
 
     #[test]

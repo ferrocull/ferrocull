@@ -94,7 +94,8 @@ pub(crate) mod grid {
         UntagAll,
         /// `X` key or reject button: toggles like [`Self::RatingToggled`].
         RejectFile(PathBuf),
-        BurstToggled(Timestamp),
+        /// Click on the burst badge of this item's card.
+        BurstToggled(usize, Timestamp),
         /// Item the cursor sits over in the grid, `None` over no card.
         ThumbnailHover(Option<usize>),
         StarHover(Option<i8>),

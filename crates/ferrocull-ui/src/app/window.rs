@@ -623,7 +623,6 @@ fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
     .map(move |event| Message::Grid(grid_message(event, shift_held, command_held)))
 }
 
-/// What an event in the grid asks for, with the modifiers held at the time.
 pub(super) fn grid_message(
     event: views::thumbnails::Event,
     shift_held: bool,
@@ -646,7 +645,7 @@ pub(super) fn grid_message(
         Event::RatingToggled(idx, path, rating) => {
             (idx, grid_msg::Message::RatingToggled(path, rating))
         }
-        Event::BurstToggle(idx, key) => (idx, grid_msg::Message::BurstToggled(key)),
+        Event::BurstToggle(idx, key) => (idx, grid_msg::Message::BurstToggled(idx, key)),
         Event::Hover(idx) => return grid_msg::Message::ThumbnailHover(idx),
         Event::StarHover(star) => return grid_msg::Message::StarHover(star),
         Event::Wheel(delta) => return grid_msg::Message::Wheel(delta),
