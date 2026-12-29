@@ -5,9 +5,9 @@
 //! uncaptured), publish a message and
 //! capture it, notify with a message and let the event travel on untouched, take
 //! the keyboard from what the child holds before the child sees the event, offer a
-//! message for what the child leaves alone, or let the event act only as the first
-//! press on the view.
-//! A message, however sent, answers only an uncaptured event, so two
+//! message for what the child leaves alone, or rule on the event as one of the presses
+//! on the view.
+//! A message, but the one of a late press, answers only an uncaptured event, so two
 //! gates over the same spot never both answer one notch; a dropped event is held
 //! back whether or not something else has already captured it. A notification
 //! reports the state the event leaves behind rather than acting on it, which is
@@ -47,20 +47,14 @@ pub(crate) enum Verdict<Message> {
     Offer(Message),
     /// Forward the press, a left press or a touch after taking the keys from what is
     /// inside. The view has answered one if `in_play`, or if a control that had the
-    /// keys saw it. A later press is captured and kept from the wrapped widget if
-    /// it `waits`. Otherwise it is forwarded and publishes `late`, and what the first
-    /// one did to the keys stays.
+    /// keys saw it. A press after that takes no keys. If it `waits` it is captured
+    /// and kept from the wrapped widget, otherwise it is forwarded and publishes
+    /// `late`.
     OnePress {
         in_play: bool,
         waits: bool,
         late: Option<Message>,
     },
-}
-
-/// Whether the application hears of `event` as a key pressed.
-pub(crate) fn is_key_press(event: &iced::Event) -> bool {
-    matches!(event, iced::Event::Keyboard(press @ keyboard::Event::KeyPressed { .. })
-        if key_message(press.clone()).is_some())
 }
 
 /// Whether `event` gives a text field it lands on the keys. No other press does.
@@ -138,7 +132,8 @@ pub(crate) fn keyboard_shield<'a, Message>(
 }
 
 /// Let a left press or a touch take the keys from every control and text field in
-/// `content`, whatever it lands on, and hold back the keys that arrive with a press
+/// `content`, whatever it lands on, at once or by `ControlsReleased` if a control
+/// answered a press before it, and hold back the keys that arrive with a press
 /// the controls answered: any where a menu or a dialog `is_open`, elsewhere a key
 /// that finds one of them with the keys, or one that `is_step`, which gives one the
 /// keys. Where the `pointer_waits`, a press of it is held back too.
@@ -154,8 +149,8 @@ pub(crate) fn one_press<'a>(
     is_step: impl Fn(&Key, Modifiers) -> bool + 'a,
 ) -> EventGate<'a, Message> {
     EventGate::new(content, move |event, _cursor, _bounds| match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-            if is_key_press(event) =>
+        iced::Event::Keyboard(press @ keyboard::Event::KeyPressed { key, modifiers, .. })
+            if key_message(press.clone()).is_some() =>
         {
             Verdict::OnePress {
                 in_play: is_open || is_step(key, *modifiers),
@@ -173,17 +168,29 @@ pub(crate) fn one_press<'a>(
     })
 }
 
-/// Send the application every key that `content` leaves alone.
+/// Send the application every key that `content` leaves alone, but Enter and Space
+/// while a menu `is_open`: those are for its button, beneath it.
 ///
 /// A subscription would bring them a turn later than what a press of the pointer
-/// publishes, so a click made after a key would act before it.
-pub(crate) fn offer_keys<'a>(content: impl Into<Element<'a, Message>>) -> EventGate<'a, Message> {
-    EventGate::new(content, |event, _cursor, _bounds| {
-        let message = match event {
-            iced::Event::Keyboard(event) => key_message(event.clone()),
-            _ => None,
-        };
-        message.map_or(Verdict::Pass, Verdict::Offer)
+/// publishes, so a click made after a key would act before it. For the same reason a
+/// menu sends its own: iced hands it every event before the view beneath sees one.
+pub(crate) fn offer_keys<'a>(
+    content: impl Into<Element<'a, Message>>,
+    is_open: bool,
+) -> EventGate<'a, Message> {
+    EventGate::new(content, move |event, _cursor, _bounds| match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Enter | Named::Space),
+            ..
+        }) if is_open => Verdict::Pass,
+        // Widgets beneath a menu keep track of it too.
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(held)) => {
+            Verdict::Notify(Message::ModifiersChanged(*held))
+        }
+        iced::Event::Keyboard(event) => {
+            key_message(event.clone()).map_or(Verdict::Pass, Verdict::Offer)
+        }
+        _ => Verdict::Pass,
     })
 }
 

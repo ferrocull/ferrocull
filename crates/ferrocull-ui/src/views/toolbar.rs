@@ -97,7 +97,8 @@ impl<'a> Toolbar<'a> {
                 leading =
                     leading.push(file_types(self.view.filter_mode, place).map(Message::Filters));
             }
-            if fit == Fit::All {
+            // The open Filter menu keeps its button.
+            if fit == Fit::All && self.popover != Some(Popover::Filter) {
                 leading = leading
                     .push(rating_filter(self.ratings, place).map(Message::Filters))
                     .push(label_filter(self.labels, place).map(Message::Filters))
@@ -180,13 +181,15 @@ impl<'a> Toolbar<'a> {
                 .id(MENU_ID)
                 .width(MENU_WIDTH);
             let glass = kit::glass(Pane::Popover, content).shown(self.shown);
-            widgets::one_press(glass, true, false, |_, _| false).into()
+            let glass = widgets::one_press(glass, true, false, |_, _| false);
+            widgets::offer_keys(glass, true).into()
         });
         let place = if is_open { Place::OpenMenu } else { Place::Bar };
+        let on_press = Message::PopoverShown((!is_open).then_some(which));
         widgets::Popover::new(
-            kit::stop(button, Some(Message::PopoverToggled(which)), place),
+            kit::stop(button, Some(on_press), place),
             surface,
-            Message::PopoverDismissed,
+            Message::PopoverShown(None),
         )
         .into()
     }
@@ -513,7 +516,7 @@ mod tests {
             sent.extend(filters);
             sent.extend(
                 [
-                    "PopoverToggled(View)",
+                    "PopoverShown(Some(View))",
                     "Settings(Open)",
                     "TogglePanel(Right)",
                 ]
@@ -522,7 +525,7 @@ mod tests {
             sent
         };
         let types = || FILE_TYPES_SENT.map(String::from).to_vec();
-        let menu = || vec!["PopoverToggled(Filter)".to_owned()];
+        let menu = || vec!["PopoverShown(Some(Filter))".to_owned()];
         for (fit, expected) in [
             (Fit::All, [types(), other_filters_sent()].concat()),
             (Fit::Types, [types(), menu()].concat()),
@@ -602,6 +605,9 @@ mod tests {
             Size::new(100.0, height::CONTROL),
             iced::Point::new(20.0, 14.0),
         );
-        assert!(matches!(sent[..], [Message::PopoverToggled(Popover::View)]));
+        assert!(matches!(
+            sent[..],
+            [Message::PopoverShown(Some(Popover::View))]
+        ));
     }
 }

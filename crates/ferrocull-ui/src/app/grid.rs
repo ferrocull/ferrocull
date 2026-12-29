@@ -69,8 +69,8 @@ fn count_echo(tag: bool, n: usize) -> String {
 pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message> {
     match msg {
         // A click that reached the card along with the key that opened a view or a
-        // menu over it.
-        grid::Message::OnCard(..) if state.is_grid_covered() || state.popover.is_some() => {}
+        // dialog over it.
+        grid::Message::OnCard(..) if state.is_grid_covered() => {}
         grid::Message::OnCard(idx, message) => {
             // iced builds a click from the grid it drew last and handles it
             // after the messages already waiting, which can hide the card.

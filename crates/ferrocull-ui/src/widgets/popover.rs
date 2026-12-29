@@ -12,8 +12,6 @@ use iced::{
     touch,
 };
 
-use super::is_key_press;
-
 /// Space between the control and the surface: past the edge of the bar the
 /// control sits in.
 const DROP: f32 = 14.0;
@@ -174,7 +172,6 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popover<'_, Message> {
             surface,
             tree: &mut tree.children[1],
             on_dismiss: &self.on_dismiss,
-            lets_by: false,
         })))
     }
 }
@@ -190,10 +187,6 @@ struct Overlay<'a, 'b, Message> {
     surface: &'b mut Element<'a, Message>,
     tree: &'b mut Tree,
     on_dismiss: &'b Message,
-    /// Whether a press outside is for what lies beneath: the surface is dismissed
-    /// already, or a key that arrived with the press is yet to act there, and the
-    /// application dismisses the surface after it.
-    lets_by: bool,
 }
 
 impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Overlay<'_, '_, Message> {
@@ -231,7 +224,6 @@ impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Overlay<'_, 
         self.surface.as_widget_mut().update(
             self.tree, event, layout, cursor, renderer, clipboard, shell, &bounds,
         );
-        self.lets_by |= is_key_press(event) && !shell.is_event_captured();
         let is_press = matches!(
             event,
             Event::Mouse(mouse::Event::ButtonPressed(_))
@@ -239,11 +231,7 @@ impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Overlay<'_, 
         );
         if is_press && !shell.is_event_captured() {
             if !cursor.is_over(bounds) {
-                if self.lets_by {
-                    return;
-                }
                 shell.publish(self.on_dismiss.clone());
-                self.lets_by = true;
             }
             shell.capture_event();
         }

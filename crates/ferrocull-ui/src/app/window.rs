@@ -133,9 +133,9 @@ pub(super) fn view(state: &Ferrocull) -> Element<'_, Message> {
         root = root.push(overlay);
     }
     let in_dialog = state.modal.is_some();
-    // A key that an open menu has left alone counts too.
-    let is_step = |key: &_, held| state.popover.is_some() || state.step(key, held).is_some();
-    offer_keys(one_press(root, in_dialog, in_dialog, is_step)).into()
+    let is_step = |key: &_, held| state.step(key, held).is_some();
+    let root = one_press(root, in_dialog, in_dialog, is_step);
+    offer_keys(root, state.popover.is_some()).into()
 }
 
 /// The grid with its two bars floating over it.

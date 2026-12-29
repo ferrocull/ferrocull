@@ -1087,19 +1087,12 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             reveal.set(!reveal.is_shown(), now, reduced);
             Task::none()
         }
-        Message::PopoverToggled(popover) => {
-            state.popover = (state.popover != Some(popover)).then_some(popover);
-            Task::none()
-        }
-        Message::PopoverDismissed => {
-            state.popover = None;
+        Message::PopoverShown(popover) => {
+            state.popover = popover;
             Task::none()
         }
         Message::ControlsReleased => {
-            // As at any press beside a menu, its button keeps the keys.
-            if state.popover.take().is_some() {
-                return Task::none();
-            }
+            state.popover = None;
             operate(scope(window::BARS_ID.into(), unfocus()))
         }
         Message::PanelResized(panel, width) => {
@@ -1252,7 +1245,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
         }
         Message::WindowResized(size) => {
             state.window_size = size;
-            // The toolbar may no longer have the button this opened from.
+            // The menu would no longer be where it opened.
             state.popover = None;
             Task::none()
         }
@@ -1390,7 +1383,10 @@ mod tests {
             Message::Settings(settings::Message::Open),
             Message::WindowResized(Size::new(1600.0, 900.0)),
         ] {
-            drop(update(&mut state, Message::PopoverToggled(Popover::Filter)));
+            drop(update(
+                &mut state,
+                Message::PopoverShown(Some(Popover::Filter)),
+            ));
             assert_eq!(state.popover, Some(Popover::Filter));
             drop(update(&mut state, leaving.clone()));
             assert_eq!(state.popover, None, "after {leaving:?}");
@@ -1784,7 +1780,7 @@ mod tests {
         app.send(press.clone(), Some(Point::new(700.0, 500.0)));
         assert!(!app.has_keys());
 
-        app.run(vec![Message::PopoverToggled(Popover::View)]);
+        app.run(vec![Message::PopoverShown(Some(Popover::View))]);
         app.press(&[Named::ArrowDown, Named::ArrowDown]);
         assert!(app.has_keys());
         app.send(press, HEADING);
@@ -1916,6 +1912,31 @@ mod tests {
         Event::Mouse(mouse::Event::ButtonPressed(button))
     }
 
+    /// Where on the toolbar a click makes `is_found` hold.
+    fn on_the_toolbar(start: impl Fn() -> Driven, is_found: impl Fn(&Driven) -> bool) -> Point {
+        let points = (0..1400_u16)
+            .step_by(20)
+            .map(|x| Point::new(x.into(), 32.0));
+        let mut found = points.filter(|&at| {
+            let mut app = start();
+            app.send_together(&[button(mouse::Button::Left), release()], Some(at));
+            is_found(&app)
+        });
+        found.next().expect("nothing on the toolbar does it")
+    }
+
+    fn release() -> Event {
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    fn tap(position: Point) -> Vec<Event> {
+        let id = touch::Finger(0);
+        vec![
+            Event::Touch(touch::Event::FingerPressed { id, position }),
+            Event::Touch(touch::Event::FingerLifted { id, position }),
+        ]
+    }
+
     /// The photograph `a` in focus, and the ring moved on by `tabs`.
     fn on_the_bars(dir: &tempfile::TempDir, tabs: usize) -> Driven {
         let mut app = Driven::new(dir, WINDOW);
@@ -1954,20 +1975,21 @@ mod tests {
     /// What `sent` does to the controls. The rest shows on the screen, and a click
     /// made late sends more than a slow one.
     fn act(mut sent: Vec<String>) -> Vec<String> {
-        let shows = ["PopoverDismissed", "ControlsReleased", "Grid("];
+        let shows = ["PopoverShown(None)", "ControlsReleased", "Grid("];
         sent.retain(|sent| !shows.iter().any(|shown| sent.starts_with(shown)));
         sent
     }
 
     /// Two of the `presses`, for every pair of them, on what `start` gives. In turns
     /// that follow each other they do what they do when made slowly. In one turn
-    /// they do too, or the first alone acts, but no press of the pointer beside a
-    /// menu or on the photographs is lost.
+    /// they do too, or the first alone acts. Two rules hold for the pointer: a press
+    /// beside an open menu closes it, and one on the photographs, not made slowly,
+    /// still gives `b` the focus.
     #[track_caller]
     fn assert_pairs(start: impl Fn() -> Driven, presses: &[(Event, Option<Point>)]) {
         for (first, at) in presses {
             let mut alone = start();
-            let on_dialog = alone.state.modal.is_some();
+            let (on_dialog, on_menu) = (alone.state.modal.is_some(), alone.state.popover.is_some());
             let sent_alone = alone.send_together(std::slice::from_ref(first), *at);
             let shown_alone = alone.shown();
             for (second, then_at) in presses {
@@ -1987,10 +2009,17 @@ mod tests {
                 let mut together = start();
                 let sent = together.turn(&pair, at.or(*then_at));
                 let got = (act(sent), together.shown());
-                let is_lost_click = matches!(second, Event::Mouse(_)) && !on_dialog;
+                let is_click = matches!(second, Event::Mouse(_));
+                if is_click && on_menu {
+                    assert_eq!(together.state.popover, None, "{pair:?} in one turn");
+                }
+                let is_first_alone = if is_click && !on_dialog && !on_menu {
+                    got.0 == act(sent_alone.clone()) && together.state.focused_index == Some(1)
+                } else {
+                    got == (act(sent_alone.clone()), shown_alone.clone())
+                };
                 assert!(
-                    got == (act(sent_slow), shown_slow)
-                        || !is_lost_click && got == (act(sent_alone.clone()), shown_alone.clone()),
+                    got == (act(sent_slow), shown_slow) || is_first_alone,
                     "{pair:?} in one turn: {got:?}"
                 );
             }
@@ -2041,7 +2070,7 @@ mod tests {
         assert_pairs(on_a_choice, &presses());
         let by_pointer = || {
             let mut app = on_the_bars(&dir, 0);
-            app.run(vec![Message::PopoverToggled(Popover::View)]);
+            app.run(vec![Message::PopoverShown(Some(Popover::View))]);
             app
         };
         assert_pairs(by_pointer, &presses());
@@ -2136,11 +2165,13 @@ mod tests {
         let click = button(mouse::Button::Left);
         let keys = [Named::Tab, Named::Escape, Named::Enter].map(headless::key_press);
         for key in keys.into_iter().chain([letter("t")]) {
-            let mut app = on_the_bars(&dir, 1);
-            app.send_together(&[key.clone(), click.clone()], ON_B);
-            assert!(!app.has_keys(), "{key:?} left a ring");
-            app.send(letter("3"), None);
-            assert_eq!(app.state.media.item(1).rating, 3, "{key:?}");
+            for press in [vec![click.clone()], tap(ON_B.unwrap())] {
+                let mut app = on_the_bars(&dir, 1);
+                app.send_together(&[vec![key.clone()], press.clone()].concat(), ON_B);
+                assert!(!app.has_keys(), "{key:?} left a ring");
+                app.send(letter("3"), None);
+                assert_eq!(app.state.media.item(1).rating, 3, "{key:?}, {press:?}");
+            }
 
             let mut typing = on_the_bars(&dir, 1);
             typing.state.ingest_panel = Reveal::new(true, motion::PANEL);
@@ -2150,6 +2181,107 @@ mod tests {
             typing.send_together(&[key.clone(), click.clone()], Some(field));
             let typed = typing.send_together(&[letter("3")], None);
             assert!(!typed[0].starts_with("KeyPressed"), "{key:?}: {typed:?}");
+        }
+    }
+
+    /// The keys the menu leaves alone reach the view beneath it after the press, so
+    /// neither may act there.
+    #[test]
+    fn a_press_beside_a_menu_only_closes_it_whatever_key_came_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_ingest = on_the_toolbar(
+            || on_the_bars(&dir, 0),
+            |app| app.state.ingest_panel.is_shown(),
+        );
+        let click = [button(mouse::Button::Left), release()];
+        let keys = [Named::Enter, Named::Space, Named::ArrowDown, Named::Escape];
+        for key in keys
+            .map(headless::key_press)
+            .into_iter()
+            .chain([letter("3")])
+        {
+            for at in [on_ingest, ON_B.unwrap()] {
+                for press in [click.to_vec(), tap(at)] {
+                    let mut app = on_an_open_menu(&dir);
+                    let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+                    let events = [vec![key.clone(), moved], press].concat();
+                    app.send_together(&events, Some(at));
+                    assert_eq!(app.state.popover, None, "{events:?}");
+                    assert!(!app.state.ingest_panel.is_shown(), "{events:?}");
+                    assert_eq!(app.state.focused_index, Some(0), "{events:?}");
+                    assert_eq!(app.state.media.item(0).rating, 0, "{events:?}");
+                }
+            }
+        }
+    }
+
+    /// A press on a text field gives it the keys, and the button of the menu that a
+    /// key opened with it gives them up.
+    #[test]
+    fn one_control_has_the_keys_after_a_menu_key_and_a_press_on_a_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_view = || {
+            let mut app = on_the_view_button(&dir);
+            app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+            app
+        };
+        let field = on_view().press_a_field();
+        let mut app = on_view();
+        let click = button(mouse::Button::Left);
+        app.send_together(&[headless::key_press(Named::Enter), click], Some(field));
+        let typed = app.send_together(&[letter("3")], None);
+        assert!(!typed[0].starts_with("KeyPressed"), "{typed:?}");
+        let sent = app.send_together(&[headless::key_press(Named::Enter)], None);
+        assert!(
+            !sent.iter().any(|sent| sent.starts_with("Popover")),
+            "{sent:?}"
+        );
+    }
+
+    /// The panels leave the toolbar room for every filter, but the open Filter menu
+    /// stays, and with it a way to close it.
+    #[test]
+    fn a_menu_stays_when_the_toolbar_has_room_for_what_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let click = [button(mouse::Button::Left), release()];
+        let dragged = || {
+            let mut app = Driven::new(&dir, Size::new(1200.0, 768.0));
+            app.state.focused_index = Some(0);
+            let moved = |x| {
+                let position = Point::new(x, 400.0);
+                (
+                    Event::Mouse(mouse::Event::CursorMoved { position }),
+                    Some(position),
+                )
+            };
+            app.send(click[0].clone(), Some(Point::new(260.0, 400.0)));
+            app.send(moved(250.0).0, moved(250.0).1);
+            app.press(&[Named::Tab; 6]);
+            app.press(&[Named::Enter]);
+            assert_eq!(app.state.popover, Some(Popover::Filter));
+            app.send(moved(150.0).0, moved(150.0).1);
+            app.send(release(), moved(150.0).1);
+            app
+        };
+        let toggled = || {
+            let start = || {
+                let mut app = on_the_bars(&dir, 0);
+                app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+                app
+            };
+            let on_filter = |app: &Driven| app.state.popover == Some(Popover::Filter);
+            let at = on_the_toolbar(start, on_filter);
+            let mut app = start();
+            let hide = headless::key_event(Key::Character("g".into()), Modifiers::COMMAND, false);
+            app.send_together(&[&[hide], click.as_slice()].concat(), Some(at));
+            assert!(on_filter(&app) && !app.state.ingest_panel.is_shown());
+            app
+        };
+        for mut app in [dragged(), toggled()] {
+            app.send_together(&click, OUTSIDE);
+            assert_eq!(app.state.popover, None);
+            app.send_together(&click, ON_B);
+            assert_eq!(app.state.focused_index, Some(1));
         }
     }
 
@@ -2216,7 +2348,7 @@ mod tests {
             let mut menu = on_an_open_menu(&dir);
             menu.press(&[Named::ArrowDown]);
             let sent = menu.send_together(&[press.clone(), enter.clone()], OUTSIDE);
-            assert_eq!(sent, ["PopoverDismissed"], "{press:?}");
+            assert_eq!(sent, ["PopoverShown(None)"], "{press:?}");
 
             let mut dialog = on_the_bars(&dir, 0);
             dialog.state.modal = Some(Modal::Shortcuts);
@@ -2238,6 +2370,12 @@ mod tests {
         // Not held back as a press after the first would be.
         app.send_together(&[shift_tab(), changed(Modifiers::NONE)], None);
         assert_eq!(app.state.modifiers, Modifiers::NONE);
+
+        // The slider beneath a menu reads Shift from it.
+        let mut menu = on_an_open_menu(&dir);
+        let view = window::view(&menu.state);
+        let (_, is_captured) = menu.window.event(view, changed(Modifiers::SHIFT), None);
+        assert!(!is_captured);
     }
 
     /// Nothing is in play over the photographs, nor while the user types.

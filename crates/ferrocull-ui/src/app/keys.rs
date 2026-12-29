@@ -79,7 +79,7 @@ impl Ferrocull {
         // not land on a frame it hides.
         if self.popover.is_some() {
             return if matches!(key, Key::Named(Named::Escape)) {
-                vec![Message::PopoverDismissed]
+                vec![Message::PopoverShown(None)]
             } else {
                 Vec::new()
             };
@@ -1513,7 +1513,7 @@ mod tests {
                 (named(Named::PageDown), &[]),
                 (named(Named::Enter), &[]),
                 (named(Named::F1), &[]),
-                (named(Named::Escape), &["PopoverDismissed"]),
+                (named(Named::Escape), &["PopoverShown(None)"]),
             ],
         );
         assert_bound_only(&mut state, surface_keys());

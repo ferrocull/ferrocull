@@ -407,10 +407,11 @@ pub(crate) enum Message {
     /// so the readout is on or off everywhere at once.
     ToggleInfoStrip,
     TogglePanel(Panel),
-    PopoverToggled(Popover),
-    PopoverDismissed,
-    /// A left press or a touch came after a key that gave a control the keys or
-    /// opened or left open a menu, and beside that menu.
+    /// Shows this menu instead of any other, or none.
+    PopoverShown(Option<Popover>),
+    /// A left press or a touch came along with a key that a control in the bars
+    /// answered or that gave one the keys. Takes the keys from the bars and closes
+    /// the menu that key may have opened.
     ControlsReleased,
     /// A frame is about to be drawn while something moves.
     Frame,
