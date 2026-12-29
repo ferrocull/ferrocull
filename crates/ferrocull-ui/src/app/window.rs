@@ -1115,10 +1115,9 @@ mod tests {
     fn the_toolbar_ends_open_the_two_panels() {
         let dir = tempfile::tempdir().unwrap();
         let state = app(&dir);
-        let renderer = headless::renderer();
         let size = Size::new(1000.0, 700.0);
         for (panel, x) in [(Panel::Left, 22.0), (Panel::Right, 960.0)] {
-            let sent = headless::press(&renderer, middle(&state), size, Point::new(x, 30.0));
+            let sent = headless::press(middle(&state), size, Point::new(x, 30.0));
             assert!(
                 matches!(sent[..], [Message::TogglePanel(toggled)] if toggled == panel),
                 "{panel:?}: {sent:?}"
@@ -1135,7 +1134,7 @@ mod tests {
         let press_action = |shown: &crate::app::Ferrocull| {
             let node = headless::lay_out(&renderer, nothing_to_show(shown), size);
             let button = node.children().last().expect("an empty state").bounds();
-            headless::press(&renderer, nothing_to_show(shown), size, button.center())
+            headless::press(nothing_to_show(shown), size, button.center())
         };
 
         state.config.selected_ratings.insert(5);

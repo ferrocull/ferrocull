@@ -208,12 +208,7 @@ mod tests {
             false,
             None,
         );
-        let events = headless::press(
-            &headless::renderer(),
-            pane,
-            Size::new(600.0, 400.0),
-            Point::new(20.0, 20.0),
-        );
+        let events = headless::press(pane, Size::new(600.0, 400.0), Point::new(20.0, 20.0));
         assert!(matches!(events[..], [PaneEvent::Clicked]));
     }
 }

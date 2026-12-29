@@ -466,7 +466,6 @@ mod tests {
 
     #[test]
     fn expand_answers_only_while_bursts_are_grouped() {
-        let renderer = renderer();
         let mut session = session();
         for group_bursts in [false, true] {
             session.view.group_bursts = group_bursts;
@@ -476,7 +475,7 @@ mod tests {
                 let mut toolbar = toolbar(&session);
                 toolbar.popover = Some(Popover::View);
                 let at = iced::Point::new(40.0, f32::from(y));
-                press(&renderer, toolbar.view_menu(), Size::new(400.0, 600.0), at)
+                press(toolbar.view_menu(), Size::new(400.0, 600.0), at)
                     .iter()
                     .any(|sent| {
                         matches!(
@@ -597,10 +596,8 @@ mod tests {
 
     #[test]
     fn the_view_button_opens_its_popover() {
-        let renderer = renderer();
         let session = session();
         let sent = press(
-            &renderer,
             toolbar(&session).view_menu(),
             Size::new(100.0, height::CONTROL),
             iced::Point::new(20.0, 14.0),

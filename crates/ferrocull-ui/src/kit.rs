@@ -6,7 +6,8 @@
 //! iced spells it.
 //!
 //! iced 0.14 gives buttons no keyboard focus, so a button the keyboard reaches is
-//! wrapped in a [`stop`]. Text fields have a focus of their own.
+//! a [`TabStop`], from [`stop`] or another constructor that ends in `_stop`.
+//! These take the message as an argument. Text fields have a focus of their own.
 
 use ferrocull_core::ColorLabel;
 use iced::{

@@ -1628,6 +1628,13 @@ mod tests {
             app.walk(window::DIALOG_ID),
             [toggle, "Destination(RetryFailedIngest)"]
         );
+        app.state.ingest_progress = Some(super::IngestProgress {
+            total_files: 1,
+            files_completed: 0,
+            total_bytes: 1,
+            bytes_copied: 0,
+        });
+        assert_eq!(app.walk(window::DIALOG_ID), [toggle], "Retry is disabled");
     }
 
     /// Opening a panel narrows the toolbar, which then shows fewer filters and
@@ -1671,6 +1678,9 @@ mod tests {
                 app.has_keys()
             });
             assert!(on_a_field);
+            let unbound = headless::key_event(Key::Named(Named::Tab), Modifiers::CTRL, false);
+            app.send(unbound, None);
+            assert!(app.has_keys(), "Ctrl+Tab took the keys from the field");
             app.press(&[leave]);
             let kept = app.window.keys(window::view(&app.state)).focused;
             if leave == Named::Tab {
@@ -1680,5 +1690,41 @@ mod tests {
                 assert_eq!(kept, None);
             }
         }
+    }
+
+    /// After a press of the pointer, Space and Enter no longer act on the control
+    /// the keyboard was at.
+    #[test]
+    fn a_press_ends_the_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let mut app = Driven::new(&dir, WINDOW);
+        app.press(&[Named::Tab]);
+        assert!(app.has_keys());
+        app.send(press.clone(), Some(Point::new(700.0, 500.0)));
+        assert!(!app.has_keys());
+
+        app.run(vec![Message::PopoverToggled(Popover::View)]);
+        app.press(&[Named::ArrowDown, Named::ArrowDown]);
+        assert!(app.has_keys());
+        // The heading of the menu.
+        app.send(press, Some(Point::new(1160.0, 77.0)));
+        assert_eq!(app.state.popover, Some(Popover::View), "a press beside it");
+        assert!(!app.has_keys());
+    }
+
+    #[test]
+    fn only_space_and_enter_do_not_repeat() {
+        let held = |key| {
+            let Event::Keyboard(event) = headless::key_event(key, Modifiers::NONE, true) else {
+                unreachable!("a key event")
+            };
+            super::key_message(event).is_some()
+        };
+        for key in [Named::Space, Named::Enter] {
+            assert!(!held(Key::Named(key)), "{key:?}");
+        }
+        assert!(held(Key::Named(Named::ArrowRight)));
+        assert!(held(Key::Character("3".into())));
     }
 }

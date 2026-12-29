@@ -298,7 +298,7 @@ mod tests {
     };
 
     use super::{Popover, position};
-    use crate::headless::{press, renderer};
+    use crate::headless::press;
 
     #[derive(Debug, Clone, PartialEq)]
     enum Sent {
@@ -323,7 +323,6 @@ mod tests {
     /// hear of it. The control is at the top left, the surface below it.
     #[test]
     fn a_press_outside_only_dismisses() {
-        let renderer = renderer();
         let window = Size::new(300.0, 300.0);
         let view = |is_open: bool| -> Element<'_, Sent> {
             let surface = is_open.then(|| {
@@ -340,14 +339,8 @@ mod tests {
         };
         let outside = Point::new(200.0, 200.0);
         let inside = Point::new(30.0, 60.0);
-        assert_eq!(
-            press(&renderer, view(false), window, outside),
-            [Sent::Beneath]
-        );
-        assert_eq!(
-            press(&renderer, view(true), window, outside),
-            [Sent::Dismissed]
-        );
-        assert_eq!(press(&renderer, view(true), window, inside), [Sent::Inside]);
+        assert_eq!(press(view(false), window, outside), [Sent::Beneath]);
+        assert_eq!(press(view(true), window, outside), [Sent::Dismissed]);
+        assert_eq!(press(view(true), window, inside), [Sent::Inside]);
     }
 }

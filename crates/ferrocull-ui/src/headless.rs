@@ -3,7 +3,7 @@
 use std::{borrow::Cow, time::Instant};
 
 use iced::{
-    Color, Element, Event, Pixels, Point, Rectangle, Renderer, Size, Vector,
+    Color, Element, Event, Pixels, Point, Rectangle, Renderer, Size,
     advanced::{
         Layout, Shell, clipboard,
         graphics::text::font_system,
@@ -112,65 +112,27 @@ fn screenshot(
 
 /// The messages `element` publishes for one click of the left button at `at`.
 pub(crate) fn press<'a, Message: 'a>(
-    renderer: &Renderer,
     element: impl Into<Element<'a, Message>>,
     available: Size,
     at: Point,
 ) -> Vec<Message> {
-    let mut element = element.into();
-    let mut tree = Tree::new(&element);
-    let node =
-        element
-            .as_widget_mut()
-            .layout(&mut tree, renderer, &Limits::new(Size::ZERO, available));
-    let mut messages = Vec::new();
-    for event in [
+    let click = [
         mouse::Event::CursorMoved { position: at },
         mouse::Event::ButtonPressed(mouse::Button::Left),
         mouse::Event::ButtonReleased(mouse::Button::Left),
-    ] {
-        let event = Event::Mouse(event);
-        let mut shell = Shell::new(&mut messages);
-        let mut cursor = mouse::Cursor::Available(at);
-        let window = Rectangle::with_size(available);
-        // What is open over the element hears of it first, as in a window.
-        if let Some(mut overlay) = element.as_widget_mut().overlay(
-            &mut tree,
-            Layout::new(&node),
-            renderer,
-            &window,
-            Vector::ZERO,
-        ) {
-            let overlay = overlay.as_overlay_mut();
-            let floating = overlay.layout(renderer, available);
-            let layout = Layout::new(&floating);
-            overlay.update(
-                &event,
-                layout,
-                cursor,
-                renderer,
-                &mut clipboard::Null,
-                &mut shell,
-            );
-            if overlay.mouse_interaction(layout, cursor, renderer) != mouse::Interaction::None {
-                cursor = mouse::Cursor::Unavailable;
-            }
-        }
-        if shell.is_event_captured() {
-            continue;
-        }
-        element.as_widget_mut().update(
-            &mut tree,
-            &event,
-            Layout::new(&node),
-            cursor,
+    ];
+    Window::new(available).show(element, |shown, renderer| {
+        let mut messages = Vec::new();
+        // Whether iced would build the view again, which one click needs not.
+        drop(shown.update(
+            &click.map(Event::Mouse),
+            mouse::Cursor::Available(at),
             renderer,
             &mut clipboard::Null,
-            &mut shell,
-            &window,
-        );
-    }
-    messages
+            &mut messages,
+        ));
+        messages
+    })
 }
 
 /// A window that keeps the state of its widgets from one view to the next, and

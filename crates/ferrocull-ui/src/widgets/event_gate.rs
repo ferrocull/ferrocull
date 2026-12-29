@@ -17,7 +17,7 @@ use iced::{
         Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer,
         widget::{Operation, operation::focusable, tree},
     },
-    keyboard::{self, Key, key::Named},
+    keyboard::{self, Key, Modifiers, key::Named},
     touch,
 };
 
@@ -115,14 +115,15 @@ pub(crate) fn press_releases_keys<'a, Message>(
     })
 }
 
-/// Let Tab take the keys from a text field in `content`, and travel on to the
-/// application, which gives them to a control elsewhere.
+/// Let Tab and Shift+Tab take the keys from a text field in `content`, and travel
+/// on to the application, which gives them to a control elsewhere.
 pub(crate) fn tab_releases_keys<'a, Message>(
     content: impl Into<Element<'a, Message>>,
 ) -> EventGate<'a, Message> {
     EventGate::new(content, |event, _cursor, _bounds| match event {
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Tab),
+            modifiers: Modifiers::NONE | Modifiers::SHIFT,
             ..
         }) => Verdict::ReleaseKeys,
         _ => Verdict::Pass,
