@@ -14,7 +14,7 @@ image = { workspace = true }
 jiff = { workspace = true }
 kamadak-exif = { workspace = true }
 memchr = "2"
-quick-xml = "0.42"
+quick-xml = "0.43"
 rayon = "1.12"
 rusqlite = { workspace = true }
 serde = { workspace = true }
