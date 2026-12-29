@@ -650,6 +650,30 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_a_remove_button_outlasts_an_added_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.backup_destinations = ["/a", "/b"].map(PathBuf::from).to_vec();
+        let mut window = headless::Window::new(Size::new(300.0, 200.0));
+        let first = Some(Point::new(270.0, 14.0));
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+
+        window.events(backup_panel(&state.backup_destinations), &[press], first);
+        let picked = destination::Message::BackupDestPicked(Some(PathBuf::from("/c")));
+        drop(dispatch(&mut state, Message::Destination(picked)));
+        let panel = backup_panel(&state.backup_destinations);
+        for message in window.events(panel, &[release], first).0 {
+            drop(dispatch(&mut state, Message::Destination(message)));
+        }
+
+        assert_eq!(
+            state.backup_destinations,
+            ["/b", "/c"].map(PathBuf::from).to_vec()
+        );
+    }
+
+    #[test]
     fn a_click_on_a_backup_leaves_those_of_a_profile_loaded_since() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);

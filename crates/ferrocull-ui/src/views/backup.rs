@@ -5,7 +5,7 @@ use std::{
 
 use iced::{
     Element, Fill,
-    widget::{column, keyed_column, row, text},
+    widget::{column, row, text},
 };
 
 use crate::{
@@ -18,7 +18,6 @@ pub(crate) fn backup_panel(destinations: &[PathBuf]) -> Element<'static, Message
     let list: Element<'static, Message> = if destinations.is_empty() {
         kit::note("No backup destinations configured").into()
     } else {
-        // Keyed, so that a press on a row that goes does not pass to the next.
         // A key has to be `Copy`, which a path is not.
         let keys = BuildHasherDefault::<DefaultHasher>::default();
         let rows = destinations.iter().map(|path| {
@@ -32,7 +31,7 @@ pub(crate) fn backup_panel(destinations: &[PathBuf]) -> Element<'static, Message
             .align_y(iced::Alignment::Center);
             (keys.hash_one(path), row.into())
         });
-        kit::capped_scroll(keyed_column(rows).spacing(spacing::XS), 120.0).into()
+        kit::keyed_scroll(rows, spacing::XS, 120.0).into()
     };
 
     let add = kit::button("Add Backup\u{2026}", Surface::Sheet).on_press(Message::AddBackupClicked);
