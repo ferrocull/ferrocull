@@ -96,6 +96,11 @@ pub(super) fn update(state: &mut Ferrocull, msg: destination::Message) -> Task<M
             state.delete_after_ingest = !state.delete_after_ingest;
             state.persist_settings();
         }
+        // The view offers neither press while an ingest runs, so this one was
+        // queued before it was redrawn: a repeat of the press that started the
+        // ingest, with nothing to report.
+        destination::Message::StartIngest | destination::Message::RetryFailedIngest
+            if state.ingest_progress.is_some() => {}
         destination::Message::StartIngest => return state.handle_start_ingest(),
         destination::Message::ToggleIngestFailures => {
             state.modal = if matches!(state.modal, Some(Modal::IngestFailures)) {
@@ -516,7 +521,7 @@ mod tests {
     use jiff::Timestamp;
 
     use super::{
-        super::{StatusMessage, dispatch, tests::app},
+        super::{Modal, StatusMessage, dispatch, tests::app},
         Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, PathBuf, Pattern,
         failure_reason, item_to_media_file, results_to_ingest_result,
     };
@@ -616,6 +621,41 @@ mod tests {
         drop(dispatch(&mut state, retry));
         let progress = state.ingest_progress.expect("the retry did not start");
         assert_eq!(progress.total_files, 1);
+    }
+
+    /// Two quick clicks both arrive before the view takes the button's press away.
+    #[test]
+    fn a_second_press_while_an_ingest_runs_does_nothing() {
+        for press in [
+            destination::Message::StartIngest,
+            destination::Message::RetryFailedIngest,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            let photo = item(CaptureSettings::default());
+            let source = photo.path.clone();
+            state.media.insert(photo, &state.config.params());
+            let tag = grid::Message::FileTagToggled(source.clone());
+            drop(dispatch(&mut state, Message::Grid(tag)));
+            state.last_ingest_failures = vec![FailureInfo {
+                source,
+                error: String::from("error"),
+                rendered_dest: None,
+            }];
+
+            let first = dispatch(&mut state, Message::Destination(press.clone()));
+            assert_eq!(first.units(), 1, "{press:?} did not start");
+            let running = state.ingest_progress.as_mut().expect("no ingest runs");
+            running.files_completed = 1;
+            state.modal = Some(Modal::IngestFailures);
+
+            let second = dispatch(&mut state, Message::Destination(press.clone()));
+            assert_eq!(second.units(), 0, "{press:?} started work again");
+            let progress = state.ingest_progress.expect("the ingest was dropped");
+            assert_eq!(progress.files_completed, 1, "{press:?} reset the count");
+            assert!(state.status_message.is_none(), "{press:?} left a message");
+            assert!(state.modal.is_some(), "{press:?} closed the dialog");
+        }
     }
 
     #[test]
