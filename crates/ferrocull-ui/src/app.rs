@@ -38,8 +38,7 @@ use iced::{
 use crate::{
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
     messages::{
-        Message, Panel, Popover, ScanEvent, Section, compare as compare_msg, grid as grid_msg,
-        profile::HookId,
+        Message, Panel, Popover, ScanEvent, Section, compare as compare_msg, profile::HookId,
     },
     motion::{self, Reveal},
     undo, views,
@@ -1062,7 +1061,13 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             ref key,
             ref modified_key,
             modifiers,
-        } => state.handle_key_press(key, modified_key, modifiers),
+        } => {
+            // Applied now rather than queued: iced handles every key that waits
+            // before anything a task publishes, so the next one would still read
+            // the Focus and the view from before this press.
+            let messages = state.handle_key_press(key, modified_key, modifiers);
+            Task::batch(messages.into_iter().map(|meant| dispatch(state, meant)))
+        }
         Message::ModifiersChanged(modifiers) => {
             state.modifiers = modifiers;
             Task::none()
@@ -1106,10 +1111,8 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             state.rebuild_view();
             // Seed focus onto the first card once a scan settles so the first
             // arrow press moves rather than being swallowed to seed focus.
-            if state.focused_index.is_none()
-                && let Some(first) = state.first_index()
-            {
-                return Task::done(Message::Grid(grid_msg::Message::FocusOn(first)));
+            if state.focused_index.is_none() {
+                state.focused_index = state.first_index();
             }
             Task::none()
         }
@@ -1120,7 +1123,9 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::IngestComplete(result) => state.handle_ingest_complete(&result),
+        Message::IngestComplete(result, post_ingest) => {
+            state.handle_ingest_complete(&result, post_ingest)
+        }
         Message::PreviewLoaded(generation, path, result) => {
             // Generation mismatch means we navigated away; discard stale result.
             if generation != state.preview_generation {

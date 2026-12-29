@@ -16,7 +16,7 @@ use iced::{Task, task::sipper};
 
 use super::{Ferrocull, Modal, file_count, pick_folder};
 use crate::messages::{
-    FailureInfo, IngestResult, IngestSnapshot, Message, SuccessInfo, destination,
+    FailureInfo, IngestResult, IngestSnapshot, Message, PostIngest, SuccessInfo, destination,
 };
 
 pub(super) fn update(state: &mut Ferrocull, msg: destination::Message) -> Task<Message> {
@@ -100,6 +100,11 @@ pub(super) fn update(state: &mut Ferrocull, msg: destination::Message) -> Task<M
                 state.persist_settings();
             }
         }
+        // The view offers neither press while an ingest runs, so this one was
+        // queued before it was redrawn: a repeat of the press that started the
+        // ingest, with nothing to report.
+        destination::Message::StartIngest | destination::Message::RetryFailedIngest
+            if state.ingest_progress.is_some() => {}
         destination::Message::StartIngest => return state.handle_start_ingest(),
         destination::Message::ToggleIngestFailures => {
             state.modal = if matches!(state.modal, Some(Modal::IngestFailures)) {
@@ -379,6 +384,11 @@ impl Ferrocull {
             delete_after_ingest: self.delete_after_ingest,
         };
 
+        let post_ingest = PostIngest {
+            enabled_hooks: self.hooks.values().filter(|h| h.enabled).cloned().collect(),
+            dest_dir: job.dest_base.clone(),
+        };
+
         self.last_ingest_failures.clear();
         self.modal = None;
         self.ingest_progress = Some(super::IngestProgress {
@@ -425,11 +435,15 @@ impl Ferrocull {
         Task::sip(
             ingest_sipper,
             Message::IngestProgressUpdate,
-            Message::IngestComplete,
+            move |result| Message::IngestComplete(result, post_ingest),
         )
     }
 
-    pub(super) fn handle_ingest_complete(&mut self, result: &IngestResult) -> Task<Message> {
+    pub(super) fn handle_ingest_complete(
+        &mut self,
+        result: &IngestResult,
+        post_ingest: PostIngest,
+    ) -> Task<Message> {
         self.ingest_progress = None;
         self.last_ingest_failures.clone_from(&result.failures);
         let ingested: Vec<usize> = result
@@ -465,23 +479,23 @@ impl Ferrocull {
             self.echo(format!("Ingested {}", file_count(ingested.len())));
         }
 
-        if result.successes.is_empty() || self.hooks.is_empty() {
+        if result.successes.is_empty() || post_ingest.enabled_hooks.is_empty() {
             return Task::none();
         }
 
         let ctx = Context {
-            dest_dir: PathBuf::from(&self.photos_dest),
+            dest_dir: post_ingest.dest_dir,
             files_ingested: result
                 .successes
                 .iter()
                 .map(|s| s.destination.clone())
                 .collect(),
         };
-        let enabled_hooks: Vec<_> = self.hooks.values().filter(|h| h.enabled).cloned().collect();
 
         Task::perform(
             tokio::task::spawn_blocking(move || {
-                let hook_specs: Vec<_> = enabled_hooks
+                let hook_specs: Vec<_> = post_ingest
+                    .enabled_hooks
                     .iter()
                     .map(|h| Spec {
                         name: &h.name,
@@ -518,18 +532,20 @@ mod tests {
         ingest::{Error, Failure, Success},
         media::{CaptureSettings, CaptureTime},
     };
+    #[cfg(unix)]
+    use iced::futures::StreamExt;
     use iced::{Event, Point, Size, mouse};
     use jiff::Timestamp;
 
     use super::{
-        super::{StatusMessage, dispatch, tests::app},
+        super::{Modal, StatusMessage, dispatch, tests::app},
         Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, PathBuf, Pattern,
         failure_reason, item_to_media_file, results_to_ingest_result,
     };
     use crate::{
         app::window::backup_note,
         headless,
-        messages::{destination, filters, grid, profile},
+        messages::{PostIngest, destination, filters, grid, profile},
         views::backup::backup_panel,
     };
 
@@ -680,7 +696,8 @@ mod tests {
             Message::Destination(destination::Message::RemoveBackup(path))
         };
         let start = || Message::Destination(destination::Message::StartIngest);
-        let complete = || Message::IngestComplete(results_to_ingest_result(Vec::new()));
+        let complete =
+            || Message::IngestComplete(results_to_ingest_result(Vec::new()), PostIngest::default());
         let photo = Item {
             path: PathBuf::from("/src/d.CR3"),
             ..item(CaptureSettings::default())
@@ -704,6 +721,125 @@ mod tests {
         assert_eq!(backup_note(&state).as_deref(), one);
         drop(dispatch(&mut state, complete()));
         assert_eq!(backup_note(&state).as_deref(), two);
+    }
+
+    #[cfg(unix)]
+    async fn finish(state: &mut Ferrocull, first: iced::Task<Message>) {
+        let mut tasks = vec![first];
+        while let Some(task) = tasks.pop() {
+            let Some(mut actions) = iced_runtime::task::into_stream(task) else {
+                continue;
+            };
+            while let Some(action) = actions.next().await {
+                if let iced_runtime::Action::Output(message) = action {
+                    tasks.push(dispatch(state, message));
+                }
+            }
+        }
+    }
+
+    /// Hooks and destination are edited while the first ingest runs. The retry
+    /// of the file it could not read is the next ingest, so it takes the edits.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hooks_run_as_set_when_their_ingest_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let log = dir.path().join("hooks.log");
+        let [first, second] = ["first", "second"].map(|name| dir.path().join(name));
+        let hook = |name: &str, enabled| ferrocull_core::Hook {
+            name: name.to_owned(),
+            command: format!(
+                r#"echo "{name} $FERROCULL_FILE_COUNT $FERROCULL_DEST_DIR" >> '{}'"#,
+                log.display()
+            ),
+            enabled,
+        };
+        let press = Message::Destination;
+        let edit = Message::Profile;
+
+        let [readable, missing] = ["readable.CR3", "missing.CR3"].map(|name| dir.path().join(name));
+        std::fs::write(&readable, "readable").unwrap();
+        for path in [&readable, &missing] {
+            let photo = Item {
+                path: path.clone(),
+                ..item(CaptureSettings::default())
+            };
+            let tagged = state.media.insert(photo, &state.config.params());
+            state.selected.insert(tagged);
+        }
+        state.photos_dest = first.display().to_string();
+        let ids = [0, 1].map(profile::HookId);
+        state.hooks = ids
+            .into_iter()
+            .zip([hook("edited", true), hook("switched", false)])
+            .collect();
+
+        let running = dispatch(&mut state, press(destination::Message::StartIngest));
+        for message in [
+            press(destination::Message::PhotosDestPicked(Some(second.clone()))),
+            edit(profile::Message::HookCommandEdited(
+                ids[0],
+                hook("new", true).command,
+            )),
+            edit(profile::Message::HookToggled(ids[1])),
+        ] {
+            drop(dispatch(&mut state, message));
+        }
+        finish(&mut state, running).await;
+        let after_first = format!("edited 1 {}\n", first.display());
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), after_first);
+
+        std::fs::write(&missing, "found again").unwrap();
+        let retry = dispatch(&mut state, press(destination::Message::RetryFailedIngest));
+        finish(&mut state, retry).await;
+        let second = second.display();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!("{after_first}new 1 {second}\nswitched 1 {second}\n")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hooks_removed_during_an_ingest_still_run_in_the_order_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let log = dir.path().join("hooks.log");
+        let photo = Item {
+            path: dir.path().join("d.CR3"),
+            ..item(CaptureSettings::default())
+        };
+        std::fs::write(&photo.path, "photo").unwrap();
+        let tagged = state.media.insert(photo, &state.config.params());
+        state.selected.insert(tagged);
+        state.photos_dest = dir.path().join("photos").display().to_string();
+        let edit = |shown: &mut Ferrocull, message| {
+            drop(dispatch(shown, Message::Profile(message)));
+        };
+        let add = |shown: &mut Ferrocull, name: &str| {
+            edit(shown, profile::Message::HookAddRequested);
+            let (&id, _) = shown.hooks.last_key_value().expect("a hook was added");
+            let command = format!("echo {name} >> '{}'", log.display());
+            edit(shown, profile::Message::HookCommandEdited(id, command));
+        };
+        for name in ["second", "first", "third"] {
+            add(&mut state, name);
+        }
+
+        let start = Message::Destination(destination::Message::StartIngest);
+        let running = dispatch(&mut state, start);
+        let listed: Vec<_> = state.hooks.keys().copied().collect();
+        for id in listed {
+            edit(&mut state, profile::Message::HookRemoved(id));
+        }
+        add(&mut state, "added");
+        finish(&mut state, running).await;
+
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "second\nfirst\nthird\n"
+        );
     }
 
     /// `d` and `e` failed, and so did `gone`, which is no longer loaded.
@@ -748,6 +884,41 @@ mod tests {
         assert_eq!(progress.total_files, 1);
     }
 
+    /// Two quick clicks both arrive before the view takes the button's press away.
+    #[test]
+    fn a_second_press_while_an_ingest_runs_does_nothing() {
+        for press in [
+            destination::Message::StartIngest,
+            destination::Message::RetryFailedIngest,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            let photo = item(CaptureSettings::default());
+            let source = photo.path.clone();
+            state.media.insert(photo, &state.config.params());
+            let tag = grid::Message::FileTagToggled(source.clone());
+            drop(dispatch(&mut state, Message::Grid(tag)));
+            state.last_ingest_failures = vec![FailureInfo {
+                source,
+                error: String::from("error"),
+                rendered_dest: None,
+            }];
+
+            let first = dispatch(&mut state, Message::Destination(press.clone()));
+            assert_eq!(first.units(), 1, "{press:?} did not start");
+            let running = state.ingest_progress.as_mut().expect("no ingest runs");
+            running.files_completed = 1;
+            state.modal = Some(Modal::IngestFailures);
+
+            let second = dispatch(&mut state, Message::Destination(press.clone()));
+            assert_eq!(second.units(), 0, "{press:?} started work again");
+            let progress = state.ingest_progress.expect("the ingest was dropped");
+            assert_eq!(progress.files_completed, 1, "{press:?} reset the count");
+            assert!(state.status_message.is_none(), "{press:?} left a message");
+            assert!(state.modal.is_some(), "{press:?} closed the dialog");
+        }
+    }
+
     #[test]
     fn the_count_shows_when_new_only_hides_the_ingested_focus() {
         let dir = tempfile::tempdir().unwrap();
@@ -765,7 +936,10 @@ mod tests {
             source_deleted: false,
             backup_failures: Vec::new(),
         })]);
-        drop(dispatch(&mut state, Message::IngestComplete(result)));
+        drop(dispatch(
+            &mut state,
+            Message::IngestComplete(result, PostIngest::default()),
+        ));
 
         assert_eq!(state.focused_index, None);
         assert!(
@@ -874,7 +1048,10 @@ mod tests {
                 error: Box::new(error(&c)),
             }),
         ]);
-        drop(dispatch(&mut state, Message::IngestComplete(result)));
+        drop(dispatch(
+            &mut state,
+            Message::IngestComplete(result, PostIngest::default()),
+        ));
 
         for when in ["after the ingest", "after undo", "after a second undo"] {
             for (idx, item) in state.media.items().iter().enumerate() {

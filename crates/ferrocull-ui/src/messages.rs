@@ -66,6 +66,9 @@ pub(crate) mod grid {
     /// Messages for grid and media item interactions.
     #[derive(Debug, Clone)]
     pub(crate) enum Message {
+        /// A click aimed at the card of this item. The card can have left the
+        /// grid since it was drawn, and the click then does nothing.
+        OnCard(usize, Box<Self>),
         /// Click on thumbnail: sets focus to this item.
         FileFocused(PathBuf),
         /// `T` key or Cmd/Ctrl+Click on thumbnail: tags the whole group, or
@@ -91,7 +94,8 @@ pub(crate) mod grid {
         UntagAll,
         /// `X` key or reject button: toggles like [`Self::RatingToggled`].
         RejectFile(PathBuf),
-        BurstToggled(Timestamp),
+        /// Click on the burst badge of this item's card.
+        BurstToggled(usize, Timestamp),
         /// Item the cursor sits over in the grid, `None` over no card.
         ThumbnailHover(Option<usize>),
         StarHover(Option<i8>),
@@ -298,6 +302,7 @@ pub(crate) mod settings {
 use std::path::PathBuf;
 
 use ferrocull_core::{
+    Hook,
     media::{CaptureSettings, CaptureTime},
     xmp::Metadata,
 };
@@ -330,6 +335,14 @@ pub(crate) enum ScanEvent {
 pub(crate) struct IngestResult {
     pub successes: Vec<SuccessInfo>,
     pub failures: Vec<FailureInfo>,
+}
+
+/// What an ingest runs once its files are copied, as set when it started: an
+/// edit made while it runs is for the next one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PostIngest {
+    pub enabled_hooks: Vec<Hook>,
+    pub dest_dir: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -425,7 +438,7 @@ pub(crate) enum Message {
     ThumbnailsComplete,
     ThumbnailLoaded(PathBuf, iced::widget::image::Handle),
     IngestProgressUpdate(IngestSnapshot),
-    IngestComplete(IngestResult),
+    IngestComplete(IngestResult, PostIngest),
     PreviewLoaded(u64, PathBuf, Result<Vec<u8>, String>),
     PreviewAllocated(
         u64,
