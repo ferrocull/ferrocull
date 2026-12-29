@@ -210,6 +210,17 @@ fn cause(error: &std::io::Error) -> String {
         .to_owned()
 }
 
+/// The absolute path a typed destination stands for, where a leading `~` is
+/// `home`. `None` when it is empty or relative, or names another user's home.
+fn absolute_destination(typed: &str, home: Option<PathBuf>) -> Option<PathBuf> {
+    let path = match Path::new(typed).strip_prefix("~") {
+        // Not joined: that would end the path of a bare `~` with a separator.
+        Ok(rest) => home?.components().chain(rest.components()).collect(),
+        Err(_) => PathBuf::from(typed),
+    };
+    path.is_absolute().then_some(path)
+}
+
 /// Render the item's destination with the pattern matching its media type,
 /// consuming the next per-run sequence number.
 fn render_destination(
@@ -332,6 +343,12 @@ impl Ferrocull {
         self.start_ingest_for(&files)
     }
 
+    /// Where photos and videos go, as absolute paths.
+    fn destinations(&self) -> [Option<PathBuf>; 2] {
+        [&self.photos_dest, &self.videos_dest]
+            .map(|typed| absolute_destination(typed, dirs::home_dir()))
+    }
+
     /// What to do before `items` can be ingested, when a destination they go to
     /// is empty or relative: the copies would land in the folder the app was
     /// started from.
@@ -339,13 +356,14 @@ impl Ferrocull {
         &self,
         mut items: impl Iterator<Item = usize>,
     ) -> Option<String> {
+        let [photos, videos] = self.destinations();
         items.find_map(|idx| {
             let (name, dest) = if self.media.item(idx).media_type == FileCategory::Video {
-                ("Videos", &self.videos_dest)
+                ("Videos", &videos)
             } else {
-                ("Photos", &self.photos_dest)
+                ("Photos", &photos)
             };
-            (!Path::new(dest).is_absolute())
+            dest.is_none()
                 .then(|| format!("Enter the full path of the {name} destination"))
         })
     }
@@ -398,10 +416,12 @@ impl Ferrocull {
             .iter()
             .map(|&(idx, _)| self.media.item(idx).size)
             .sum();
+        let [photos_dest, videos_dest] = self.destinations();
         let job = ingest::Job {
             files: selected,
-            dest_base: PathBuf::from(&self.photos_dest),
-            videos_dest: PathBuf::from(&self.videos_dest),
+            // One without an absolute path takes no file, and only hooks see it.
+            dest_base: photos_dest.unwrap_or_else(|| PathBuf::from(&self.photos_dest)),
+            videos_dest: videos_dest.unwrap_or_else(|| PathBuf::from(&self.videos_dest)),
             backup_destinations: self.backup_destinations.clone(),
             delete_after_ingest: self.delete_after_ingest,
         };
@@ -562,7 +582,7 @@ mod tests {
     use super::{
         super::{Modal, StatusMessage, dispatch, tests::app},
         Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, Path, PathBuf, Pattern,
-        failure_reason, item_to_media_file, results_to_ingest_result,
+        absolute_destination, failure_reason, item_to_media_file, results_to_ingest_result,
     };
     #[cfg(unix)]
     use crate::messages::profile;
@@ -917,7 +937,7 @@ mod tests {
             (FileCategory::Raw, "Photos"),
             (FileCategory::Video, "Videos"),
         ] {
-            for dest in ["", "~/Pictures"] {
+            for dest in ["", "Pictures", "~name/x"] {
                 for press in [
                     destination::Message::StartIngest,
                     destination::Message::RetryFailedIngest,
@@ -944,6 +964,42 @@ mod tests {
                     assert!(reason.contains(name), "{case}: {reason}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_leading_tilde_is_the_home_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let full = home.join("full");
+        for (typed, expected) in [
+            ("~", Some(home.to_owned())),
+            ("~/x", Some(home.join("x"))),
+            ("~name/x", None),
+            ("", None),
+            ("x/~", None),
+            (full.to_str().unwrap(), Some(full.clone())),
+        ] {
+            let path = absolute_destination(typed, Some(home.to_owned()));
+            assert_eq!(path, expected, "{typed:?}");
+        }
+        assert_eq!(absolute_destination("~/x", None), None, "no home folder");
+    }
+
+    #[test]
+    fn an_ingest_into_the_home_folder_starts() {
+        for kind in [FileCategory::Raw, FileCategory::Video] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            tag_one_of_two(&mut state, dir.path(), kind);
+            state.photos_dest = String::from("~/x");
+            state.videos_dest = String::from("~/x");
+
+            // Dropping the task copies nothing into the real home folder.
+            let start = Message::Destination(destination::Message::StartIngest);
+            drop(dispatch(&mut state, start));
+
+            assert!(state.ingest_progress.is_some(), "{kind:?} did not start");
         }
     }
 
