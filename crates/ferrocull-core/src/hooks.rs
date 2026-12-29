@@ -54,6 +54,16 @@ fn create_file_list(ctx: &Context) -> Result<tempfile::NamedTempFile, Error> {
     Ok(f)
 }
 
+/// A destination no ingested file needed may be empty. A hook gets a path it can
+/// use as is: with an empty one, `"$FERROCULL_DEST_DIR/"` would be the root.
+fn usable(dest: &Path) -> &Path {
+    if dest.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dest
+    }
+}
+
 /// Runs a single hook with a pre-created file list temp file.
 fn run_single(hook: &Spec<'_>, ctx: &Context, file_list_path: &Path) -> Result<(), Error> {
     let (shell, shell_arg) = if cfg!(target_os = "windows") {
@@ -62,20 +72,11 @@ fn run_single(hook: &Spec<'_>, ctx: &Context, file_list_path: &Path) -> Result<(
         ("sh", "-c")
     };
 
-    // An ingest without videos may have no video destination. A hook gets a path
-    // it can use as is: with an empty one, "$FERROCULL_VIDEOS_DEST_DIR/" would
-    // be the root.
-    let videos_dest_dir = if ctx.videos_dest_dir.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        &ctx.videos_dest_dir
-    };
-
     let output = Command::new(shell)
         .arg(shell_arg)
         .arg(hook.command)
-        .env("FERROCULL_DEST_DIR", &ctx.dest_dir)
-        .env("FERROCULL_VIDEOS_DEST_DIR", videos_dest_dir)
+        .env("FERROCULL_DEST_DIR", usable(&ctx.dest_dir))
+        .env("FERROCULL_VIDEOS_DEST_DIR", usable(&ctx.videos_dest_dir))
         .env("FERROCULL_FILE_COUNT", ctx.files_ingested.len().to_string())
         .env("FERROCULL_FILE_LIST", file_list_path)
         .output()
@@ -132,16 +133,19 @@ mod tests {
     use super::{Context, PathBuf, Spec, run_hooks};
 
     #[test]
-    fn an_empty_video_destination_is_the_working_directory() {
+    fn an_empty_destination_is_the_working_directory() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("hooks.log");
-        let command = format!(r#"echo "$FERROCULL_VIDEOS_DEST_DIR" > '{}'"#, log.display());
+        let command = format!(
+            r#"echo "$FERROCULL_DEST_DIR $FERROCULL_VIDEOS_DEST_DIR" > '{}'"#,
+            log.display()
+        );
         let hook = Spec {
             name: "folder",
             command: &command,
         };
         let ctx = Context {
-            dest_dir: PathBuf::from("/photos"),
+            dest_dir: PathBuf::new(),
             videos_dest_dir: PathBuf::new(),
             files_ingested: Vec::new(),
         };
@@ -150,6 +154,6 @@ mod tests {
             result.unwrap();
         }
 
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), ".\n");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), ". .\n");
     }
 }
