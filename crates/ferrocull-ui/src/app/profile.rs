@@ -244,6 +244,49 @@ mod tests {
         }
     }
 
+    /// The click reaches the panel before it is drawn with the new hook.
+    #[test]
+    fn a_clicked_command_field_keeps_the_focus_when_a_hook_is_added() {
+        for clicked in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app_with_hooks(&dir, 3);
+            let mut window = headless::Window::new(PANEL);
+            let (_, field) = controls(&state, clicked);
+            let mut hooks = saved(&state);
+            hooks.push(untouched("Hook 4"));
+            hooks[clicked].1 = "a".to_owned();
+
+            events(&mut window, &state, &[PRESS, RELEASE], field);
+            send(&mut state, profile::Message::HookAddRequested);
+            type_letter(&mut window, &mut state, "a");
+
+            assert_eq!(saved(&state), hooks, "clicked {clicked}");
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_remove_button_outlasts_an_added_hook() {
+        for pressed in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app_with_hooks(&dir, 3);
+            let mut window = headless::Window::new(PANEL);
+            let (remove, _) = controls(&state, pressed);
+            let mut left = saved(&state);
+            left.push(untouched("Hook 4"));
+            left.remove(pressed);
+
+            events(&mut window, &state, &[PRESS], remove);
+            send(&mut state, profile::Message::HookAddRequested);
+            // The scroll bar of the longer list takes some of the width.
+            let released = Point::new(262.0, remove.y);
+            for message in events(&mut window, &state, &[RELEASE], released) {
+                send(&mut state, message);
+            }
+
+            assert_eq!(saved(&state), left, "pressed {pressed}");
+        }
+    }
+
     /// The panel is drawn without the hook between the second press and its
     /// release, which puts the next remove button under the pointer.
     #[test]

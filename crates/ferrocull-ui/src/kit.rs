@@ -14,8 +14,8 @@ use iced::{
     border::Radius,
     widget::{
         Button, Column, Container, Row, Scrollable, Slider, Space, Text, TextInput, Tooltip,
-        button as iced_button, column, container, pick_list, progress_bar, row, scrollable, slider,
-        text, text::IntoFragment, text_input, tooltip,
+        button as iced_button, column, container, keyed_column, pick_list, progress_bar, row,
+        scrollable, slider, text, text::IntoFragment, text_input, tooltip,
     },
 };
 
@@ -492,6 +492,29 @@ pub(crate) fn capped_scroll<'a, Message: 'a>(
     container(scroll(content).spacing(spacing::XS))
         .max_height(max_height)
         .width(Fill)
+}
+
+/// Rows `gap` apart in a [`capped_scroll`]. The focus and a press stay with the
+/// key of their row when another row is added or removed.
+pub(crate) fn keyed_scroll<'a, Key, Message>(
+    rows: impl IntoIterator<Item = (Key, Element<'a, Message>)>,
+    gap: f32,
+    max_height: f32,
+) -> Container<'a, Message>
+where
+    Key: Copy + PartialEq + 'static,
+    Message: 'a,
+{
+    let rows = rows.into_iter().enumerate().map(|(position, (key, row))| {
+        let above = if position == 0 { 0.0 } else { gap };
+        let row = container(row).padding(iced::padding::top(above));
+        (Some(key), row.into())
+    });
+    // iced takes a row added at the end for one added at the top, and moves the
+    // state of all others down, unless the last key changes place. This empty
+    // row has the last key. The gaps are in the rows, so it adds none.
+    let end = std::iter::once((None, Space::new().into()));
+    capped_scroll(keyed_column(rows.chain(end)), max_height)
 }
 
 /// `content` with a tooltip that says what it does.
