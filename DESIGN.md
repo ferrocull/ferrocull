@@ -291,7 +291,7 @@ One line, always. From the left: the Sources panel, the filters, then *View*, th
 A press outside an open menu only closes it: it never tags or focuses the photograph under it. It holds the keyboard as well: Escape closes it, and no other key reaches the photographs, since a mark must not land on one the menu hides.
 
 ### Ingest panel
-Its sections fold, in the order an ingest runs. The footer stays in view: the backups made, the switch that deletes originals, and the button, which says how many files it takes and whether it deletes them. While an ingest runs, the switch is disabled and the button still says whether that ingest deletes the originals.
+Its sections fold, in the order an ingest runs. The footer stays in view: the backups made, the switch that deletes originals, and the button, which says how many files it takes and whether it deletes them. While an ingest runs, the switch is disabled, the button still says whether that ingest deletes the originals, and the backups counted are the ones that ingest makes.
 
 ### Status bar
 Counts on the left, the latest message in the middle, thumbnail size on the right. When space runs short the message is cut first; the thumbnail size leaves earlier while there is an error to read.

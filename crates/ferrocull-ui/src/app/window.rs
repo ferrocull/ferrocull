@@ -737,12 +737,7 @@ fn ingest_footer(state: &Ferrocull) -> Element<'_, Message> {
     let is_running = state.ingest_progress.is_some();
     let start = (tagged > 0 && !is_running)
         .then_some(Message::Destination(destination_msg::Message::StartIngest));
-    // The backup section is folded most of the time.
-    let backups = match state.backup_destinations.len() {
-        0 => None,
-        1 => Some(String::from("Also copied to 1 backup directory.")),
-        n => Some(format!("Also copied to {n} backup directories.")),
-    };
+    let backups = backup_note(state);
     column![
         backups.map(kit::note),
         views::delete::delete_panel(state.delete_after_ingest, is_running)
@@ -753,6 +748,20 @@ fn ingest_footer(state: &Ferrocull) -> Element<'_, Message> {
     ]
     .spacing(spacing::SM)
     .into()
+}
+
+/// Says how many backups an ingest makes, as the section that lists them is
+/// folded most of the time.
+pub(super) fn backup_note(state: &Ferrocull) -> Option<String> {
+    let backups = state
+        .ingest_progress
+        .as_ref()
+        .map_or(state.backup_destinations.len(), |ingest| ingest.backups);
+    match backups {
+        0 => None,
+        1 => Some(String::from("Also copied to 1 backup directory.")),
+        n => Some(format!("Also copied to {n} backup directories.")),
+    }
 }
 
 /// The button that starts an ingest says what it will do, the deleting included.
@@ -1019,6 +1028,7 @@ mod tests {
             files_completed: 0,
             total_bytes: 0,
             bytes_copied: 0,
+            backups: 0,
         });
         assert!(press_switch(&state).is_empty(), "the switch still answers");
         // A press made just before the ingest started arrives after it.
