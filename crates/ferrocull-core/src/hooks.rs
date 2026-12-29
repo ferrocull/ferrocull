@@ -24,7 +24,10 @@ pub struct Spec<'a> {
 
 #[derive(Debug, Clone)]
 pub struct Context {
+    /// Where the ingest puts photos.
     pub dest_dir: PathBuf,
+    /// Where the ingest puts videos, whether or not it had any.
+    pub videos_dest_dir: PathBuf,
     pub files_ingested: Vec<PathBuf>,
 }
 
@@ -59,10 +62,20 @@ fn run_single(hook: &Spec<'_>, ctx: &Context, file_list_path: &Path) -> Result<(
         ("sh", "-c")
     };
 
+    // An ingest with an empty video destination copies videos into the working
+    // directory, which the hook shares. A hook gets a path it can use as is:
+    // with an empty one, "$FERROCULL_VIDEOS_DEST_DIR/" would be the root.
+    let videos_dest_dir = if ctx.videos_dest_dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        &ctx.videos_dest_dir
+    };
+
     let output = Command::new(shell)
         .arg(shell_arg)
         .arg(hook.command)
         .env("FERROCULL_DEST_DIR", &ctx.dest_dir)
+        .env("FERROCULL_VIDEOS_DEST_DIR", videos_dest_dir)
         .env("FERROCULL_FILE_COUNT", ctx.files_ingested.len().to_string())
         .env("FERROCULL_FILE_LIST", file_list_path)
         .output()
@@ -112,4 +125,31 @@ pub fn run_hooks(hooks: &[Spec<'_>], ctx: &Context) -> Vec<Result<(), Error>> {
         .iter()
         .map(|h| run_single(h, ctx, &temp_path))
         .collect()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{Context, PathBuf, Spec, run_hooks};
+
+    #[test]
+    fn an_empty_video_destination_is_the_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("hooks.log");
+        let command = format!(r#"echo "$FERROCULL_VIDEOS_DEST_DIR" > '{}'"#, log.display());
+        let hook = Spec {
+            name: "folder",
+            command: &command,
+        };
+        let ctx = Context {
+            dest_dir: PathBuf::from("/photos"),
+            videos_dest_dir: PathBuf::new(),
+            files_ingested: Vec::new(),
+        };
+
+        for result in run_hooks(&[hook], &ctx) {
+            result.unwrap();
+        }
+
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), ".\n");
+    }
 }

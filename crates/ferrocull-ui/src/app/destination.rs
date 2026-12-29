@@ -387,6 +387,7 @@ impl Ferrocull {
         let post_ingest = PostIngest {
             enabled_hooks: self.hooks.iter().filter(|h| h.enabled).cloned().collect(),
             dest_dir: job.dest_base.clone(),
+            videos_dest_dir: job.videos_dest.clone(),
         };
 
         self.last_ingest_failures.clear();
@@ -485,6 +486,7 @@ impl Ferrocull {
 
         let ctx = Context {
             dest_dir: post_ingest.dest_dir,
+            videos_dest_dir: post_ingest.videos_dest_dir,
             files_ingested: result
                 .successes
                 .iter()
@@ -756,6 +758,91 @@ mod tests {
         drop(dispatch(&mut state, retry));
         let progress = state.ingest_progress.expect("the retry did not start");
         assert_eq!(progress.total_files, 1);
+    }
+
+    /// Ingests `names` with a video destination apart from the photo one, sends
+    /// `edits` while the ingest runs, and checks that a hook was given both.
+    #[cfg(unix)]
+    async fn check_folders_given_to_a_hook(names: &[&str], edits: Vec<Message>) {
+        let dir = tempfile::tempdir().unwrap();
+        let [photos, videos, log] =
+            ["photos", "videos", "hooks.log"].map(|name| dir.path().join(name));
+        let mut saved = app(&dir);
+        let mut settings = saved.metadata.settings();
+        settings.ingest.photos_dest.clone_from(&photos);
+        settings.ingest.videos_dest.clone_from(&videos);
+        settings.ingest.photo_pattern = String::from("{filename}.{ext}");
+        settings.ingest.video_pattern = String::from("{filename}.{ext}");
+        settings.post_ingest_hooks = vec![ferrocull_core::Hook {
+            name: String::from("folders"),
+            command: format!(
+                r#"echo "$FERROCULL_DEST_DIR $FERROCULL_VIDEOS_DEST_DIR" > '{}'"#,
+                log.display()
+            ),
+            enabled: true,
+        }];
+        saved.metadata.set_settings(&settings);
+        let mut state = Ferrocull::open(&dir.path().join("ferrocull.db"));
+
+        for name in names {
+            let path = dir.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            let (_, extension) = name.split_once('.').unwrap();
+            let file = Item {
+                path,
+                media_type: ferrocull_core::categorize_extension(extension).unwrap(),
+                ..item(CaptureSettings::default())
+            };
+            let tagged = state.media.insert(file, &state.config.params());
+            state.selected.insert(tagged);
+        }
+
+        let running = dispatch(
+            &mut state,
+            Message::Destination(destination::Message::StartIngest),
+        );
+        for edit in edits {
+            drop(dispatch(&mut state, edit));
+        }
+        finish(&mut state, running).await;
+
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!("{} {}\n", photos.display(), videos.display())
+        );
+        for name in names {
+            let folder = if name.ends_with("mp4") {
+                &videos
+            } else {
+                &photos
+            };
+            assert!(folder.join(name).exists(), "{name} went elsewhere");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_after_photos_only_gets_the_video_destination() {
+        check_folders_given_to_a_hook(&["photo.cr3"], Vec::new()).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_after_videos_only_gets_the_video_destination() {
+        check_folders_given_to_a_hook(&["clip.mp4"], Vec::new()).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_after_photos_and_videos_gets_both_destinations() {
+        check_folders_given_to_a_hook(&["photo.cr3", "clip.mp4"], Vec::new()).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_gets_the_video_destination_its_ingest_started_with() {
+        let edited = destination::Message::VideosDestChanged(String::from("/edited"));
+        check_folders_given_to_a_hook(&["clip.mp4"], vec![Message::Destination(edited)]).await;
     }
 
     /// Two quick clicks both arrive before the view takes the button's press away.
