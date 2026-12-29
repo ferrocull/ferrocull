@@ -263,7 +263,7 @@ Motion shows where something came from, and never makes the photographer wait.
 
 ## 5. Components
 
-Every control comes from `kit.rs`, which sets its size and style. A view never builds or styles one itself. Controls and list rows are 28px high, a choice in its track 24px, a bar 44px. Only the primary button grows, when its label wraps in a narrow panel.
+Every control comes from `kit.rs`, which sets its size and style. A view never builds or styles one itself. Controls and list rows are 28px high, a choice in its track 24px, a bar 44px. A list row and the primary button grow when their text wraps.
 
 ### States
 Each control has four states: rest, hover, pressed and disabled. A selected control answers hover and press like any other. Hover is a step lighter in the dark theme and darker in the light one; pressed sinks below the sheet. Disabled controls fade to half.
