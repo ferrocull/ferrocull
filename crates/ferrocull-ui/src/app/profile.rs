@@ -213,6 +213,21 @@ mod tests {
     }
 
     #[test]
+    fn hooks_added_to_saved_ones_replace_none() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(app_with_hooks(&dir, 2));
+        let mut state = Ferrocull::open(&dir.path().join("ferrocull.db"));
+        let first = removes(&state).swap_remove(0);
+        send(&mut state, first);
+
+        send(&mut state, profile::Message::HookAddRequested);
+        send(&mut state, profile::Message::HookAddRequested);
+
+        let hooks = ["Hook 2", "Hook 2", "Hook 3"].map(untouched);
+        assert_eq!(saved(&state), hooks);
+    }
+
+    #[test]
     fn an_edit_reaches_only_its_own_hook() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_hooks(&dir, 2);
