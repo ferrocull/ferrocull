@@ -273,7 +273,7 @@ The control that has the keys shows a 2px ring in the focus color, just inside i
 ### Keys
 Tab and Shift+Tab go from control to control through the toolbar and the status bar, and Space or Enter presses the one with the ring. This covers every control without a shortcut each, which Photo Mechanic's list leaves no room for, and Photo Mechanic does nothing with Tab outside its two-up preview.
 
-The photographs keep the keyboard all the same. Escape gives it back to them, and any key that is theirs acts at once and takes the ring away, so that the next Space opens the preview.
+The photographs keep the keyboard all the same. Escape gives it back to them, and any key that is theirs acts at once and takes the ring away, so that the next Space opens the preview. When the app is so busy that Enter, Space or Escape reaches it together with the Tab before it, that key does nothing: the ring has not moved yet, and it would act on the wrong control.
 
 The controls of the side panels, the thumbnail size, and the *Add Directory…* and *Clear Filters* buttons of an empty grid are not reached this way yet.
 

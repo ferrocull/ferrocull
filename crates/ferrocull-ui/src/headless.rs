@@ -173,17 +173,30 @@ impl Window {
         event: Event,
         at: Option<Point>,
     ) -> (Vec<Message>, bool) {
+        let (messages, captured) = self.events(view, &[event], at);
+        (messages, captured == [true])
+    }
+
+    /// As [`Self::event`], for events that arrive together: iced hands them all out
+    /// before it builds the view again.
+    pub(crate) fn events<'a, Message: 'a>(
+        &mut self,
+        view: impl Into<Element<'a, Message>>,
+        events: &[Event],
+        at: Option<Point>,
+    ) -> (Vec<Message>, Vec<bool>) {
         let cursor = at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
         self.show(view, |shown, renderer| {
             let mut messages = Vec::new();
             let (_, statuses) = shown.update(
-                &[event],
+                events,
                 cursor,
                 renderer,
                 &mut clipboard::Null,
                 &mut messages,
             );
-            (messages, statuses == [event::Status::Captured])
+            let is_captured = |status| status == event::Status::Captured;
+            (messages, statuses.into_iter().map(is_captured).collect())
         })
     }
 

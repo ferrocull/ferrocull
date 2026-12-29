@@ -28,7 +28,8 @@ use crate::{
     theme::{Surface, height, radius, spacing, tokens},
     views::{self, collapsible_section, thumbnails::Insets, toolbar::Toolbar},
     widgets::{
-        Place, Slide, Splitter, glass::Pane, press_releases_keys, splitter::Side, tab_releases_keys,
+        Place, Slide, Splitter, glass::Pane, press_releases_keys, splitter::Side, step_keys,
+        tab_releases_keys,
     },
 };
 
@@ -131,7 +132,10 @@ pub(super) fn view(state: &Ferrocull) -> Element<'_, Message> {
         };
         root = root.push(overlay);
     }
-    press_releases_keys(root).into()
+    step_keys(press_releases_keys(root), |key, modifiers| {
+        state.step(key, modifiers).map(Message::ControlStepped)
+    })
+    .into()
 }
 
 /// The grid with its two bars floating over it.

@@ -296,7 +296,7 @@ use ferrocull_core::{
     xmp::Metadata,
 };
 use ferrocull_devices::ScannedFile;
-use iced::keyboard::{Key, Modifiers};
+use iced::keyboard::{Key, Modifiers, key::Named};
 
 /// One unit of scan progress, drained from the pipeline in batches (see
 /// [`Message::ScanBatch`]). The pipeline emits two of these per file — EXIF
@@ -376,6 +376,27 @@ pub(crate) enum Panel {
 pub(crate) enum Step {
     Next,
     Previous,
+}
+
+impl Step {
+    pub(crate) fn by_tab(key: &Key, modifiers: Modifiers) -> Option<Self> {
+        match (key, modifiers) {
+            (Key::Named(Named::Tab), Modifiers::NONE) => Some(Self::Next),
+            (Key::Named(Named::Tab), Modifiers::SHIFT) => Some(Self::Previous),
+            _ => None,
+        }
+    }
+
+    /// On a menu or a dialog the arrows step too, having no photograph to move to.
+    pub(crate) fn on_surface(key: &Key, modifiers: Modifiers) -> Option<Self> {
+        match (key, modifiers) {
+            (Key::Named(Named::ArrowRight | Named::ArrowDown), Modifiers::NONE) => Some(Self::Next),
+            (Key::Named(Named::ArrowLeft | Named::ArrowUp), Modifiers::NONE) => {
+                Some(Self::Previous)
+            }
+            _ => Self::by_tab(key, modifiers),
+        }
+    }
 }
 
 /// The surfaces the toolbar opens. One is open at a time.

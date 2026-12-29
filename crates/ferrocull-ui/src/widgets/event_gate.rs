@@ -3,8 +3,10 @@
 //! A gate closure reads each incoming event and returns a [`Verdict`]: pass it
 //! to the wrapped widget, drop it (the child never sees it, and it stays
 //! uncaptured so subscriptions still receive it), publish a message and
-//! capture it, notify with a message and let the event travel on untouched, or
-//! take the keyboard from what the child holds before the child sees the event.
+//! capture it, notify with a message and let the event travel on untouched, take
+//! the keyboard from what the child holds before the child sees the event, or
+//! publish a message for a key the child left alone and hold back the keys that
+//! would act before that message does.
 //! A message, published or notified, answers only an uncaptured event, so two
 //! gates over the same spot never both answer one notch; a dropped event is held
 //! back whether or not something else has already captured it. A notification reports the state the event leaves behind
@@ -38,7 +40,18 @@ pub(crate) enum Verdict<Message> {
     /// then forward the event to it. A message would come after the event and
     /// also take them from the field the event gives them to.
     ReleaseKeys,
+    /// Forward the event, and where the wrapped widget leaves it alone, publish
+    /// `Message` and capture it. `Message` moves the keys to another control, but
+    /// only after every event that arrived with this one, so until then Enter,
+    /// Space and Escape are captured too: they would act where the keys were.
+    Step(Message),
 }
+
+/// Whether a step was published and the view not built again since. The message
+/// has iced rebuild the view before it hands out more events, whatever the step
+/// comes to, so this never outlives the events that arrived together.
+#[derive(Default)]
+struct Stepping(bool);
 
 /// The rule an [`EventGate`] applies to every event it sees.
 type Gate<'a, Message> = dyn Fn(&iced::Event, mouse::Cursor, Rectangle) -> Verdict<Message> + 'a;
@@ -131,6 +144,32 @@ pub(crate) fn tab_releases_keys<'a, Message>(
     })
 }
 
+/// Publish what `step` makes of a key press that `content` leaves alone, to give
+/// the keys to another control.
+pub(crate) fn step_keys<'a, Message>(
+    content: impl Into<Element<'a, Message>>,
+    step: impl Fn(&Key, Modifiers) -> Option<Message> + 'a,
+) -> EventGate<'a, Message> {
+    EventGate::new(content, move |event, _cursor, _bounds| match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            step(key, *modifiers).map_or(Verdict::Pass, Verdict::Step)
+        }
+        _ => Verdict::Pass,
+    })
+}
+
+/// Whether `event` presses a key that acts on the control with the keys, or takes
+/// them from it.
+fn answers_a_control(event: &iced::Event) -> bool {
+    matches!(
+        event,
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Enter | Named::Space | Named::Escape),
+            ..
+        })
+    )
+}
+
 /// Report a change in what sits under the cursor over `content`.
 ///
 /// `locate` maps the cursor position relative to `content`, `None` when the
@@ -163,11 +202,20 @@ impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer>
 where
     Renderer: renderer::Renderer,
 {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Stepping>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Stepping::default())
+    }
+
     fn children(&self) -> Vec<tree::Tree> {
         vec![tree::Tree::new(&self.content)]
     }
 
     fn diff(&self, tree: &mut tree::Tree) {
+        *tree.state.downcast_mut() = Stepping(false);
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
@@ -209,6 +257,11 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if tree.state.downcast_ref::<Stepping>().0 && answers_a_control(event) {
+            shell.capture_event();
+            return;
+        }
+        let mut step = None;
         match (self.gate)(event, cursor, layout.bounds()) {
             Verdict::Drop => return,
             Verdict::Publish(message) if !shell.is_event_captured() => {
@@ -226,6 +279,7 @@ where
                 );
                 shell.request_redraw();
             }
+            Verdict::Step(message) => step = Some(message),
             Verdict::Publish(_) | Verdict::Notify(_) | Verdict::Pass => {}
         }
 
@@ -239,6 +293,13 @@ where
             shell,
             viewport,
         );
+        if let Some(message) = step
+            && !shell.is_event_captured()
+        {
+            shell.publish(message);
+            shell.capture_event();
+            *tree.state.downcast_mut() = Stepping(true);
+        }
     }
 
     fn mouse_interaction(

@@ -37,6 +37,18 @@ const SYSTEM_HELP: Option<Modifiers> = if cfg!(target_os = "macos") {
 };
 
 impl Ferrocull {
+    /// The step a key asks for from control to control. The view publishes it, so
+    /// [`Self::handle_key_press`] never sees the key.
+    pub(super) fn step(&self, key: &Key, modifiers: Modifiers) -> Option<Step> {
+        if self.modal.is_some() || self.popover.is_some() {
+            Step::on_surface(key, modifiers)
+        } else if matches!(self.view_mode, ViewMode::Grid) {
+            Step::by_tab(key, modifiers)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn handle_key_press(
         &mut self,
         key: &Key,
@@ -60,7 +72,7 @@ impl Ferrocull {
                 self.modal = None;
                 return Task::none();
             }
-            return step_on_surface(key, modifiers);
+            return Task::none();
         }
 
         // An open menu holds the keyboard too: it covers cards, and a mark must
@@ -69,7 +81,7 @@ impl Ferrocull {
             return if matches!(key, Key::Named(Named::Escape)) {
                 Task::done(Message::PopoverDismissed)
             } else {
-                step_on_surface(key, modifiers)
+                Task::none()
             };
         }
 
@@ -131,13 +143,6 @@ impl Ferrocull {
             (ViewMode::Grid, _, Named::Escape) => {
                 self.focused_index = None;
                 return Task::none();
-            }
-
-            (ViewMode::Grid, _, Named::Tab) => {
-                let Some(step) = tab_step(modifiers) else {
-                    return Task::none();
-                };
-                Message::ControlStepped(step)
             }
 
             (ViewMode::Preview(_), Modifiers::NONE, Named::ArrowRight | Named::ArrowDown) => {
@@ -320,27 +325,6 @@ impl Ferrocull {
     }
 }
 
-/// The control Tab goes to.
-fn tab_step(modifiers: Modifiers) -> Option<Step> {
-    match modifiers {
-        Modifiers::NONE => Some(Step::Next),
-        Modifiers::SHIFT => Some(Step::Previous),
-        _ => None,
-    }
-}
-
-/// Go to another control of a menu or a dialog, where the arrows move too,
-/// having no photograph to move to.
-fn step_on_surface(key: &Key, modifiers: Modifiers) -> Task<Message> {
-    let step = match (key, modifiers) {
-        (Key::Named(Named::Tab), _) => tab_step(modifiers),
-        (Key::Named(Named::ArrowRight | Named::ArrowDown), Modifiers::NONE) => Some(Step::Next),
-        (Key::Named(Named::ArrowLeft | Named::ArrowUp), Modifiers::NONE) => Some(Step::Previous),
-        _ => None,
-    };
-    step.map_or_else(Task::none, |step| Task::done(Message::ControlStepped(step)))
-}
-
 /// The digit a keypad key types with `NumLock` on. Linux and Windows still
 /// report the key it is with `NumLock` off as its base key: End for 1, and on
 /// Linux no known key for 5. macOS reports the digit as both.
@@ -427,7 +411,7 @@ mod tests {
     };
     use super::{chord_beyond_typing, toggles_shortcuts};
     use crate::{
-        messages::{Popover, compare},
+        messages::{Message, Popover, compare},
         widgets::ViewState,
     };
 
@@ -511,6 +495,9 @@ mod tests {
 
     /// The messages a key press publishes, in order.
     fn press(state: &mut Ferrocull, press: &Press) -> Vec<String> {
+        if let Some(step) = state.step(&press.key, press.modifiers) {
+            return vec![format!("{:?}", Message::ControlStepped(step))];
+        }
         let task = state.handle_key_press(&press.key, &press.modified_key, press.modifiers);
         let Some(stream) = iced_runtime::task::into_stream(task) else {
             return Vec::new();
