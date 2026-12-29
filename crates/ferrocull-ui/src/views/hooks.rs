@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use ferrocull_core::Hook;
 use iced::{
     Element, Fill,
@@ -6,27 +8,27 @@ use iced::{
 
 use crate::{
     kit,
-    messages::profile::Message,
+    messages::profile::{HookId, Message},
     theme::{Surface, spacing},
 };
 
-pub(crate) fn hooks_panel(hooks: &[Hook]) -> Element<'static, Message> {
+pub(crate) fn hooks_panel(hooks: &BTreeMap<HookId, Hook>) -> Element<'static, Message> {
     let list: Element<'static, Message> = if hooks.is_empty() {
         kit::inset(kit::note("No hooks configured")).into()
     } else {
-        let rows = hooks.iter().enumerate().map(|(idx, hook)| {
+        let rows = hooks.iter().map(|(&id, hook)| {
             let name = text(hook.name.clone())
                 .size(kit::TEXT)
                 .wrapping(text::Wrapping::None);
-            let toggle = kit::on_off(name, hook.enabled, Some(Message::HookToggled(idx)))
+            let toggle = kit::on_off(name, hook.enabled, Some(Message::HookToggled(id)))
                 .width(Fill)
                 .clip(true);
             column![
-                row![toggle, kit::remove(Message::HookRemoved(idx))],
+                row![toggle, kit::remove(Message::HookRemoved(id))],
                 kit::inset(
                     kit::field("Command", &hook.command)
                         .font(crate::fonts::MONO)
-                        .on_input(move |command| Message::HookCommandEdited(idx, command))
+                        .on_input(move |command| Message::HookCommandEdited(id, command))
                 ),
             ]
             .into()

@@ -87,8 +87,8 @@ pub(super) fn update(state: &mut Ferrocull, msg: destination::Message) -> Task<M
                 Message::Destination(destination::Message::BackupDestPicked(opt))
             });
         }
-        destination::Message::RemoveBackup(idx) => {
-            state.backup_destinations.remove(idx);
+        destination::Message::RemoveBackup(path) => {
+            state.backup_destinations.retain(|backup| *backup != path);
             state.persist_settings();
         }
         destination::Message::BackupDestPicked(Some(path)) => state.handle_backup_picked(path),
@@ -385,7 +385,7 @@ impl Ferrocull {
         };
 
         let post_ingest = PostIngest {
-            enabled_hooks: self.hooks.iter().filter(|h| h.enabled).cloned().collect(),
+            enabled_hooks: self.hooks.values().filter(|h| h.enabled).cloned().collect(),
             dest_dir: job.dest_base.clone(),
         };
 
@@ -602,6 +602,20 @@ mod tests {
         assert_eq!(reason.lines().count(), 1, "{reason}");
     }
 
+    #[test]
+    fn two_clicks_on_one_remove_button_remove_one_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.backup_destinations = ["/a", "/b"].map(PathBuf::from).to_vec();
+        let click = destination::Message::RemoveBackup(PathBuf::from("/a"));
+
+        drop(dispatch(&mut state, Message::Destination(click.clone())));
+        drop(dispatch(&mut state, Message::Destination(click)));
+
+        let saved = state.metadata.settings().ingest.backup_destinations;
+        assert_eq!(saved, [PathBuf::from("/b")]);
+    }
+
     /// An ingest keeps the backup list it started with, so an edit made while
     /// it runs is for the next one.
     #[test]
@@ -614,7 +628,10 @@ mod tests {
             let path = Some(dir.path().join(name));
             Message::Destination(destination::Message::BackupDestPicked(path))
         };
-        let removed = || Message::Destination(destination::Message::RemoveBackup(0));
+        let removed = || {
+            let path = dir.path().join("first");
+            Message::Destination(destination::Message::RemoveBackup(path))
+        };
         let start = || Message::Destination(destination::Message::StartIngest);
         let complete =
             || Message::IngestComplete(results_to_ingest_result(Vec::new()), PostIngest::default());
@@ -689,16 +706,20 @@ mod tests {
             state.selected.insert(tagged);
         }
         state.photos_dest = first.display().to_string();
-        state.hooks = vec![hook("edited", true), hook("switched", false)];
+        let ids = [0, 1].map(profile::HookId);
+        state.hooks = ids
+            .into_iter()
+            .zip([hook("edited", true), hook("switched", false)])
+            .collect();
 
         let running = dispatch(&mut state, press(destination::Message::StartIngest));
         for message in [
             press(destination::Message::PhotosDestPicked(Some(second.clone()))),
             edit(profile::Message::HookCommandEdited(
-                0,
+                ids[0],
                 hook("new", true).command,
             )),
-            edit(profile::Message::HookToggled(1)),
+            edit(profile::Message::HookToggled(ids[1])),
         ] {
             drop(dispatch(&mut state, message));
         }

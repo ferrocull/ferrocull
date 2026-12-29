@@ -16,6 +16,10 @@ use crate::messages::{Message, sources};
 pub(super) fn update(state: &mut Ferrocull, msg: sources::Message) -> Task<Message> {
     match msg {
         sources::Message::SourceToggled(path) => {
+            // A card can go between the drawing of its row and a click on it.
+            if !state.sources.iter().any(|source| source.path() == path) {
+                return Task::none();
+            }
             let newly_selected = !state.config.selected_sources.contains(&path);
             let scan_path = path.clone();
             toggle_set(&mut state.config.selected_sources, path);
@@ -314,6 +318,7 @@ mod tests {
         media::{CullingState, Item},
         xmp::{self, Metadata},
     };
+    use ferrocull_devices::Source;
     use iced::futures::StreamExt;
 
     use super::super::{
@@ -380,6 +385,22 @@ mod tests {
         arrive(&mut state, frame, None);
 
         assert!(state.media.item(3).is_ingested);
+    }
+
+    #[tokio::test]
+    async fn a_click_on_a_source_selects_it_only_while_it_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let source = dir.path().join("photos");
+        let click = Message::Sources(sources::Message::SourceToggled(source.clone()));
+
+        drop(update(&mut state, click.clone()));
+        assert!(!state.config.selected_sources.contains(&source));
+        assert_eq!(state.scan_jobs_in_flight, 0, "a scan of no source");
+
+        state.sources = vec![Source::Directory(source.clone())];
+        drop(update(&mut state, click));
+        assert!(state.config.selected_sources.contains(&source));
     }
 
     #[tokio::test]
