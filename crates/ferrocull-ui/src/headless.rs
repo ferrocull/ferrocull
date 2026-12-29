@@ -11,9 +11,8 @@ use iced::{
         renderer::{Headless, Renderer as _, Style},
         widget::Tree,
     },
-    event, mouse, window,
+    mouse, window,
 };
-use iced_runtime::{UserInterface, user_interface::Cache};
 
 /// A software renderer that measures text with the fonts the app draws with,
 /// its default one included, so a size never depends on the system's fonts.
@@ -156,62 +155,4 @@ pub(crate) fn press<'a, Message: 'a>(
         );
     }
     messages
-}
-
-/// The messages of every control `element` draws along the column `x`, from
-/// top to bottom, once each. They stay as drawn, however the state changes.
-pub(crate) fn press_down<Message: std::fmt::Debug + 'static>(
-    renderer: &Renderer,
-    element: impl Fn() -> Element<'static, Message>,
-    available: Size,
-    x: f32,
-) -> Vec<Message> {
-    let mut messages: Vec<Message> = std::iter::successors(Some(0.0), |y| {
-        Some(y + 4.0).filter(|y| *y < available.height)
-    })
-    .flat_map(|y| press(renderer, element(), available, Point::new(x, y)))
-    .collect();
-    messages.dedup_by_key(|message| format!("{message:?}"));
-    messages
-}
-
-/// A window that keeps the state of its widgets from one view to the next.
-pub(crate) struct Window {
-    renderer: Renderer,
-    size: Size,
-    cache: Cache,
-}
-
-impl Window {
-    pub(crate) fn new(size: Size) -> Self {
-        Self {
-            renderer: renderer(),
-            size,
-            cache: Cache::new(),
-        }
-    }
-
-    /// The messages `view` publishes for `events` with the pointer at `at`, and
-    /// whether it kept each event from the application.
-    pub(crate) fn events<'a, Message: 'a>(
-        &mut self,
-        view: impl Into<Element<'a, Message>>,
-        events: &[Event],
-        at: Option<Point>,
-    ) -> (Vec<Message>, Vec<bool>) {
-        let cursor = at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
-        let cache = std::mem::take(&mut self.cache);
-        let mut shown = UserInterface::build(view, self.size, cache, &mut self.renderer);
-        let mut messages = Vec::new();
-        let (_, statuses) = shown.update(
-            events,
-            cursor,
-            &mut self.renderer,
-            &mut clipboard::Null,
-            &mut messages,
-        );
-        self.cache = shown.into_cache();
-        let is_captured = |status| status == event::Status::Captured;
-        (messages, statuses.into_iter().map(is_captured).collect())
-    }
 }

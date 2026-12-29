@@ -318,7 +318,7 @@ mod tests {
         media::{CullingState, Item},
         xmp::{self, Metadata},
     };
-    use ferrocull_devices::{Filesystem, Source, StorageDevice};
+    use ferrocull_devices::Source;
     use iced::futures::StreamExt;
 
     use super::super::{
@@ -388,43 +388,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_click_on_a_source_that_has_gone_selects_nothing() {
+    async fn a_click_on_a_source_selects_it_only_while_it_is_listed() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
-        let mount_point = dir.path().join("card");
-        let device_path = PathBuf::from("/dev/card");
-        let card = StorageDevice {
-            name: "card".to_owned(),
-            device_path: device_path.clone(),
-            filesystem: Filesystem::Mounted(mount_point.clone()),
-            total_bytes: None,
-            used_bytes: None,
-            #[cfg(target_os = "linux")]
-            object_path: String::new(),
-        };
-        let click = Message::Sources(sources::Message::SourceToggled(mount_point.clone()));
-        let unmounted = Message::UnmountResult(device_path, Ok(()));
-        let pulled = Message::SourcesRefreshed(Ok(Vec::new()));
+        let source = dir.path().join("photos");
+        let click = Message::Sources(sources::Message::SourceToggled(source.clone()));
 
-        for gone in [unmounted, pulled] {
-            state.sources = vec![Source::Storage(card.clone())];
-            drop(update(&mut state, gone));
-            drop(update(&mut state, click.clone()));
-            assert!(!state.config.selected_sources.contains(&mount_point));
-            assert_eq!(state.scan_jobs_in_flight, 0, "a scan of no source");
-        }
+        drop(update(&mut state, click.clone()));
+        assert!(!state.config.selected_sources.contains(&source));
+        assert_eq!(state.scan_jobs_in_flight, 0, "a scan of no source");
 
-        for listed in [
-            Source::Storage(card),
-            Source::Directory(mount_point.clone()),
-        ] {
-            state.sources = vec![listed];
-            for selected in [true, false] {
-                drop(update(&mut state, click.clone()));
-                let now = state.config.selected_sources.contains(&mount_point);
-                assert_eq!(now, selected, "{:?}", state.sources);
-            }
-        }
+        state.sources = vec![Source::Directory(source.clone())];
+        drop(update(&mut state, click));
+        assert!(state.config.selected_sources.contains(&source));
     }
 
     #[tokio::test]

@@ -23,18 +23,18 @@ pub(crate) fn hooks_panel(hooks: &BTreeMap<HookId, Hook>) -> Element<'static, Me
             let toggle = kit::on_off(name, hook.enabled, Some(Message::HookToggled(id)))
                 .width(Fill)
                 .clip(true);
-            let row = column![
+            column![
                 row![toggle, kit::remove(Message::HookRemoved(id))],
                 kit::inset(
                     kit::field("Command", &hook.command)
                         .font(crate::fonts::MONO)
                         .on_input(move |command| Message::HookCommandEdited(id, command))
                 ),
-            ];
-            (id, row.into())
+            ]
+            .into()
         });
         // The check boxes start where the panel's text does by their own padding.
-        kit::keyed_scroll(rows, spacing::SM, 200.0)
+        kit::capped_scroll(column(rows).spacing(spacing::SM), 200.0)
             .padding(iced::padding::right(spacing::SM))
             .into()
     };
