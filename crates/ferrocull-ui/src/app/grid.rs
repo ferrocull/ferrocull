@@ -1976,8 +1976,8 @@ mod tests {
     fn card_clicks(state: &Ferrocull, idx: usize) -> [(&'static str, Event, bool, bool); 5] {
         let path = || state.media.item(idx).path.clone();
         [
-            ("Shift+click", Event::CellClicked(idx, path()), true, false),
             ("click", Event::CellClicked(idx, path()), false, false),
+            ("Shift+click", Event::CellClicked(idx, path()), true, false),
             ("Ctrl+click", Event::CellClicked(idx, path()), false, true),
             ("double click", Event::CellDoubleClicked(idx), false, false),
             ("star", Event::RatingToggled(idx, path(), 3), false, false),
@@ -2060,6 +2060,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_badge_of_a_burst_member_folds_it_once_and_cannot_reopen_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_burst(&dir);
+        let key = state.media.burst_of()[&REPRESENTATIVE];
+        let badge = |idx| Event::BurstToggle(idx, key);
+        let member = REPRESENTATIVE + 1;
+
+        on_grid(&mut state, badge(REPRESENTATIVE), false, false);
+        assert!(state.media.is_burst_expanded(key), "opened from its cover");
+        on_grid(&mut state, badge(member), false, false);
+        assert!(!state.media.is_burst_expanded(key), "folded from a member");
+        // Built from the same drawn grid, where the member still had a card.
+        on_grid(&mut state, badge(member), false, false);
+        assert!(!state.media.is_burst_expanded(key), "the member has gone");
+    }
+
     /// Rejecting `s` splits the burst: `p`, `q` and `r` keep its key, and `t` is
     /// left on its own.
     #[test]
@@ -2113,7 +2130,10 @@ mod tests {
             let when = format!("after a {name}");
             match name {
                 "Shift+click" => assert_tagged(&state, &["a", "b"], &when),
-                "click" => assert_eq!(focus, Some(1), "{when}"),
+                "click" => {
+                    assert_eq!(focus, Some(1), "{when}");
+                    assert_tagged(&state, &[], &when);
+                }
                 // The tag the Shift+click left comes off again.
                 "Ctrl+click" => assert_tagged(&state, &["a"], &when),
                 "double click" => assert!(matches!(state.view_mode, ViewMode::Preview(_))),
