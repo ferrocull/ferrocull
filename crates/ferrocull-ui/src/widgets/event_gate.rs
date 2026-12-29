@@ -5,9 +5,9 @@
 //! uncaptured so subscriptions still receive it), publish a message and
 //! capture it, notify with a message and let the event travel on untouched, or
 //! take the keyboard from what the child holds before the child sees the event.
-//! A message, published or notified, answers only an uncaptured event, so two gates over the same spot never both answer one notch; a
-//! dropped event is held back whether or not something else has already
-//! captured it. A notification reports the state the event leaves behind
+//! A message, published or notified, answers only an uncaptured event, so two
+//! gates over the same spot never both answer one notch; a dropped event is held
+//! back whether or not something else has already captured it. A notification reports the state the event leaves behind
 //! rather than acting on it, which is why it neither captures the event nor
 //! keeps it from the child.
 
