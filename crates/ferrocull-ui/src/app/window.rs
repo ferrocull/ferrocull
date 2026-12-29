@@ -620,45 +620,50 @@ fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
         state.grid_viewport_height,
         INSETS,
     )
-    .map(move |event| match event {
-        views::thumbnails::Event::CellClicked(path) => {
-            if shift_held {
-                Message::Grid(grid_msg::Message::RangeTagTo(path))
+    .map(move |event| Message::Grid(grid_message(event, shift_held, command_held)))
+}
+
+/// What an event in the grid asks for, with the modifiers held at the time.
+pub(super) fn grid_message(
+    event: views::thumbnails::Event,
+    shift_held: bool,
+    command_held: bool,
+) -> grid_msg::Message {
+    use views::thumbnails::Event;
+
+    let (card, message) = match event {
+        Event::CellClicked(idx, path) => {
+            let message = if shift_held {
+                grid_msg::Message::RangeTagTo(path)
             } else if command_held {
-                Message::Grid(grid_msg::Message::FileTagToggled(path))
+                grid_msg::Message::FileTagToggled(path)
             } else {
-                Message::Grid(grid_msg::Message::FileFocused(path))
-            }
+                grid_msg::Message::FileFocused(path)
+            };
+            (idx, message)
         }
-        views::thumbnails::Event::CellDoubleClicked(idx) => {
-            Message::Grid(grid_msg::Message::OpenPreview(idx))
+        Event::CellDoubleClicked(idx) => (idx, grid_msg::Message::OpenPreview(idx)),
+        Event::RatingToggled(idx, path, rating) => {
+            (idx, grid_msg::Message::RatingToggled(path, rating))
         }
-        views::thumbnails::Event::Hover(idx) => {
-            Message::Grid(grid_msg::Message::ThumbnailHover(idx))
-        }
-        views::thumbnails::Event::RatingToggled(path, rating) => {
-            Message::Grid(grid_msg::Message::RatingToggled(path, rating))
-        }
-        views::thumbnails::Event::StarHover(star) => {
-            Message::Grid(grid_msg::Message::StarHover(star))
-        }
-        views::thumbnails::Event::BurstToggle(key) => {
-            Message::Grid(grid_msg::Message::BurstToggled(key))
-        }
-        views::thumbnails::Event::Wheel(delta) => Message::Grid(grid_msg::Message::Wheel(delta)),
-        views::thumbnails::Event::Scrolled {
+        Event::BurstToggle(idx, key) => (idx, grid_msg::Message::BurstToggled(key)),
+        Event::Hover(idx) => return grid_msg::Message::ThumbnailHover(idx),
+        Event::StarHover(star) => return grid_msg::Message::StarHover(star),
+        Event::Wheel(delta) => return grid_msg::Message::Wheel(delta),
+        Event::Scrolled {
             offset,
             viewport_height,
             content_height,
-        } => Message::Grid(grid_msg::Message::Scrolled {
-            offset,
-            viewport_height,
-            content_height,
-        }),
-        views::thumbnails::Event::Resized(width) => {
-            Message::Grid(grid_msg::Message::Resized(width))
+        } => {
+            return grid_msg::Message::Scrolled {
+                offset,
+                viewport_height,
+                content_height,
+            };
         }
-    })
+        Event::Resized(width) => return grid_msg::Message::Resized(width),
+    };
+    grid_msg::Message::OnCard(card, Box::new(message))
 }
 
 /// How an ingest is set up, top to bottom in the order it happens, over a footer

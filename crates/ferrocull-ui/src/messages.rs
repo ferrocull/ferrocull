@@ -66,6 +66,9 @@ pub(crate) mod grid {
     /// Messages for grid and media item interactions.
     #[derive(Debug, Clone)]
     pub(crate) enum Message {
+        /// A click aimed at the card of this item. The card can have left the
+        /// grid since it was drawn, and the click then does nothing.
+        OnCard(usize, Box<Self>),
         /// Click on thumbnail: sets focus to this item.
         FileFocused(PathBuf),
         /// `T` key or Cmd/Ctrl+Click on thumbnail: tags the whole group, or

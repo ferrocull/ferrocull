@@ -68,6 +68,13 @@ fn count_echo(tag: bool, n: usize) -> String {
 
 pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message> {
     match msg {
+        grid::Message::OnCard(idx, message) => {
+            // iced builds a click from the grid it drew last and handles it
+            // after the messages already waiting, which can hide the card.
+            if state.media.is_visible(idx) {
+                return update(state, *message);
+            }
+        }
         grid::Message::FileFocused(path) => {
             let idx = state
                 .media
@@ -118,8 +125,12 @@ pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message>
         }
         grid::Message::RejectFile(path) => state.toggle_rating(&path, -1),
         grid::Message::BurstToggled(key) => {
-            let target = state.media.burst_map()[&key][0];
-            return state.toggle_burst(key, target);
+            // The card can still be shown after its burst broke up or took
+            // another key, and the badge that was clicked is gone then.
+            if let Some(members) = state.media.burst_map().get(&key) {
+                let target = members[0];
+                return state.toggle_burst(key, target);
+            }
         }
         grid::Message::ThumbnailHover(idx) => {
             if idx != state.hovered_thumbnail {
@@ -1297,12 +1308,16 @@ mod tests {
 
     use super::{
         super::{
-            Ferrocull, dispatch,
+            Ferrocull, ViewMode, dispatch,
             tests::{app, arrive},
+            window::grid_message,
         },
         rating_desc, update,
     };
-    use crate::messages::{Message, filters, grid};
+    use crate::{
+        messages::{Message, filters, grid},
+        views::thumbnails::Event,
+    };
 
     const REPRESENTATIVE: usize = 2;
 
@@ -1950,6 +1965,115 @@ mod tests {
         send(&mut state, report(150.0));
         assert!(state.grid_scroll_y > 0.0, "the first row still fills it");
         assert_eq!(state.focused_ordinal_in_view(200.0), Some(1), "after");
+    }
+
+    /// Handles `event` as the grid reports it, with these modifiers held.
+    fn on_grid(state: &mut Ferrocull, event: Event, shift: bool, command: bool) {
+        send(state, grid_message(event, shift, command));
+    }
+
+    /// Every click a card takes, with the modifiers held for it. The double click
+    /// opens a preview, which loads on the runtime of a `tokio::test`.
+    fn card_clicks(state: &Ferrocull, idx: usize) -> [(&'static str, Event, bool, bool); 5] {
+        let path = || state.media.item(idx).path.clone();
+        [
+            ("Shift+click", Event::CellClicked(idx, path()), true, false),
+            ("click", Event::CellClicked(idx, path()), false, false),
+            ("Ctrl+click", Event::CellClicked(idx, path()), false, true),
+            ("double click", Event::CellDoubleClicked(idx), false, false),
+            ("star", Event::RatingToggled(idx, path(), 3), false, false),
+        ]
+    }
+
+    /// Clicks on the card of `gone`, which `hide` has just taken out of the
+    /// grid, and moves on with the keyboard.
+    #[track_caller]
+    fn assert_clicks_do_nothing(gone: usize, focus: Option<usize>, hide: impl Fn(&mut Ferrocull)) {
+        for click in 0..5 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app_with_burst(&dir);
+            send(&mut state, grid::Message::Resized(200.0));
+            hide(&mut state);
+            state.focused_index = focus;
+            assert!(!state.media.is_visible(gone), "the card is still shown");
+            let rating = state.media.item(gone).rating;
+
+            let (name, event, shift, command) = card_clicks(&state, gone)[click].clone();
+            on_grid(&mut state, event, shift, command);
+            assert_eq!(state.focused_index, focus, "focus after a {name}");
+            assert_tagged(&state, &["c"], &format!("after a {name}"));
+            assert_eq!(state.media.item(gone).rating, rating, "after a {name}");
+            assert!(
+                matches!(state.view_mode, ViewMode::Grid),
+                "a {name} opened a view"
+            );
+            send(&mut state, grid::Message::FocusDown);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_click_on_a_card_just_rejected_out_of_the_grid_does_nothing() {
+        for focus in [Some(1), None] {
+            assert_clicks_do_nothing(0, focus, |state| {
+                hide_rejected(state);
+                send(state, grid::Message::RejectFile(path("a")));
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_click_on_a_card_just_folded_into_its_burst_does_nothing() {
+        let member = REPRESENTATIVE + 1;
+        assert_clicks_do_nothing(member, Some(REPRESENTATIVE), |state| {
+            state.focused_index = Some(REPRESENTATIVE);
+            send(state, grid::Message::ToggleFocusedBurst);
+            assert!(state.media.is_visible(member), "the burst did not open");
+            send(state, grid::Message::ToggleFocusedBurst);
+        });
+    }
+
+    /// The clicked card stays in the grid while its burst goes: an earlier frame
+    /// arrives and gives the burst another key, or the rest of it is rejected.
+    #[test]
+    fn a_click_on_a_burst_badge_that_has_just_gone_does_nothing() {
+        let rekey: fn(&mut Ferrocull) = |state| add_frame(state, "earlier", 119);
+        let break_up: fn(&mut Ferrocull) = |state| {
+            hide_rejected(state);
+            for name in ["d", "e"] {
+                send(state, grid::Message::RejectFile(path(name)));
+            }
+        };
+        for (when, change) in [("rekeyed", rekey), ("broken up", break_up)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app_with_burst(&dir);
+            state.focused_index = Some(REPRESENTATIVE);
+            send(&mut state, grid::Message::ToggleFocusedBurst);
+            let key = state.media.burst_of()[&REPRESENTATIVE];
+            change(&mut state);
+            assert!(!state.media.burst_map().contains_key(&key), "not {when}");
+            assert!(state.media.is_visible(REPRESENTATIVE), "{when}");
+            let shown = state.media.visible_len();
+
+            let badge = Event::BurstToggle(REPRESENTATIVE, key);
+            on_grid(&mut state, badge, false, false);
+            assert_eq!(state.media.visible_len(), shown, "{when}");
+            assert_focus(&state, Some("c"), when);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_click_on_a_card_still_shown_acts_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        for (_, event, shift, command) in card_clicks(&state, 1) {
+            on_grid(&mut state, event, shift, command);
+        }
+        assert_focus(&state, Some("b"), "after the clicks");
+        // Shift+click tagged both, and Ctrl+click took the tag off `b` again.
+        assert_tagged(&state, &["a"], "after the clicks");
+        assert_eq!(state.media.item(1).rating, 3);
+        assert!(matches!(state.view_mode, ViewMode::Preview(_)));
     }
 
     #[test]

@@ -36,13 +36,13 @@ enum CellEvent {
 /// What happened in the grid (enriched with idx/path by the cell builder closure).
 #[derive(Clone)]
 pub(crate) enum Event {
-    CellClicked(PathBuf),
+    CellClicked(usize, PathBuf),
     CellDoubleClicked(usize),
     /// Item the cursor sits over, or `None` when it is over no card.
     Hover(Option<usize>),
-    RatingToggled(PathBuf, i8),
+    RatingToggled(usize, PathBuf, i8),
     StarHover(Option<i8>),
-    BurstToggle(Timestamp),
+    BurstToggle(usize, Timestamp),
     /// Wheel scrolled over the grid — the parent snaps row-by-row.
     Wheel(iced::mouse::ScrollDelta),
     /// Viewport report from the scrollable: absolute y offset plus the
@@ -781,7 +781,7 @@ struct CellState {
 /// and `burst_status` answer what a cell's tag mark and burst control should say:
 /// the caller owns burst grouping and pair hiding, so this view never re-derives
 /// them, and both queries run for visible cells only. Click always emits
-/// `Event::CellClicked(path)`; the caller decides focus vs. selection based on
+/// `Event::CellClicked`; the caller decides focus vs. selection based on
 /// modifier state. `thumbnail_size` is the nominal cell width the columns are
 /// laid out against, and `window_scale` pins cell widths to whole physical
 /// pixels (see [`grid_metrics`]). `scroll_y`/`viewport_height` are the tracked scroll
@@ -857,13 +857,15 @@ pub(crate) fn thumbnail_grid<'a>(
             );
 
             card.map(move |e| match e {
-                CellEvent::Clicked => Event::CellClicked(path.clone()),
+                CellEvent::Clicked => Event::CellClicked(idx, path.clone()),
                 CellEvent::DoubleClicked => Event::CellDoubleClicked(idx),
                 CellEvent::Caption(caption::Event::RatingToggled(r)) => {
-                    Event::RatingToggled(path.clone(), r)
+                    Event::RatingToggled(idx, path.clone(), r)
                 }
                 CellEvent::Caption(caption::Event::StarHover(s)) => Event::StarHover(s),
-                CellEvent::Caption(caption::Event::BurstToggle(key)) => Event::BurstToggle(key),
+                CellEvent::Caption(caption::Event::BurstToggle(key)) => {
+                    Event::BurstToggle(idx, key)
+                }
             })
         };
 
