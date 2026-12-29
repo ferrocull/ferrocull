@@ -3,9 +3,9 @@
 //! A gate closure reads each incoming event and returns a [`Verdict`]: pass it
 //! to the wrapped widget, drop it (the child never sees it, and it stays
 //! uncaptured so subscriptions still receive it), publish a message and
-//! capture it, or notify with a message and let the event travel on
-//! untouched. A message, published or notified, answers only an uncaptured
-//! event, so two gates over the same spot never both answer one notch; a
+//! capture it, notify with a message and let the event travel on untouched, or
+//! take the keyboard from what the child holds before the child sees the event.
+//! A message, published or notified, answers only an uncaptured event, so two gates over the same spot never both answer one notch; a
 //! dropped event is held back whether or not something else has already
 //! captured it. A notification reports the state the event leaves behind
 //! rather than acting on it, which is why it neither captures the event nor
@@ -15,9 +15,10 @@ use iced::{
     Element, Length, Point, Rectangle, Size, Vector,
     advanced::{
         Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer,
-        widget::{Operation, tree},
+        widget::{Operation, operation::focusable, tree},
     },
-    keyboard,
+    keyboard::{self, Key, key::Named},
+    touch,
 };
 
 /// What an [`EventGate`] does with an event.
@@ -33,6 +34,10 @@ pub(crate) enum Verdict<Message> {
     /// Publish `Message` and forward the event to the wrapped widget, leaving
     /// it uncaptured.
     Notify(Message),
+    /// Take the keys from every control and text field inside the wrapped widget,
+    /// then forward the event to it. A message would come after the event and
+    /// also take them from the field the event gives them to.
+    ReleaseKeys,
 }
 
 /// The rule an [`EventGate`] applies to every event it sees.
@@ -91,6 +96,35 @@ pub(crate) fn keyboard_shield<'a, Message>(
         iced::Event::Keyboard(
             keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. },
         ) => Verdict::Drop,
+        _ => Verdict::Pass,
+    })
+}
+
+/// Let a press take the keys from every control and text field in `content`,
+/// whatever it lands on. A text field it lands on then takes them itself.
+///
+/// The controls cannot see to that themselves: a layer that captures the press
+/// keeps it from those beneath.
+pub(crate) fn press_releases_keys<'a, Message>(
+    content: impl Into<Element<'a, Message>>,
+) -> EventGate<'a, Message> {
+    EventGate::new(content, |event, _cursor, _bounds| match event {
+        iced::Event::Mouse(mouse::Event::ButtonPressed(_))
+        | iced::Event::Touch(touch::Event::FingerPressed { .. }) => Verdict::ReleaseKeys,
+        _ => Verdict::Pass,
+    })
+}
+
+/// Let Tab take the keys from a text field in `content`, and travel on to the
+/// application, which gives them to a control elsewhere.
+pub(crate) fn tab_releases_keys<'a, Message>(
+    content: impl Into<Element<'a, Message>>,
+) -> EventGate<'a, Message> {
+    EventGate::new(content, |event, _cursor, _bounds| match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Tab),
+            ..
+        }) => Verdict::ReleaseKeys,
         _ => Verdict::Pass,
     })
 }
@@ -181,6 +215,15 @@ where
                 return;
             }
             Verdict::Notify(message) if !shell.is_event_captured() => shell.publish(message),
+            Verdict::ReleaseKeys => {
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    &mut focusable::unfocus(),
+                );
+                shell.request_redraw();
+            }
             Verdict::Publish(_) | Verdict::Notify(_) | Verdict::Pass => {}
         }
 

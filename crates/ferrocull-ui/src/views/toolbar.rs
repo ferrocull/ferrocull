@@ -19,8 +19,8 @@ use iced::{
 use crate::{
     icons, kit,
     messages::{Message, Panel, Popover, filters, settings},
-    theme::{Surface, height, spacing, tokens},
-    widgets::{self, glass::Pane},
+    theme::{Surface, colors, height, spacing, tokens},
+    widgets::{self, Place, TabStop, glass::Pane},
 };
 
 /// Room between two groups of controls.
@@ -29,6 +29,10 @@ const GROUP_GAP: f32 = 12.0;
 const ALL_FILTERS: f32 = 990.0;
 /// The narrowest toolbar that shows the choice of file types in the line.
 const FILE_TYPES: f32 = 630.0;
+
+/// The container of the open menu, whose controls the keyboard walks apart from
+/// the toolbar's.
+pub(crate) const MENU_ID: &str = "toolbar-menu";
 
 /// What the toolbar shows and answers to.
 #[derive(Debug, Clone, Copy)]
@@ -80,29 +84,43 @@ impl<'a> Toolbar<'a> {
         opaque(glass)
     }
 
+    /// The line has the same children whatever fits. iced finds the state of a
+    /// widget by its position, and the button that opens a panel must keep the
+    /// keys when the narrower toolbar has room for fewer filters.
     fn line(self, fit: Fit) -> Element<'a, Message> {
-        let mut line = row![self.sources_button()]
+        let place = Place::Bar;
+        let mut leading = row![self.sources_button()]
             .spacing(GROUP_GAP)
-            .align_y(Center)
-            .height(Fill);
+            .align_y(Center);
         if self.has_photographs {
             if fit != Fit::Nothing {
-                line = line.push(file_types(self.view.filter_mode).map(Message::Filters));
+                leading =
+                    leading.push(file_types(self.view.filter_mode, place).map(Message::Filters));
             }
             if fit == Fit::All {
-                line = line
-                    .push(rating_filter(self.ratings).map(Message::Filters))
-                    .push(label_filter(self.labels).map(Message::Filters))
-                    .push(new_only(self.view.new_only).map(Message::Filters));
+                leading = leading
+                    .push(rating_filter(self.ratings, place).map(Message::Filters))
+                    .push(label_filter(self.labels, place).map(Message::Filters))
+                    .push(new_only(self.view.new_only, place).map(Message::Filters));
             } else {
-                line = line.push(self.filter_menu(fit));
+                leading = leading.push(self.filter_menu(fit));
             }
         }
-        line = line.push(Space::new().width(Fill));
-        if self.has_photographs {
-            line = line.push(self.view_menu());
-        }
-        line.push(self.trailing()).into()
+        let view_menu = if self.has_photographs {
+            self.view_menu()
+        } else {
+            Space::new().into()
+        };
+        row![
+            leading,
+            Space::new().width(Fill),
+            view_menu,
+            self.trailing()
+        ]
+        .spacing(GROUP_GAP)
+        .align_y(Center)
+        .height(Fill)
+        .into()
     }
 
     fn sources_button(self) -> Element<'a, Message> {
@@ -111,31 +129,41 @@ impl<'a> Toolbar<'a> {
         } else {
             "Show sources"
         };
-        let button = kit::icon(icons::sources_panel(), self.sources_shown)
-            .on_press(Message::TogglePanel(Panel::Left));
+        let button = kit::stop(
+            kit::icon(icons::sources_panel(), self.sources_shown),
+            Some(Message::TogglePanel(Panel::Left)),
+            Place::Bar,
+        );
         kit::tip(button, label, tooltip::Position::Bottom).into()
     }
 
     fn trailing(self) -> Element<'a, Message> {
         let settings = kit::tip(
-            kit::icon(icons::settings(), false)
-                .on_press(Message::Settings(settings::Message::Open)),
+            kit::stop(
+                kit::icon(icons::settings(), false),
+                Some(Message::Settings(settings::Message::Open)),
+                Place::Bar,
+            ),
             "Settings",
             tooltip::Position::Bottom,
         );
-        let toggle = Message::TogglePanel(Panel::Right);
-        let ingest: Element<'a, Message> = if self.ingest_shown {
-            let button = kit::icon(icons::ingest_panel(), true).on_press(toggle);
-            kit::tip(button, "Hide ingest", tooltip::Position::Bottom).into()
-        } else if self.tagged > 0 {
-            kit::primary(format!("Ingest {}\u{2026}", self.tagged))
-                .on_press(toggle)
-                .into()
-        } else {
-            kit::button("Ingest\u{2026}", Surface::Card)
-                .on_press(toggle)
-                .into()
+        let toggle = |button| {
+            let on_press = Some(Message::TogglePanel(Panel::Right));
+            kit::stop(button, on_press, Place::Bar)
         };
+        let (ingest, label): (TabStop<'a, Message>, _) = if self.ingest_shown {
+            let button = kit::icon(icons::ingest_panel(), true);
+            (toggle(button), "Hide ingest")
+        } else if self.tagged > 0 {
+            let button = kit::primary(format!("Ingest {}\u{2026}", self.tagged));
+            (toggle(button).ring(colors::ON_ACCENT), "Show ingest")
+        } else {
+            let button = kit::button("Ingest\u{2026}", Surface::Card);
+            (toggle(button), "Show ingest")
+        };
+        // Each form has the tooltip, so that the button keeps the keys from one
+        // form to the next.
+        let ingest = kit::tip(ingest, label, tooltip::Position::Bottom);
         row![settings, ingest]
             .spacing(spacing::SM)
             .align_y(Center)
@@ -148,13 +176,17 @@ impl<'a> Toolbar<'a> {
         button: iced::widget::Button<'a, Message>,
         content: impl FnOnce() -> Element<'a, Message>,
     ) -> Element<'a, Message> {
-        let surface = (self.popover == Some(which)).then(|| {
-            let content =
-                container(kit::scroll(container(content()).padding(spacing::MD))).width(MENU_WIDTH);
-            kit::glass(Pane::Popover, content).shown(self.shown).into()
+        let is_open = self.popover == Some(which);
+        let surface = is_open.then(|| {
+            let content = container(kit::scroll(container(content()).padding(spacing::MD)))
+                .id(MENU_ID)
+                .width(MENU_WIDTH);
+            let glass = kit::glass(Pane::Popover, content).shown(self.shown);
+            widgets::press_releases_keys(glass).into()
         });
+        let place = if is_open { Place::OpenMenu } else { Place::Bar };
         widgets::Popover::new(
-            button.on_press(Message::PopoverToggled(which)),
+            kit::stop(button, Some(Message::PopoverToggled(which)), place),
             surface,
             Message::PopoverDismissed,
         )
@@ -178,17 +210,22 @@ impl<'a> Toolbar<'a> {
         };
         let button = kit::menu_button(label, active > 0 || self.popover == Some(Popover::Filter));
         self.menu(Popover::Filter, button, || {
-            let types = (fit == Fit::Nothing).then(|| file_types(self.view.filter_mode));
+            let place = Place::Surface;
+            let types = (fit == Fit::Nothing).then(|| file_types(self.view.filter_mode, place));
             let clear = (active > 0).then(|| {
-                kit::button("Clear Filters", Surface::Card).on_press(filters::Message::ClearAll)
+                kit::stop(
+                    kit::button("Clear Filters", Surface::Card),
+                    Some(filters::Message::ClearAll),
+                    place,
+                )
             });
             let content = column![
                 types,
                 kit::heading("Rating"),
-                rating_filter(self.ratings),
+                rating_filter(self.ratings, place),
                 kit::heading("Color Label"),
-                label_filter(self.labels),
-                kit::flush(new_only(self.view.new_only)),
+                label_filter(self.labels, place),
+                kit::flush(new_only(self.view.new_only, place)),
                 clear,
             ]
             .spacing(spacing::SM);
@@ -219,22 +256,26 @@ impl<'a> Toolbar<'a> {
                     "Group bursts",
                     group_bursts,
                     Some(filters::Message::GroupBurstsToggled),
+                    Place::Surface,
                 )),
                 // Says how bursts are shown, so it means nothing without them.
                 kit::flush(toggle(
                     "Expand bursts",
                     expand_bursts,
                     group_bursts.then_some(filters::Message::ExpandBurstsToggled),
+                    Place::Surface,
                 )),
                 kit::flush(toggle(
                     "Combine RAW and JPEG",
                     group_raw_jpeg,
                     Some(filters::Message::GroupRawJpegToggled),
+                    Place::Surface,
                 )),
                 kit::flush(toggle(
                     "Hide rejected",
                     hide_rejected,
                     Some(filters::Message::HideRejectedToggled),
+                    Place::Surface,
                 )),
             ]
             .spacing(spacing::XS);
@@ -248,9 +289,9 @@ const MENU_WIDTH: f32 = 264.0;
 
 fn sort_orders(order: SortOrder) -> Element<'static, filters::Message> {
     kit::choices(SortOrder::ALL.map(|o| {
-        kit::choice(text(o.to_string()).size(kit::TEXT), o == order)
-            .on_press(filters::Message::SortChanged(o))
-            .into()
+        let label = text(o.to_string()).size(kit::TEXT);
+        let on_press = filters::Message::SortChanged(o);
+        kit::choice_stop(label, o == order, on_press, Place::Surface).into()
     }))
 }
 
@@ -259,9 +300,8 @@ fn directions(ascending: bool) -> Element<'static, filters::Message> {
         let content = row![glyph.size(kit::SMALL), text(label).size(kit::TEXT)]
             .spacing(spacing::XS)
             .align_y(Center);
-        kit::choice(content, value == ascending)
-            .on_press(filters::Message::DirectionChanged { ascending: value })
-            .into()
+        let on_press = filters::Message::DirectionChanged { ascending: value };
+        kit::choice_stop(content, value == ascending, on_press, Place::Surface).into()
     };
     kit::choices([
         choice(icons::sort_ascending(), "Ascending", true),
@@ -269,11 +309,10 @@ fn directions(ascending: bool) -> Element<'static, filters::Message> {
     ])
 }
 
-fn file_types(mode: FilterMode) -> Element<'static, filters::Message> {
+fn file_types(mode: FilterMode, place: Place) -> Element<'static, filters::Message> {
     kit::choices(FilterMode::ALL.map(|m| {
-        kit::choice(text(m.to_string()).size(kit::TEXT), m == mode)
-            .on_press(filters::Message::FilterChanged(m))
-            .into()
+        let label = text(m.to_string()).size(kit::TEXT);
+        kit::choice_stop(label, m == mode, filters::Message::FilterChanged(m), place).into()
     }))
 }
 
@@ -281,26 +320,28 @@ fn toggle(
     label: &'static str,
     is_on: bool,
     on_toggle: Option<filters::Message>,
+    place: Place,
 ) -> Element<'static, filters::Message> {
-    kit::on_off(text(label).size(kit::TEXT), is_on, on_toggle).into()
+    let button = kit::on_off(text(label).size(kit::TEXT), is_on, on_toggle);
+    kit::stop(button, on_toggle, place).into()
 }
 
 /// Composes with the file type rather than replacing it, so photos or RAW files
 /// can also be the new ones alone.
-fn new_only(is_on: bool) -> Element<'static, filters::Message> {
-    toggle("New only", is_on, Some(filters::Message::NewOnlyToggled))
+fn new_only(is_on: bool, place: Place) -> Element<'static, filters::Message> {
+    let on_toggle = Some(filters::Message::NewOnlyToggled);
+    toggle("New only", is_on, on_toggle, place)
 }
 
-fn rating_filter(selected: &BTreeSet<i8>) -> Element<'static, filters::Message> {
+fn rating_filter(selected: &BTreeSet<i8>, place: Place) -> Element<'static, filters::Message> {
     let choices = kit::choices((0..=5i8).map(|rating| {
         let label: Element<'static, filters::Message> = if rating == 0 {
             icons::unrated().size(11).into()
         } else {
             text(rating.to_string()).size(kit::TEXT).into()
         };
-        kit::choice(label, selected.contains(&rating))
-            .on_press(filters::Message::RatingFilterToggled(rating))
-            .into()
+        let on_press = filters::Message::RatingFilterToggled(rating);
+        kit::choice_stop(label, selected.contains(&rating), on_press, place).into()
     }));
 
     row![
@@ -314,12 +355,15 @@ fn rating_filter(selected: &BTreeSet<i8>) -> Element<'static, filters::Message> 
     .into()
 }
 
-fn label_filter(selected: &BTreeSet<Option<ColorLabel>>) -> Element<'static, filters::Message> {
+fn label_filter(
+    selected: &BTreeSet<Option<ColorLabel>>,
+    place: Place,
+) -> Element<'static, filters::Message> {
     let labels = std::iter::once(None).chain(ColorLabel::ALL.map(Some));
     row(labels.map(|label| {
-        kit::swatch(label, selected.contains(&label))
-            .on_press(filters::Message::ColorLabelFilterToggled(label))
-            .into()
+        let on_press = filters::Message::ColorLabelFilterToggled(label);
+        let swatch = kit::swatch(label, selected.contains(&label));
+        kit::stop(swatch, Some(on_press), place).into()
     }))
     .into()
 }
@@ -329,11 +373,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     use ferrocull_core::{ColorLabel, ViewPrefs, media::FilterMode};
-    use iced::{Size, advanced::layout::Node};
+    use iced::{Size, advanced::layout::Node, widget::container};
 
-    use super::{ALL_FILTERS, FILE_TYPES, Fit, Toolbar};
+    use super::{ALL_FILTERS, FILE_TYPES, Fit, MENU_ID, Toolbar};
     use crate::{
-        headless::{lay_out, press, renderer},
+        headless::{Window, lay_out, press, renderer},
         messages::{Message, Popover, filters},
         theme::{height, spacing},
     };
@@ -385,7 +429,12 @@ mod tests {
                 toolbar(&session).line(fit),
                 Size::new(width, height::BAR),
             );
-            node.children().iter().map(Node::bounds).collect::<Vec<_>>()
+            // The filters that fit stand in a row of their own at the left end.
+            let [leading, others @ ..] = node.children() else {
+                panic!("an empty toolbar")
+            };
+            let controls = leading.children().iter().chain(others);
+            controls.map(Node::bounds).collect::<Vec<_>>()
         };
         for width in 394..=1400_u16 {
             let width = f32::from(width);
@@ -440,6 +489,112 @@ mod tests {
                     })
             });
             assert_eq!(answers, group_bursts);
+        }
+    }
+
+    const FILE_TYPES_SENT: [&str; 4] = [
+        "Filters(FilterChanged(All))",
+        "Filters(FilterChanged(PhotosOnly))",
+        "Filters(FilterChanged(VideosOnly))",
+        "Filters(FilterChanged(RawOnly))",
+    ];
+
+    /// The ratings, the color labels and New only.
+    fn other_filters_sent() -> Vec<String> {
+        let ratings = (0..=5).map(|rating| format!("Filters(RatingFilterToggled({rating}))"));
+        let labels = std::iter::once(None)
+            .chain(ColorLabel::ALL.map(Some))
+            .map(|label| format!("Filters(ColorLabelFilterToggled({label:?}))"));
+        let new_only = "Filters(NewOnlyToggled)".to_owned();
+        ratings.chain(labels).chain([new_only]).collect()
+    }
+
+    #[test]
+    fn tab_reaches_every_control_of_the_line() {
+        let session = session();
+        let ends = |filters: Vec<String>| {
+            let mut sent = vec!["TogglePanel(Left)".to_owned()];
+            sent.extend(filters);
+            sent.extend(
+                [
+                    "PopoverToggled(View)",
+                    "Settings(Open)",
+                    "TogglePanel(Right)",
+                ]
+                .map(Into::into),
+            );
+            sent
+        };
+        let types = || FILE_TYPES_SENT.map(String::from).to_vec();
+        let menu = || vec!["PopoverToggled(Filter)".to_owned()];
+        for (fit, expected) in [
+            (Fit::All, [types(), other_filters_sent()].concat()),
+            (Fit::Types, [types(), menu()].concat()),
+            (Fit::Nothing, menu()),
+        ] {
+            let line = || container(toolbar(&session).line(fit)).id("line").into();
+            let mut window = Window::new(Size::new(1400.0, height::BAR));
+            assert_eq!(window.walk(line, "line"), ends(expected), "{fit:?}");
+        }
+    }
+
+    #[test]
+    fn tab_reaches_every_control_of_the_view_menu() {
+        let mut session = session();
+        for group_bursts in [false, true] {
+            session.view.group_bursts = group_bursts;
+            let line = || {
+                let mut toolbar = toolbar(&session);
+                toolbar.popover = Some(Popover::View);
+                toolbar.line(Fit::All)
+            };
+            let mut expected = vec![
+                "Filters(SortChanged(Time))",
+                "Filters(SortChanged(Rating))",
+                "Filters(SortChanged(Filename))",
+                "Filters(DirectionChanged { ascending: true })",
+                "Filters(DirectionChanged { ascending: false })",
+                "Filters(GroupBurstsToggled)",
+                "Filters(ExpandBurstsToggled)",
+                "Filters(GroupRawJpegToggled)",
+                "Filters(HideRejectedToggled)",
+            ];
+            if !group_bursts {
+                expected.remove(6);
+            }
+            let mut window = Window::new(Size::new(1400.0, 600.0));
+            assert_eq!(window.walk(line, MENU_ID), expected);
+        }
+    }
+
+    #[test]
+    fn tab_reaches_every_control_of_the_filter_menu() {
+        let filtered = session();
+        let unfiltered = Session {
+            view: ViewPrefs::default(),
+            ratings: BTreeSet::new(),
+            labels: BTreeSet::new(),
+        };
+        for (session, fit) in [
+            (&filtered, Fit::Types),
+            (&filtered, Fit::Nothing),
+            (&unfiltered, Fit::Nothing),
+        ] {
+            let line = || {
+                let mut toolbar = toolbar(session);
+                toolbar.popover = Some(Popover::Filter);
+                toolbar.line(fit)
+            };
+            let mut expected = Vec::new();
+            if fit == Fit::Nothing {
+                expected.extend(FILE_TYPES_SENT.map(String::from));
+            }
+            expected.extend(other_filters_sent());
+            if session.view.new_only {
+                expected.push("Filters(ClearAll)".to_owned());
+            }
+            let mut window = Window::new(Size::new(1400.0, 600.0));
+            assert_eq!(window.walk(line, MENU_ID), expected, "{fit:?}");
         }
     }
 

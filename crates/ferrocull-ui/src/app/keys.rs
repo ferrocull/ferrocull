@@ -14,7 +14,7 @@ use iced::{
 };
 
 use super::{Ferrocull, Modal, ViewMode};
-use crate::messages::{Message, Panel, compare, grid, preview, settings};
+use crate::messages::{Message, Panel, Step, compare, grid, preview, settings};
 
 const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.union(Modifiers::SHIFT);
 
@@ -58,8 +58,9 @@ impl Ferrocull {
             };
             if closes {
                 self.modal = None;
+                return Task::none();
             }
-            return Task::none();
+            return step_on_surface(key, modifiers);
         }
 
         // An open menu holds the keyboard too: it covers cards, and a mark must
@@ -68,7 +69,7 @@ impl Ferrocull {
             return if matches!(key, Key::Named(Named::Escape)) {
                 Task::done(Message::PopoverDismissed)
             } else {
-                Task::none()
+                step_on_surface(key, modifiers)
             };
         }
 
@@ -130,6 +131,13 @@ impl Ferrocull {
             (ViewMode::Grid, _, Named::Escape) => {
                 self.focused_index = None;
                 return Task::none();
+            }
+
+            (ViewMode::Grid, _, Named::Tab) => {
+                let Some(step) = tab_step(modifiers) else {
+                    return Task::none();
+                };
+                Message::ControlStepped(step)
             }
 
             (ViewMode::Preview(_), Modifiers::NONE, Named::ArrowRight | Named::ArrowDown) => {
@@ -310,6 +318,27 @@ impl Ferrocull {
             action
         }
     }
+}
+
+/// The control Tab goes to.
+fn tab_step(modifiers: Modifiers) -> Option<Step> {
+    match modifiers {
+        Modifiers::NONE => Some(Step::Next),
+        Modifiers::SHIFT => Some(Step::Previous),
+        _ => None,
+    }
+}
+
+/// Go to another control of a menu or a dialog, where the arrows move too,
+/// having no photograph to move to.
+fn step_on_surface(key: &Key, modifiers: Modifiers) -> Task<Message> {
+    let step = match (key, modifiers) {
+        (Key::Named(Named::Tab), _) => tab_step(modifiers),
+        (Key::Named(Named::ArrowRight | Named::ArrowDown), Modifiers::NONE) => Some(Step::Next),
+        (Key::Named(Named::ArrowLeft | Named::ArrowUp), Modifiers::NONE) => Some(Step::Previous),
+        _ => None,
+    };
+    step.map_or_else(Task::none, |step| Task::done(Message::ControlStepped(step)))
 }
 
 /// The digit a keypad key types with `NumLock` on. Linux and Windows still
@@ -523,6 +552,23 @@ mod tests {
     /// The modifiers a key is bound with, and the messages each publishes.
     type Bound<'a> = &'a [(Modifiers, &'a [&'a str])];
 
+    const NEXT: &[&str] = &["ControlStepped(Next)"];
+    const PREVIOUS: &[&str] = &["ControlStepped(Previous)"];
+    /// Tab where it goes from control to control.
+    const TAB: Bound = &[(Modifiers::NONE, NEXT), (Modifiers::SHIFT, PREVIOUS)];
+    /// The keys that go from control to control on a menu and a dialog.
+    fn surface_keys() -> [(Press, Bound<'static>); 5] {
+        const FORTH: Bound = &[(Modifiers::NONE, NEXT)];
+        const BACK: Bound = &[(Modifiers::NONE, PREVIOUS)];
+        [
+            (named(Named::Tab), TAB),
+            (named(Named::ArrowRight), FORTH),
+            (named(Named::ArrowDown), FORTH),
+            (named(Named::ArrowLeft), BACK),
+            (named(Named::ArrowUp), BACK),
+        ]
+    }
+
     /// Each key pressed with every set of modifiers: the listed ones publish
     /// their messages, all others publish nothing.
     #[track_caller]
@@ -598,7 +644,7 @@ mod tests {
                     ],
                 ),
                 (named(Named::Enter), &[(plain, &["Grid(OpenPreview(1))"])]),
-                (named(Named::Tab), &[]),
+                (named(Named::Tab), TAB),
             ],
         );
     }
@@ -1293,7 +1339,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_menu_swallows_every_key_but_escape() {
+    fn an_open_menu_swallows_every_key_but_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
         state.focused_index = Some(1);
@@ -1305,12 +1351,13 @@ mod tests {
                 (character("t"), &[]),
                 (character("x"), &[]),
                 (character("z").holding(Modifiers::COMMAND), &[]),
-                (named(Named::ArrowRight), &[]),
+                (named(Named::PageDown), &[]),
                 (named(Named::Enter), &[]),
                 (named(Named::F1), &[]),
                 (named(Named::Escape), &["PopoverDismissed"]),
             ],
         );
+        assert_bound_only(&mut state, surface_keys());
         assert_eq!(state.focused_index, Some(1), "a key moved the focus");
     }
 
@@ -1359,7 +1406,8 @@ mod tests {
             ),
             (settings(), named(Named::F1), false),
             (settings(), shifted("/", "?"), false),
-            (settings(), named(Named::ArrowRight), false),
+            (settings(), named(Named::PageDown), false),
+            (settings(), named(Named::Enter), false),
             (Modal::IngestFailures, named(Named::Escape), true),
             (Modal::IngestFailures, named(Named::F1), false),
             (Modal::IngestFailures, character("x"), false),
@@ -1368,6 +1416,10 @@ mod tests {
             let name = format!("{:?} with {:?}", key.key, key.modifiers);
             assert_eq!(press(&mut state, &key), [""; 0], "{name}");
             assert_eq!(state.modal.is_none(), closes, "{name}");
+        }
+        for modal in [settings(), Modal::IngestFailures, Modal::Shortcuts] {
+            state.modal = Some(modal);
+            assert_bound_only(&mut state, surface_keys());
         }
         assert_eq!(state.focused_index, Some(1));
     }

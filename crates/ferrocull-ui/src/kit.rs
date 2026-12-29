@@ -5,8 +5,8 @@
 //! `on_press` or `width`. A button without a message is disabled, which is how
 //! iced spells it.
 //!
-//! Only text fields can show keyboard focus: iced 0.14 gives buttons and
-//! drop-downs no focus at all, so none of them pretends to have it.
+//! iced 0.14 gives buttons no keyboard focus, so a button the keyboard reaches is
+//! wrapped in a [`stop`]. Text fields have a focus of their own.
 
 use ferrocull_core::ColorLabel;
 use iced::{
@@ -22,7 +22,10 @@ use iced::{
 use crate::{
     fonts, icons, styles,
     theme::{Surface, height, radius, spacing, tokens, tokens_on},
-    widgets::glass::{Glass, Pane},
+    widgets::{
+        Place, TabStop,
+        glass::{Glass, Pane},
+    },
 };
 
 /// Size of body text and of a control's label.
@@ -183,6 +186,26 @@ fn standard<'a, Message: 'a>(
         .height(height::CONTROL)
         .padding([0.0, 10.0])
         .style(move |_, status| styles::standard(tokens_on(surface), status))
+}
+
+/// `button`, reached with Tab and pressed with Space or Enter. While it has the
+/// keys a ring in the focus color shows it. `on_press` of `None` disables it.
+pub(crate) fn stop<'a, Message: Clone + 'a>(
+    button: Button<'a, Message>,
+    on_press: Option<Message>,
+    place: Place,
+) -> TabStop<'a, Message> {
+    TabStop::new(button, on_press, place, tokens().focus, radius::CONTROL)
+}
+
+/// A [`choice`] the keyboard reaches.
+pub(crate) fn choice_stop<'a, Message: Clone + 'a>(
+    content: impl Into<Element<'a, Message>>,
+    selected: bool,
+    on_press: Message,
+    place: Place,
+) -> TabStop<'a, Message> {
+    stop(choice(content, selected), Some(on_press), place).radius(radius::INNER)
 }
 
 /// A button that opens a popover under it. It stays marked while the popover is

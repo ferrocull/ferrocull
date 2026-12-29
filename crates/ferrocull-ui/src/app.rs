@@ -31,14 +31,21 @@ use ferrocull_core::{
 use ferrocull_devices::{ScannedFile, Source};
 use iced::{
     Subscription, Task, Theme,
-    keyboard::{self, Event as KeyboardEvent, Modifiers},
+    advanced::widget::{
+        operate,
+        operation::{
+            focusable::{focus_next, focus_previous, unfocus},
+            scope,
+        },
+    },
+    keyboard::{self, Event as KeyboardEvent, Key, Modifiers, key::Named},
     task::sipper,
 };
 
 use crate::{
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
     messages::{
-        Message, Panel, Popover, ScanEvent, Section, compare as compare_msg, grid as grid_msg,
+        Message, Panel, Popover, ScanEvent, Section, Step, compare as compare_msg, grid as grid_msg,
     },
     motion::{self, Reveal},
     undo, views,
@@ -601,6 +608,28 @@ impl Ferrocull {
         )
     }
 
+    /// Whether a dialog or a full-screen view lies over the grid and its bars.
+    fn is_grid_covered(&self) -> bool {
+        self.modal.is_some() || !matches!(self.view_mode, ViewMode::Grid)
+    }
+
+    /// Give the keys to a neighbour of the control that has them, among those of
+    /// the surface that holds the keyboard. From none, the first or the last one
+    /// takes them.
+    fn step_control(&self, step: Step) -> Task<Message> {
+        let surface = if self.modal.is_some() {
+            window::DIALOG_ID
+        } else if self.popover.is_some() {
+            views::toolbar::MENU_ID
+        } else {
+            window::BARS_ID
+        };
+        match step {
+            Step::Next => operate(scope(surface.into(), focus_next())),
+            Step::Previous => operate(scope(surface.into(), focus_previous())),
+        }
+    }
+
     /// Drag the edge of `panel` to `width`, as far as the grid's room allows.
     fn resize_panel(&mut self, panel: Panel, width: f32) {
         // In a narrow window the panels show narrower than they were set to be.
@@ -937,8 +966,17 @@ fn window_settings() -> iced::window::Settings {
     }
 }
 
-fn subscription(state: &Ferrocull) -> Subscription<Message> {
-    let keys = keyboard::listen().filter_map(|event| match event {
+/// What a key event that no widget took says to the application.
+fn key_message(event: KeyboardEvent) -> Option<Message> {
+    match event {
+        // A held Space or Enter acts once. The control it pressed may be gone by
+        // the first repeat, which would then open the preview.
+        KeyboardEvent::KeyPressed {
+            key: Key::Named(Named::Space | Named::Enter),
+            repeat: true,
+            ..
+        }
+        | KeyboardEvent::KeyReleased { .. } => None,
         KeyboardEvent::KeyPressed {
             key,
             modified_key,
@@ -950,8 +988,11 @@ fn subscription(state: &Ferrocull) -> Subscription<Message> {
             modifiers,
         }),
         KeyboardEvent::ModifiersChanged(modifiers) => Some(Message::ModifiersChanged(modifiers)),
-        KeyboardEvent::KeyReleased { .. } => None,
-    });
+    }
+}
+
+fn subscription(state: &Ferrocull) -> Subscription<Message> {
+    let keys = keyboard::listen().filter_map(key_message);
     let tick = iced::time::every(Duration::from_mins(1)).map(|_| Message::Tick);
     let devices = Subscription::run(devices::device_events);
     let window = iced::window::events().filter_map(|(id, event)| match event {
@@ -971,6 +1012,7 @@ fn subscription(state: &Ferrocull) -> Subscription<Message> {
 fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
     state.now = Instant::now();
     let floating = state.floating();
+    let covered = state.is_grid_covered();
     let task = dispatch(state, message);
     // Preview, compare and dialogs cover the toolbar, so nothing it opened stays.
     if state.modal.is_some() || !matches!(state.view_mode, ViewMode::Grid) {
@@ -981,6 +1023,13 @@ fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
         state.float = Reveal::new(false, motion::FLOAT);
         state.float.set(true, state.now, state.reduce_motion);
     }
+    // What covers the grid stops presses but no keys, so a control or a text
+    // field beneath would go on answering them.
+    let release = if state.is_grid_covered() && !covered {
+        operate(unfocus())
+    } else {
+        Task::none()
+    };
     // Any message may be the one that ends the scan, so the arrivals window
     // closes here rather than at a single scan-completion site.
     if !state.scan_in_flight() {
@@ -991,7 +1040,7 @@ fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
     // after the state has settled. It is a cheap no-op when nothing relevant
     // changed (no cells entered or left the window).
     let sync = state.reconcile_thumbnail_window();
-    Task::batch([task, sync])
+    Task::batch([task, sync, release])
 }
 
 #[expect(
@@ -1043,6 +1092,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             state.popover = None;
             Task::none()
         }
+        Message::ControlStepped(step) => state.step_control(step),
         Message::PanelResized(panel, width) => {
             state.resize_panel(panel, width);
             Task::none()
@@ -1208,19 +1258,29 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{collections::VecDeque, path::PathBuf};
 
     use ferrocull_core::{
         AppSettings, FileCategory, Preferences,
-        media::{CaptureSettings, CaptureTime, Item},
+        media::{CaptureSettings, CaptureTime, Item, SortOrder},
         metadata_store,
         persistence::MediaDatabase,
         xmp::Metadata,
     };
     use ferrocull_devices::ScannedFile;
+    use iced::{
+        Event, Point, Size,
+        futures::{FutureExt, StreamExt},
+        keyboard::{Key, Modifiers, key::Named},
+        mouse,
+    };
 
-    use super::{ArrivalsWindow, Ferrocull, dispatch, update};
-    use crate::messages::{Message, Popover, ScanEvent, grid, settings};
+    use super::{ArrivalsWindow, Ferrocull, Modal, ViewMode, dispatch, update, window};
+    use crate::{
+        headless,
+        messages::{FailureInfo, Message, Panel, Popover, ScanEvent, grid, settings},
+        motion::{self, Reveal},
+    };
 
     /// An app holding the frames `a`, `b` and `c`, in that order, with its
     /// database and caches in `dir`.
@@ -1312,14 +1372,14 @@ mod tests {
         for leaving in [
             Message::Grid(grid::Message::OpenPreview(0)),
             Message::Settings(settings::Message::Open),
-            Message::WindowResized(iced::Size::new(1600.0, 900.0)),
+            Message::WindowResized(Size::new(1600.0, 900.0)),
         ] {
             drop(update(&mut state, Message::PopoverToggled(Popover::Filter)));
             assert_eq!(state.popover, Some(Popover::Filter));
             drop(update(&mut state, leaving.clone()));
             assert_eq!(state.popover, None, "after {leaving:?}");
             state.modal = None;
-            state.view_mode = super::ViewMode::Grid;
+            state.view_mode = ViewMode::Grid;
         }
     }
 
@@ -1356,6 +1416,268 @@ mod tests {
             for stored in [false, true] {
                 assert!(ArrivalsWindow::Tag.tag_for_arrival(stored, is_ingested));
                 assert!(!ArrivalsWindow::Untag.tag_for_arrival(stored, is_ingested));
+            }
+        }
+    }
+
+    /// The app in a window, driven by keys and presses alone.
+    struct Driven {
+        state: Ferrocull,
+        window: headless::Window,
+        /// Loading a photograph asks for one.
+        runtime: tokio::runtime::Runtime,
+    }
+
+    impl Driven {
+        fn new(dir: &tempfile::TempDir, size: Size) -> Self {
+            let mut driven = Self {
+                state: app(dir),
+                window: headless::Window::new(size),
+                runtime: tokio::runtime::Runtime::new().unwrap(),
+            };
+            driven.state.reduce_motion = true;
+            driven.run(vec![Message::WindowResized(size)]);
+            driven
+        }
+
+        /// Handles `messages` and what follows from them at once, as iced does
+        /// before it draws again.
+        fn run(&mut self, messages: Vec<Message>) {
+            let runtime = self.runtime.handle().clone();
+            let _guard = runtime.enter();
+            let mut waiting = VecDeque::from(messages);
+            while let Some(message) = waiting.pop_front() {
+                let task = update(&mut self.state, message);
+                let Some(mut actions) = iced_runtime::task::into_stream(task) else {
+                    continue;
+                };
+                while let Some(Some(action)) = actions.next().now_or_never() {
+                    match action {
+                        iced_runtime::Action::Output(next) => waiting.push_back(next),
+                        iced_runtime::Action::Widget(operation) => {
+                            self.window.operate(window::view(&self.state), operation);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        fn send(&mut self, event: Event, at: Option<Point>) {
+            let view = window::view(&self.state);
+            let (mut messages, is_captured) = self.window.event(view, event.clone(), at);
+            if let Event::Keyboard(event) = event
+                && !is_captured
+            {
+                messages.extend(super::key_message(event));
+            }
+            self.run(messages);
+        }
+
+        fn press(&mut self, keys: &[Named]) {
+            for &key in keys {
+                self.send(headless::key_press(key), None);
+            }
+        }
+
+        /// Whether a control or a text field has the keys.
+        fn has_keys(&mut self) -> bool {
+            let count = self.window.keys(window::view(&self.state));
+            count.focused.is_some()
+        }
+
+        fn walk(&mut self, container: &'static str) -> Vec<String> {
+            self.window.walk(|| window::view(&self.state), container)
+        }
+    }
+
+    const WINDOW: Size = Size::new(1400.0, 800.0);
+
+    /// A filter set from the keyboard, and the photographs again right after.
+    #[test]
+    fn a_control_in_the_bars_gives_the_keys_back_to_the_photographs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.sources_panel = Reveal::new(false, motion::PANEL);
+        app.state.focused_index = Some(0);
+
+        // Past the Sources button and four file types, the unrated.
+        app.press(&[Named::Tab; 6]);
+        app.press(&[Named::Enter]);
+        assert!(app.state.config.selected_ratings.contains(&0));
+        app.press(&[Named::Enter]);
+        assert!(app.state.config.selected_ratings.is_empty());
+
+        app.press(&[Named::Escape]);
+        assert!(!app.has_keys());
+        assert_eq!(app.state.focused_index, Some(0), "Escape moved the focus");
+
+        app.press(&[Named::Tab, Named::ArrowRight]);
+        assert!(!app.has_keys());
+        assert_eq!(app.state.focused_index, Some(1));
+        app.press(&[Named::Space]);
+        assert!(matches!(app.state.view_mode, ViewMode::Preview(_)));
+    }
+
+    #[test]
+    fn a_menu_opened_by_key_returns_the_keys_to_its_button() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+        let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
+        // Ingest, Settings, View.
+        for _ in 0..3 {
+            app.send(back.clone(), None);
+        }
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+
+        app.press(&[Named::ArrowDown, Named::ArrowDown, Named::Space]);
+        assert_eq!(app.state.config.view.sort_order, SortOrder::Rating);
+        app.press(&[Named::Escape]);
+        assert_eq!(app.state.popover, None);
+        assert!(app.has_keys());
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+        assert_eq!(app.state.focused_index, Some(0), "a key moved the focus");
+    }
+
+    #[test]
+    fn settings_hold_the_keys_until_they_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+        let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
+        app.send(back.clone(), None);
+        app.send(back, None);
+        app.press(&[Named::Enter]);
+        assert!(app.state.settings().is_some());
+        assert!(!app.has_keys(), "the button beneath still has the keys");
+
+        // The close button, the three themes, then Reduce motion.
+        let reduced = app.state.reduce_motion;
+        app.press(&[Named::Tab; 5]);
+        app.press(&[Named::Space]);
+        assert_eq!(app.state.reduce_motion, !reduced);
+
+        app.press(&[Named::ArrowUp; 4]);
+        app.press(&[Named::Enter]);
+        assert!(app.state.modal.is_none());
+        // Still held, Enter must not open the preview behind the dialog.
+        let held = headless::key_event(Key::Named(Named::Enter), Modifiers::NONE, true);
+        app.send(held, None);
+        assert!(matches!(app.state.view_mode, ViewMode::Grid));
+    }
+
+    #[test]
+    fn tab_reaches_every_control_of_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.run(vec![Message::Settings(settings::Message::Open)]);
+        let resting = [
+            "Settings(Close)",
+            "Settings(ThemeChanged(Auto))",
+            "Settings(ThemeChanged(Dark))",
+            "Settings(ThemeChanged(Light))",
+            "Settings(ReduceMotionToggled)",
+            "Settings(ThumbnailResolutionSelected(256))",
+            "Settings(ThumbnailResolutionSelected(512))",
+            "Settings(BrowseCacheDir)",
+        ];
+        assert_eq!(app.walk(window::DIALOG_ID), resting);
+
+        let settings = app.state.settings_mut().unwrap();
+        settings.pending_thumbnail_resolution = Some(512);
+        settings.pending_cache_dir = Some("/elsewhere".into());
+        let asking = app.walk(window::DIALOG_ID);
+        let (rebuild, move_cache) = (&asking[7..9], &asking[10..]);
+        assert_eq!(
+            rebuild,
+            [
+                "Settings(ConfirmThumbnailResolution)",
+                "Settings(CancelThumbnailResolution)"
+            ]
+        );
+        assert_eq!(
+            move_cache,
+            ["Settings(ConfirmCacheDir)", "Settings(CancelCacheDir)"]
+        );
+
+        // Neither can start during a scan.
+        app.state.scanning = true;
+        let waiting = app.walk(window::DIALOG_ID);
+        assert_eq!(waiting.len(), asking.len() - 2, "{waiting:?}");
+        assert!(waiting.iter().all(|sent| !sent.contains("Confirm")));
+    }
+
+    #[test]
+    fn tab_reaches_the_files_that_failed_to_ingest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.selected.insert(0);
+        app.state.last_ingest_failures = vec![FailureInfo {
+            source: app.state.media.item(0).path.clone(),
+            error: String::new(),
+            rendered_dest: None,
+        }];
+        let toggle = "Destination(ToggleIngestFailures)";
+        assert_eq!(app.walk(window::BARS_ID).last().unwrap(), toggle);
+
+        app.state.modal = Some(Modal::IngestFailures);
+        assert_eq!(
+            app.walk(window::DIALOG_ID),
+            [toggle, "Destination(RetryFailedIngest)"]
+        );
+    }
+
+    /// Opening a panel narrows the toolbar, which then shows fewer filters and
+    /// other buttons. The one that was pressed must not lose the keys.
+    #[test]
+    fn a_panel_button_keeps_the_keys_when_the_toolbar_changes() {
+        for (held, panel) in [
+            (Modifiers::NONE, Panel::Left),
+            (Modifiers::SHIFT, Panel::Right),
+        ] {
+            for width in [900.0, 1024.0, 1400.0] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut app = Driven::new(&dir, Size::new(width, 768.0));
+                app.state.focused_index = Some(0);
+                let tab = headless::key_event(Key::Named(Named::Tab), held, false);
+                app.send(tab, None);
+                let shown = app.state.panel(panel).is_shown();
+                for expected in [!shown, shown] {
+                    app.press(&[Named::Enter]);
+                    let now = app.state.panel(panel).is_shown();
+                    assert_eq!(now, expected, "{panel:?} at {width}");
+                }
+                assert!(matches!(app.state.view_mode, ViewMode::Grid));
+            }
+        }
+    }
+
+    /// A text field has the keys after a press on it, until Tab or a view that
+    /// covers it takes them.
+    #[test]
+    fn a_text_field_gives_the_keys_up() {
+        let dir = tempfile::tempdir().unwrap();
+        for leave in [Named::Tab, Named::Enter] {
+            let mut app = Driven::new(&dir, WINDOW);
+            app.state.focused_index = Some(0);
+            app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+            // Down the panel until a press lands on a field.
+            let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+            let on_a_field = (60..700_u16).step_by(6).any(|y| {
+                app.send(press.clone(), Some(Point::new(1250.0, f32::from(y))));
+                app.has_keys()
+            });
+            assert!(on_a_field);
+            app.press(&[leave]);
+            let kept = app.window.keys(window::view(&app.state)).focused;
+            if leave == Named::Tab {
+                assert_eq!(kept, Some(0), "not on the first button of the bars");
+            } else {
+                assert!(matches!(app.state.view_mode, ViewMode::Preview(_)));
+                assert_eq!(kept, None);
             }
         }
     }

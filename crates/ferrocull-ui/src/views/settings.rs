@@ -12,6 +12,7 @@ use crate::{
     kit,
     messages::settings::Message,
     theme::{Surface, spacing},
+    widgets::Place,
 };
 
 /// Selectable grid thumbnail resolutions (longest edge, in pixels).
@@ -28,28 +29,35 @@ pub(crate) fn settings(
     scan_in_flight: bool,
 ) -> Element<'static, Message> {
     let themes = kit::choices(ThemePreference::ALL.map(|preference| {
-        kit::choice(
+        kit::choice_stop(
             text(preference.to_string()).size(kit::TEXT),
             preference == theme,
+            Message::ThemeChanged(preference),
+            Place::Surface,
         )
-        .on_press(Message::ThemeChanged(preference))
         .into()
     }));
-    let motion = kit::on_off(
-        text("Reduce motion").size(kit::TEXT),
-        reduce_motion,
-        Some(Message::ReduceMotionToggled),
+    let on_toggle = Some(Message::ReduceMotionToggled);
+    let motion = kit::stop(
+        kit::on_off(
+            text("Reduce motion").size(kit::TEXT),
+            reduce_motion,
+            on_toggle.clone(),
+        ),
+        on_toggle,
+        Place::Surface,
     );
 
     let shown_resolution = state
         .pending_thumbnail_resolution
         .unwrap_or(thumbnail_resolution);
     let resolutions = kit::choices(THUMBNAIL_RESOLUTIONS.map(|resolution| {
-        kit::choice(
+        kit::choice_stop(
             text(format!("{resolution} px")).size(kit::TEXT),
             resolution == shown_resolution,
+            Message::ThumbnailResolutionSelected(resolution),
+            Place::Surface,
         )
-        .on_press(Message::ThumbnailResolutionSelected(resolution))
         .into()
     }));
     let appearance = column![
@@ -80,7 +88,11 @@ pub(crate) fn settings(
     let location = kit::well(kit::body(cache_display).wrapping(text::Wrapping::WordOrGlyph))
         .padding([5.0, spacing::SM])
         .width(Fill);
-    let browse = kit::button("Browse\u{2026}", Surface::Card).on_press(Message::BrowseCacheDir);
+    let browse = kit::stop(
+        kit::button("Browse\u{2026}", Surface::Card),
+        Some(Message::BrowseCacheDir),
+        Place::Surface,
+    );
 
     let mut cache_section = column![
         kit::body("Cache location"),
@@ -135,9 +147,16 @@ fn confirm_callout(
     disabled: bool,
     disabled_note: &'static str,
 ) -> Element<'static, Message> {
-    let apply =
-        kit::button(apply_label, Surface::Well).on_press_maybe((!disabled).then_some(apply_msg));
-    let cancel = kit::quiet(text("Cancel").size(kit::TEXT)).on_press(cancel_msg);
+    let apply = kit::stop(
+        kit::button(apply_label, Surface::Well),
+        (!disabled).then_some(apply_msg),
+        Place::Surface,
+    );
+    let cancel = kit::stop(
+        kit::quiet(text("Cancel").size(kit::TEXT)),
+        Some(cancel_msg),
+        Place::Surface,
+    );
     let note = disabled.then(|| kit::note(disabled_note));
 
     kit::well(

@@ -371,6 +371,13 @@ pub(crate) enum Panel {
     Right,
 }
 
+/// Which control Tab or an arrow gives the keys to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Next,
+    Previous,
+}
+
 /// The surfaces the toolbar opens. One is open at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Popover {
@@ -398,6 +405,9 @@ pub(crate) enum Message {
     TogglePanel(Panel),
     PopoverToggled(Popover),
     PopoverDismissed,
+    /// Give the keys to a neighbour of the control that has them: on the open
+    /// menu or dialog, else in the bars over the grid.
+    ControlStepped(Step),
     /// A frame is about to be drawn while something moves.
     Frame,
     PanelResized(Panel, f32),
