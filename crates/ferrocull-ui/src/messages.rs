@@ -409,6 +409,9 @@ pub(crate) enum Message {
     TogglePanel(Panel),
     PopoverToggled(Popover),
     PopoverDismissed,
+    /// A left press or a touch came after a key that gave a control the keys or
+    /// opened or left open a menu, and beside that menu.
+    ControlsReleased,
     /// A frame is about to be drawn while something moves.
     Frame,
     PanelResized(Panel, f32),

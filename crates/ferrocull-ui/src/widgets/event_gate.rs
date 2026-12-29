@@ -2,7 +2,7 @@
 //!
 //! A gate closure reads each incoming event and returns a [`Verdict`]: pass it
 //! to the wrapped widget, drop it (the child never sees it, and it stays
-//! uncaptured so subscriptions still receive it), publish a message and
+//! uncaptured), publish a message and
 //! capture it, notify with a message and let the event travel on untouched, take
 //! the keyboard from what the child holds before the child sees the event, offer a
 //! message for what the child leaves alone, or let the event act only as the first
@@ -45,10 +45,31 @@ pub(crate) enum Verdict<Message> {
     /// Forward the event, then publish `Message` and capture it if the wrapped
     /// widget has left it alone.
     Offer(Message),
-    /// Forward the event as the press the view answers, if the controls are in play:
-    /// by `in_play`, or because one of them had the keys. A press the view no longer
-    /// answers is captured and kept from the wrapped widget.
-    OnePress { in_play: bool },
+    /// Forward the press, a left press or a touch after taking the keys from what is
+    /// inside. The view has answered one if `in_play`, or if a control that had the
+    /// keys saw it. A later press is captured and kept from the wrapped widget if
+    /// it `waits`. Otherwise it is forwarded and publishes `late`, and what the first
+    /// one did to the keys stays.
+    OnePress {
+        in_play: bool,
+        waits: bool,
+        late: Option<Message>,
+    },
+}
+
+/// Whether the application hears of `event` as a key pressed.
+pub(crate) fn is_key_press(event: &iced::Event) -> bool {
+    matches!(event, iced::Event::Keyboard(press @ keyboard::Event::KeyPressed { .. })
+        if key_message(press.clone()).is_some())
+}
+
+/// Whether `event` gives a text field it lands on the keys. No other press does.
+fn is_main_press(event: &iced::Event) -> bool {
+    matches!(
+        event,
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | iced::Event::Touch(touch::Event::FingerPressed { .. })
+    )
 }
 
 /// The rule an [`EventGate`] applies to every event it sees.
@@ -116,50 +137,40 @@ pub(crate) fn keyboard_shield<'a, Message>(
     })
 }
 
-/// Let a press take the keys from every control and text field in `content`,
-/// whatever it lands on. A text field it lands on then takes them itself, which
-/// it does for the left button and a touch only, so no other press counts.
+/// Let a left press or a touch take the keys from every control and text field in
+/// `content`, whatever it lands on, and hold back the keys that arrive with a press
+/// the controls answered: any where a menu or a dialog `is_open`, elsewhere a key
+/// that finds one of them with the keys, or one that `is_step`, which gives one the
+/// keys. Where the `pointer_waits`, a press of it is held back too.
 ///
-/// The controls cannot see to that themselves: a layer that captures the press
-/// keeps it from those beneath.
-pub(crate) fn press_releases_keys<'a, Message>(
-    content: impl Into<Element<'a, Message>>,
-) -> EventGate<'a, Message> {
-    EventGate::new(content, |event, _cursor, _bounds| match event {
-        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-        | iced::Event::Touch(touch::Event::FingerPressed { .. }) => Verdict::ReleaseKeys,
-        _ => Verdict::Pass,
-    })
-}
-
-/// Let one press act on `content` while its controls are in play: where a menu or
-/// a dialog `is_open`, where one of them has the keys, or where the press
-/// `is_step`, which gives one the keys.
-///
-/// iced hands out the events that arrive together before it handles the first, so
-/// a press after it would act on a control or a menu that is about to change.
-pub(crate) fn one_press<'a, Message: 'a>(
+/// The controls cannot let go themselves: a layer that captures the press keeps it
+/// from those beneath. iced hands out the events that arrive together before it
+/// handles the first, so a key after it would act on a control or a menu that is about
+/// to change.
+pub(crate) fn one_press<'a>(
     content: impl Into<Element<'a, Message>>,
     is_open: bool,
+    pointer_waits: bool,
     is_step: impl Fn(&Key, Modifiers) -> bool + 'a,
 ) -> EventGate<'a, Message> {
-    EventGate::new(
-        press_releases_keys(content),
-        move |event, _cursor, _bounds| match event {
-            iced::Event::Keyboard(press @ keyboard::Event::KeyPressed { key, modifiers, .. })
-                if key_message(press.clone()).is_some() =>
-            {
-                Verdict::OnePress {
-                    in_play: is_open || is_step(key, *modifiers),
-                }
+    EventGate::new(content, move |event, _cursor, _bounds| match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+            if is_key_press(event) =>
+        {
+            Verdict::OnePress {
+                in_play: is_open || is_step(key, *modifiers),
+                waits: true,
+                late: None,
             }
-            iced::Event::Mouse(mouse::Event::ButtonPressed(_))
-            | iced::Event::Touch(touch::Event::FingerPressed { .. }) => {
-                Verdict::OnePress { in_play: is_open }
-            }
-            _ => Verdict::Pass,
+        }
+        iced::Event::Mouse(mouse::Event::ButtonPressed(_))
+        | iced::Event::Touch(touch::Event::FingerPressed { .. }) => Verdict::OnePress {
+            in_play: is_open,
+            waits: pointer_waits,
+            late: (!is_open && is_main_press(event)).then_some(Message::ControlsReleased),
         },
-    )
+        _ => Verdict::Pass,
+    })
 }
 
 /// Send the application every key that `content` leaves alone.
@@ -270,6 +281,7 @@ where
         viewport: &Rectangle,
     ) {
         let mut offered = None;
+        let mut releases = false;
         let mut press = None;
         match (self.gate)(event, cursor, layout.bounds()) {
             Verdict::Drop => return,
@@ -279,22 +291,26 @@ where
                 return;
             }
             Verdict::Notify(message) if !shell.is_event_captured() => shell.publish(message),
-            Verdict::ReleaseKeys => {
-                self.content.as_widget_mut().operate(
-                    &mut tree.children[0],
-                    layout,
-                    renderer,
-                    &mut focusable::unfocus(),
-                );
-                shell.request_redraw();
-            }
-            Verdict::OnePress { .. } if self.answered => {
+            Verdict::OnePress { waits: true, .. } if self.answered => {
                 shell.capture_event();
                 return;
             }
-            Verdict::OnePress { in_play } => press = Some(in_play),
+            Verdict::OnePress { in_play, late, .. } => {
+                releases = !self.answered && is_main_press(event);
+                press = Some((in_play, late.filter(|_| self.answered)));
+            }
+            Verdict::ReleaseKeys => releases = true,
             Verdict::Offer(message) => offered = Some(message),
             Verdict::Publish(_) | Verdict::Notify(_) | Verdict::Pass => {}
+        }
+        if releases {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut focusable::unfocus(),
+            );
+            shell.request_redraw();
         }
 
         self.content.as_widget_mut().update(
@@ -311,10 +327,15 @@ where
             shell.publish(message);
             shell.capture_event();
         }
-        // A control that had the keys has invalidated the view.
-        if press.is_some_and(|in_play| in_play || shell.are_widgets_invalid()) {
-            self.answered = true;
-            shell.invalidate_widgets();
+        if let Some((in_play, late)) = press {
+            if let Some(message) = late {
+                shell.publish(message);
+            }
+            // A control that had the keys has invalidated the view.
+            if in_play || shell.are_widgets_invalid() {
+                self.answered = true;
+                shell.invalidate_widgets();
+            }
         }
     }
 

@@ -330,7 +330,8 @@ mod tests {
     use super::{Place, TabStop};
     use crate::{
         headless::{Window, key_event, key_press, lay_out, renderer},
-        widgets::event_gate::press_releases_keys,
+        messages::Message,
+        widgets::one_press,
     };
 
     const RING: Color = Color::from_rgb(1.0, 0.0, 0.0);
@@ -428,18 +429,22 @@ mod tests {
     /// the keys from the control all the same. A text field pressed gets them.
     #[test]
     fn a_press_takes_the_keys_from_a_control_under_another_layer() {
-        #[derive(Debug, Clone)]
-        enum Sent {
-            Pressed,
-            Typed,
-        }
-        let view = || -> Element<'static, Sent> {
+        let view = || -> Element<'static, Message> {
             let button = iced::widget::button(Space::new().width(40).height(20)).padding(0);
-            let control = TabStop::new(button, Some(Sent::Pressed), Place::Bar, RING, 0.0);
-            let field = text_input("", "").on_input(|_| Sent::Typed).width(80);
+            let control = TabStop::new(
+                button,
+                Some(Message::ToggleShortcuts),
+                Place::Bar,
+                RING,
+                0.0,
+            );
+            let field = text_input("", "")
+                .on_input(|_| Message::ToggleInfoStrip)
+                .width(80);
             let panel = opaque(column![field, Space::new().height(40)]);
             let above = container(panel).padding(iced::padding::left(100));
-            press_releases_keys(stack![control, above].width(200).height(200)).into()
+            let layers = stack![control, above].width(200).height(200);
+            one_press(layers, false, false, |_, _| false).into()
         };
         let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
         for (at, has_keys) in [

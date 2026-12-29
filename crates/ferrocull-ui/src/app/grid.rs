@@ -68,9 +68,9 @@ fn count_echo(tag: bool, n: usize) -> String {
 
 pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message> {
     match msg {
-        // A click that reached the card along with the key that opened the preview.
-        grid::Message::FileFocused(_) | grid::Message::RangeTagTo(_) if state.is_grid_covered() => {
-        }
+        // A click that reached the card along with the key that opened a view or a
+        // menu over it.
+        grid::Message::OnCard(..) if state.is_grid_covered() || state.popover.is_some() => {}
         grid::Message::OnCard(idx, message) => {
             // iced builds a click from the grid it drew last and handles it
             // after the messages already waiting, which can hide the card.
@@ -2127,6 +2127,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
         for (name, event, shift, command) in card_clicks(&state, 1) {
+            state.view_mode = ViewMode::Grid;
             state.focused_index = Some(0);
             on_grid(&mut state, event, shift, command);
             let focus = state.focused_index;
