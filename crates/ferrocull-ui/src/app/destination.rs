@@ -533,14 +533,14 @@ mod tests {
 
     use super::{
         super::{StatusMessage, dispatch, tests::app},
-        Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, PathBuf, Pattern, PostIngest,
+        Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, PathBuf, Pattern,
         failure_reason, item_to_media_file, results_to_ingest_result,
     };
     #[cfg(unix)]
     use crate::messages::profile;
     use crate::{
         app::window::backup_note,
-        messages::{destination, filters, grid},
+        messages::{PostIngest, destination, filters, grid},
     };
 
     /// The reason names the side that failed: a pulled card and a full disk are
@@ -638,7 +638,6 @@ mod tests {
         assert_eq!(backup_note(&state).as_deref(), two);
     }
 
-    /// Runs `task` and everything it leads to.
     #[cfg(unix)]
     async fn finish(state: &mut Ferrocull, first: iced::Task<Message>) {
         let mut tasks = vec![first];
