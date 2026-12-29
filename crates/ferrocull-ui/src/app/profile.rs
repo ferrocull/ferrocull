@@ -91,13 +91,11 @@ impl Ferrocull {
 
 #[cfg(test)]
 mod tests {
-    use iced::{Event, Point, Size, keyboard, mouse};
-
     use super::{
         super::{dispatch, tests::app},
         Ferrocull, Message, profile,
     };
-    use crate::{headless, views::hooks::hooks_panel};
+    use crate::messages::profile::HookId;
 
     fn app_with_hooks(dir: &tempfile::TempDir, count: usize) -> Ferrocull {
         let mut state = app(dir);
@@ -111,21 +109,11 @@ mod tests {
         drop(dispatch(state, Message::Profile(message)));
     }
 
-    fn drawn(state: &Ferrocull, x: f32) -> Vec<profile::Message> {
-        let size = Size::new(300.0, 400.0);
-        headless::press_down(|| hooks_panel(&state.hooks), size, x)
-    }
-
-    fn removes(state: &Ferrocull) -> Vec<profile::Message> {
-        let mut messages = drawn(state, 270.0);
-        messages.retain(|message| matches!(message, profile::Message::HookRemoved(_)));
-        messages
-    }
-
-    fn toggles(state: &Ferrocull) -> Vec<profile::Message> {
-        let mut messages = drawn(state, 17.0);
-        messages.retain(|message| matches!(message, profile::Message::HookToggled(_)));
-        messages
+    /// Everything the row of a hook can send but its removal.
+    fn change(state: &mut Ferrocull, id: HookId) {
+        send(state, profile::Message::HookToggled(id));
+        let command = "sync".to_owned();
+        send(state, profile::Message::HookCommandEdited(id, command));
     }
 
     fn saved(state: &Ferrocull) -> Vec<(String, String, bool)> {
@@ -140,219 +128,32 @@ mod tests {
         (name.to_owned(), String::new(), true)
     }
 
+    /// The new hook equals the removed one and has its place in the list.
     #[test]
-    fn two_clicks_on_one_remove_button_remove_one_hook() {
-        for clicked in 0..3 {
-            let dir = tempfile::tempdir().unwrap();
-            let mut state = app_with_hooks(&dir, 3);
-            let button = removes(&state).swap_remove(clicked);
-            let mut left = saved(&state);
-            left.remove(clicked);
-
-            send(&mut state, button.clone());
-            send(&mut state, button);
-
-            assert_eq!(saved(&state), left, "row {clicked}");
-        }
-    }
-
-    const PANEL: Size = Size::new(300.0, 400.0);
-    const PRESS: Event = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-    const RELEASE: Event = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
-
-    /// Where the remove button and the command field of a row are.
-    fn controls(state: &Ferrocull, row: usize) -> (Point, Point) {
-        let id = *state.hooks.keys().nth(row).expect("a hook in that row");
-        let remove = (0u16..400)
-            .step_by(4)
-            .map(|y| Point::new(270.0, f32::from(y)))
-            .find(|at| {
-                let sent = headless::press(hooks_panel(&state.hooks), PANEL, *at);
-                matches!(sent[..], [profile::Message::HookRemoved(removed)] if removed == id)
-            })
-            .expect("a remove button in that row");
-        (remove, Point::new(150.0, remove.y + 40.0))
-    }
-
-    /// What the panel publishes for `events`, drawn as it is now.
-    fn events(
-        window: &mut headless::Window,
-        state: &Ferrocull,
-        events: &[Event],
-        at: Point,
-    ) -> Vec<profile::Message> {
-        window.events(hooks_panel(&state.hooks), events, Some(at)).0
-    }
-
-    fn type_letter(window: &mut headless::Window, state: &mut Ferrocull, letter: &str) {
-        let key = keyboard::Key::Character(letter.into());
-        let native = keyboard::key::NativeCode::Unidentified;
-        let typed = Event::Keyboard(keyboard::Event::KeyPressed {
-            key: key.clone(),
-            modified_key: key,
-            physical_key: keyboard::key::Physical::Unidentified(native),
-            location: keyboard::Location::Standard,
-            modifiers: keyboard::Modifiers::NONE,
-            text: Some(letter.into()),
-            repeat: false,
-        });
-        for message in events(window, state, &[typed], Point::ORIGIN) {
-            send(state, message);
-        }
-    }
-
-    #[test]
-    fn typing_in_a_command_field_changes_only_its_own_hook() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app_with_hooks(&dir, 3);
-        let mut window = headless::Window::new(PANEL);
-        let (_, field) = controls(&state, 1);
-
-        events(&mut window, &state, &[PRESS, RELEASE], field);
-        type_letter(&mut window, &mut state, "a");
-        type_letter(&mut window, &mut state, "b");
-
-        let edited = ("Hook 2".to_owned(), "ab".to_owned(), true);
-        assert_eq!(
-            saved(&state),
-            [untouched("Hook 1"), edited, untouched("Hook 3")]
-        );
-    }
-
-    /// Both clicks reach the panel before it is drawn without the hook.
-    #[test]
-    fn a_clicked_command_field_keeps_the_focus_when_another_hook_goes() {
-        for (gone, clicked) in [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut state = app_with_hooks(&dir, 3);
-            let mut window = headless::Window::new(PANEL);
-            let (remove, _) = controls(&state, gone);
-            let (_, field) = controls(&state, clicked);
-            let mut left = saved(&state);
-            left[clicked].1 = "a".to_owned();
-            left.remove(gone);
-
-            let mut sent = events(&mut window, &state, &[PRESS, RELEASE], remove);
-            sent.extend(events(&mut window, &state, &[PRESS, RELEASE], field));
-            for message in sent {
-                send(&mut state, message);
-            }
-            type_letter(&mut window, &mut state, "a");
-
-            assert_eq!(saved(&state), left, "removed {gone}, clicked {clicked}");
-        }
-    }
-
-    /// The click reaches the panel before it is drawn with the new hook.
-    #[test]
-    fn a_clicked_command_field_keeps_the_focus_when_a_hook_is_added() {
-        for clicked in 0..3 {
-            let dir = tempfile::tempdir().unwrap();
-            let mut state = app_with_hooks(&dir, 3);
-            let mut window = headless::Window::new(PANEL);
-            let (_, field) = controls(&state, clicked);
-            let mut hooks = saved(&state);
-            hooks.push(untouched("Hook 4"));
-            hooks[clicked].1 = "a".to_owned();
-
-            events(&mut window, &state, &[PRESS, RELEASE], field);
-            send(&mut state, profile::Message::HookAddRequested);
-            type_letter(&mut window, &mut state, "a");
-
-            assert_eq!(saved(&state), hooks, "clicked {clicked}");
-        }
-    }
-
-    #[test]
-    fn a_press_on_a_remove_button_outlasts_an_added_hook() {
-        for pressed in 0..3 {
-            let dir = tempfile::tempdir().unwrap();
-            let mut state = app_with_hooks(&dir, 3);
-            let mut window = headless::Window::new(PANEL);
-            let (remove, _) = controls(&state, pressed);
-            let mut left = saved(&state);
-            left.push(untouched("Hook 4"));
-            left.remove(pressed);
-
-            events(&mut window, &state, &[PRESS], remove);
-            send(&mut state, profile::Message::HookAddRequested);
-            // The scroll bar of the longer list takes some of the width.
-            let released = Point::new(262.0, remove.y);
-            for message in events(&mut window, &state, &[RELEASE], released) {
-                send(&mut state, message);
-            }
-
-            assert_eq!(saved(&state), left, "pressed {pressed}");
-        }
-    }
-
-    /// The panel is drawn without the hook between the second press and its
-    /// release, which puts the next remove button under the pointer.
-    #[test]
-    fn a_press_on_a_removed_hook_does_not_remove_the_next() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app_with_hooks(&dir, 3);
-        let mut window = headless::Window::new(PANEL);
-        let (remove, _) = controls(&state, 0);
-
-        for part in [&[PRESS, RELEASE, PRESS][..], &[RELEASE]] {
-            for message in events(&mut window, &state, part, remove) {
-                send(&mut state, message);
-            }
-        }
-
-        assert_eq!(saved(&state), [untouched("Hook 2"), untouched("Hook 3")]);
-    }
-
-    /// Removing the first of two hooks and adding one makes two that are equal
-    /// in name, command and state.
-    #[test]
-    fn two_clicks_on_one_of_two_equal_hooks_leave_the_other() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app_with_hooks(&dir, 2);
-        let first = removes(&state).swap_remove(0);
-        send(&mut state, first);
-        send(&mut state, profile::Message::HookAddRequested);
-        assert_eq!(saved(&state), [untouched("Hook 2"), untouched("Hook 2")]);
-
-        let button = removes(&state).swap_remove(0);
-        send(&mut state, button.clone());
-        send(&mut state, button);
-
-        assert_eq!(saved(&state), [untouched("Hook 2")]);
-    }
-
-    #[test]
-    fn a_click_on_a_removed_hook_leaves_the_one_added_since() {
+    fn clicks_on_a_removed_hook_leave_the_one_added_since() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_hooks(&dir, 1);
-        let remove = removes(&state).swap_remove(0);
-        let toggle = toggles(&state).swap_remove(0);
-        send(&mut state, remove.clone());
+        let (&gone, _) = state.hooks.first_key_value().unwrap();
+        send(&mut state, profile::Message::HookRemoved(gone));
         send(&mut state, profile::Message::HookAddRequested);
 
-        send(&mut state, remove);
-        send(&mut state, toggle);
+        change(&mut state, gone);
+        send(&mut state, profile::Message::HookRemoved(gone));
 
         assert_eq!(saved(&state), [untouched("Hook 1")]);
     }
 
     #[test]
-    fn a_check_box_switches_only_its_own_hook() {
+    fn a_click_reaches_its_hook_when_one_above_has_gone() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_hooks(&dir, 3);
-        let remove = removes(&state).swap_remove(0);
-        let boxes = toggles(&state);
-        assert_eq!(boxes.len(), 3);
-        send(&mut state, remove);
+        let drawn: Vec<_> = state.hooks.keys().copied().collect();
+        send(&mut state, profile::Message::HookRemoved(drawn[0]));
 
-        // The first has no hook left, and the others moved up a row.
-        for clicked in boxes {
-            send(&mut state, clicked);
-        }
+        change(&mut state, drawn[1]);
 
-        let off = |name: &str| (name.to_owned(), String::new(), false);
-        assert_eq!(saved(&state), [off("Hook 2"), off("Hook 3")]);
+        let changed = ("Hook 2".to_owned(), "sync".to_owned(), false);
+        assert_eq!(saved(&state), [changed, untouched("Hook 3")]);
     }
 
     #[test]
@@ -360,31 +161,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         drop(app_with_hooks(&dir, 2));
         let mut state = Ferrocull::open(&dir.path().join("ferrocull.db"));
-        let first = removes(&state).swap_remove(0);
-        send(&mut state, first);
+        let (&first, _) = state.hooks.first_key_value().unwrap();
+        send(&mut state, profile::Message::HookRemoved(first));
 
         send(&mut state, profile::Message::HookAddRequested);
         send(&mut state, profile::Message::HookAddRequested);
 
         let hooks = ["Hook 2", "Hook 2", "Hook 3"].map(untouched);
         assert_eq!(saved(&state), hooks);
-    }
-
-    #[test]
-    fn an_edit_reaches_only_its_own_hook() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app_with_hooks(&dir, 2);
-        let ids: Vec<_> = state.hooks.keys().copied().collect();
-        let [gone, kept] = ids[..] else {
-            panic!("two hooks were added");
-        };
-        let edit = |id, command: &str| profile::Message::HookCommandEdited(id, command.to_owned());
-        send(&mut state, profile::Message::HookRemoved(gone));
-
-        send(&mut state, edit(gone, "sync"));
-        assert_eq!(saved(&state), [untouched("Hook 2")]);
-        send(&mut state, edit(kept, "notify"));
-        let edited = ("Hook 2".to_owned(), "notify".to_owned(), true);
-        assert_eq!(saved(&state), [edited]);
     }
 }

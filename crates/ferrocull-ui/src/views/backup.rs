@@ -1,7 +1,4 @@
-use std::{
-    hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
 use iced::{
     Element, Fill,
@@ -18,20 +15,18 @@ pub(crate) fn backup_panel(destinations: &[PathBuf]) -> Element<'static, Message
     let list: Element<'static, Message> = if destinations.is_empty() {
         kit::note("No backup destinations configured").into()
     } else {
-        // A key has to be `Copy`, which a path is not.
-        let keys = BuildHasherDefault::<DefaultHasher>::default();
         let rows = destinations.iter().map(|path| {
-            let row = row![
+            row![
                 kit::body(path.display().to_string())
                     .width(Fill)
                     .wrapping(text::Wrapping::WordOrGlyph),
                 kit::remove(Message::RemoveBackup(path.clone())),
             ]
             .spacing(spacing::XS)
-            .align_y(iced::Alignment::Center);
-            (keys.hash_one(path), row.into())
+            .align_y(iced::Alignment::Center)
+            .into()
         });
-        kit::keyed_scroll(rows, spacing::XS, 120.0).into()
+        kit::capped_scroll(column(rows).spacing(spacing::XS), 120.0).into()
     };
 
     let add = kit::button("Add Backup\u{2026}", Surface::Sheet).on_press(Message::AddBackupClicked);

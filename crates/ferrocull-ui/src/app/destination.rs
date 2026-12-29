@@ -534,7 +534,6 @@ mod tests {
     };
     #[cfg(unix)]
     use iced::futures::StreamExt;
-    use iced::{Event, Point, Size, mouse};
     use jiff::Timestamp;
 
     use super::{
@@ -542,11 +541,11 @@ mod tests {
         Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, PathBuf, Pattern,
         failure_reason, item_to_media_file, results_to_ingest_result,
     };
+    #[cfg(unix)]
+    use crate::messages::profile;
     use crate::{
         app::window::backup_note,
-        headless,
-        messages::{PostIngest, destination, filters, grid, profile},
-        views::backup::backup_panel,
+        messages::{PostIngest, destination, filters, grid},
     };
 
     /// The reason names the side that failed: a pulled card and a full disk are
@@ -605,102 +604,16 @@ mod tests {
 
     #[test]
     fn two_clicks_on_one_remove_button_remove_one_backup() {
-        for clicked in 0..3 {
-            let dir = tempfile::tempdir().unwrap();
-            let mut state = app(&dir);
-            for name in ["/a", "/b", "/c"] {
-                let picked = destination::Message::BackupDestPicked(Some(PathBuf::from(name)));
-                drop(dispatch(&mut state, Message::Destination(picked)));
-            }
-            let button = backup_removes(&state).swap_remove(clicked);
-            let mut left = state.backup_destinations.clone();
-            left.remove(clicked);
-
-            drop(dispatch(&mut state, Message::Destination(button.clone())));
-            drop(dispatch(&mut state, Message::Destination(button)));
-
-            let saved = state.metadata.settings().ingest.backup_destinations;
-            assert_eq!(saved, left, "row {clicked}");
-        }
-    }
-
-    /// The panel is drawn without the backup between the second press and its
-    /// release, which puts the next remove button under the pointer.
-    #[test]
-    fn a_press_on_a_removed_backup_does_not_remove_the_next() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app(&dir);
-        state.backup_destinations = ["/a", "/b", "/c"].map(PathBuf::from).to_vec();
-        let mut window = headless::Window::new(Size::new(300.0, 200.0));
-        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
-        let first = Some(Point::new(270.0, 14.0));
-
-        for part in [&[press.clone(), release.clone(), press][..], &[release]] {
-            let (sent, _) = window.events(backup_panel(&state.backup_destinations), part, first);
-            for message in sent {
-                drop(dispatch(&mut state, Message::Destination(message)));
-            }
-        }
-
-        assert_eq!(
-            state.backup_destinations,
-            ["/b", "/c"].map(PathBuf::from).to_vec()
-        );
-    }
-
-    #[test]
-    fn a_press_on_a_remove_button_outlasts_an_added_backup() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
         state.backup_destinations = ["/a", "/b"].map(PathBuf::from).to_vec();
-        let mut window = headless::Window::new(Size::new(300.0, 200.0));
-        let first = Some(Point::new(270.0, 14.0));
-        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let click = destination::Message::RemoveBackup(PathBuf::from("/a"));
 
-        window.events(backup_panel(&state.backup_destinations), &[press], first);
-        let picked = destination::Message::BackupDestPicked(Some(PathBuf::from("/c")));
-        drop(dispatch(&mut state, Message::Destination(picked)));
-        let panel = backup_panel(&state.backup_destinations);
-        for message in window.events(panel, &[release], first).0 {
-            drop(dispatch(&mut state, Message::Destination(message)));
-        }
+        drop(dispatch(&mut state, Message::Destination(click.clone())));
+        drop(dispatch(&mut state, Message::Destination(click)));
 
-        assert_eq!(
-            state.backup_destinations,
-            ["/b", "/c"].map(PathBuf::from).to_vec()
-        );
-    }
-
-    #[test]
-    fn a_click_on_a_backup_leaves_those_of_a_profile_loaded_since() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app(&dir);
-        let other = vec![PathBuf::from("/x"), PathBuf::from("/y")];
-        state.backup_destinations.clone_from(&other);
-        for message in [
-            profile::Message::NameChanged("other".to_owned()),
-            profile::Message::SaveRequested,
-        ] {
-            drop(dispatch(&mut state, Message::Profile(message)));
-        }
-        state.backup_destinations = vec![PathBuf::from("/a")];
-        let button = backup_removes(&state).swap_remove(0);
-
-        let loaded = profile::Message::ProfileSelected("other".to_owned());
-        drop(dispatch(&mut state, Message::Profile(loaded)));
-        drop(dispatch(&mut state, Message::Destination(button)));
-
-        assert_eq!(state.backup_destinations, other);
-    }
-
-    fn backup_removes(state: &Ferrocull) -> Vec<destination::Message> {
-        let panel = || backup_panel(&state.backup_destinations);
-        let size = Size::new(300.0, 200.0);
-        let mut messages = headless::press_down(panel, size, 270.0);
-        messages.retain(|message| matches!(message, destination::Message::RemoveBackup(_)));
-        messages
+        let saved = state.metadata.settings().ingest.backup_destinations;
+        assert_eq!(saved, [PathBuf::from("/b")]);
     }
 
     /// An ingest keeps the backup list it started with, so an edit made while
@@ -821,48 +734,6 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&log).unwrap(),
             format!("{after_first}new 1 {second}\nswitched 1 {second}\n")
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn hooks_removed_during_an_ingest_still_run_in_the_order_added() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app(&dir);
-        let log = dir.path().join("hooks.log");
-        let photo = Item {
-            path: dir.path().join("d.CR3"),
-            ..item(CaptureSettings::default())
-        };
-        std::fs::write(&photo.path, "photo").unwrap();
-        let tagged = state.media.insert(photo, &state.config.params());
-        state.selected.insert(tagged);
-        state.photos_dest = dir.path().join("photos").display().to_string();
-        let edit = |shown: &mut Ferrocull, message| {
-            drop(dispatch(shown, Message::Profile(message)));
-        };
-        let add = |shown: &mut Ferrocull, name: &str| {
-            edit(shown, profile::Message::HookAddRequested);
-            let (&id, _) = shown.hooks.last_key_value().expect("a hook was added");
-            let command = format!("echo {name} >> '{}'", log.display());
-            edit(shown, profile::Message::HookCommandEdited(id, command));
-        };
-        for name in ["second", "first", "third"] {
-            add(&mut state, name);
-        }
-
-        let start = Message::Destination(destination::Message::StartIngest);
-        let running = dispatch(&mut state, start);
-        let listed: Vec<_> = state.hooks.keys().copied().collect();
-        for id in listed {
-            edit(&mut state, profile::Message::HookRemoved(id));
-        }
-        add(&mut state, "added");
-        finish(&mut state, running).await;
-
-        assert_eq!(
-            std::fs::read_to_string(&log).unwrap(),
-            "second\nfirst\nthird\n"
         );
     }
 

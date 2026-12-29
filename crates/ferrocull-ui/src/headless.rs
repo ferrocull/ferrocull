@@ -308,19 +308,3 @@ pub(crate) fn key_event(key: Key, modifiers: Modifiers, repeat: bool) -> Event {
         repeat,
     })
 }
-
-/// The messages of every control `element` draws along the column `x`, from
-/// top to bottom, once each. They stay as drawn, however the state changes.
-pub(crate) fn press_down<Message: std::fmt::Debug + 'static>(
-    element: impl Fn() -> Element<'static, Message>,
-    available: Size,
-    x: f32,
-) -> Vec<Message> {
-    let mut messages: Vec<Message> = std::iter::successors(Some(0.0), |y| {
-        Some(y + 4.0).filter(|y| *y < available.height)
-    })
-    .flat_map(|y| press(element(), available, Point::new(x, y)))
-    .collect();
-    messages.dedup_by_key(|message| format!("{message:?}"));
-    messages
-}
