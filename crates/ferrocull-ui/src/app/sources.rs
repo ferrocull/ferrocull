@@ -414,9 +414,17 @@ mod tests {
             assert_eq!(state.scan_jobs_in_flight, 0, "a scan of no source");
         }
 
-        state.sources = vec![Source::Storage(card)];
-        drop(update(&mut state, click));
-        assert_eq!(state.scan_jobs_in_flight, 1, "a source still there");
+        for listed in [
+            Source::Storage(card),
+            Source::Directory(mount_point.clone()),
+        ] {
+            state.sources = vec![listed];
+            for selected in [true, false] {
+                drop(update(&mut state, click.clone()));
+                let now = state.config.selected_sources.contains(&mount_point);
+                assert_eq!(now, selected, "{:?}", state.sources);
+            }
+        }
     }
 
     #[tokio::test]

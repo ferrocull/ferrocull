@@ -226,8 +226,8 @@ mod tests {
     fn an_edit_reaches_only_its_own_hook() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app_with_hooks(&dir, 2);
-        let drawn: Vec<_> = state.hooks.keys().copied().collect();
-        let [gone, kept] = drawn[..] else {
+        let ids: Vec<_> = state.hooks.keys().copied().collect();
+        let [gone, kept] = ids[..] else {
             panic!("two hooks were added");
         };
         let edit = |id, command: &str| profile::Message::HookCommandEdited(id, command.to_owned());
