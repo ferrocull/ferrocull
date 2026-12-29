@@ -99,7 +99,6 @@ mod tests {
     };
     use crate::{headless, views::hooks::hooks_panel};
 
-    /// An app with `count` hooks, all added by the user.
     fn app_with_hooks(dir: &tempfile::TempDir, count: usize) -> Ferrocull {
         let mut state = app(dir);
         for _ in 0..count {
@@ -117,21 +116,18 @@ mod tests {
         headless::press_down(&headless::renderer(), || hooks_panel(&state.hooks), size, x)
     }
 
-    /// The remove buttons, as the panel shows them now.
     fn removes(state: &Ferrocull) -> Vec<profile::Message> {
         let mut messages = drawn(state, 270.0);
         messages.retain(|message| matches!(message, profile::Message::HookRemoved(_)));
         messages
     }
 
-    /// The check boxes, as the panel shows them now.
     fn toggles(state: &Ferrocull) -> Vec<profile::Message> {
         let mut messages = drawn(state, 17.0);
         messages.retain(|message| matches!(message, profile::Message::HookToggled(_)));
         messages
     }
 
-    /// The name, command and state of each hook, as saved.
     fn saved(state: &Ferrocull) -> Vec<(String, String, bool)> {
         let hooks = state.metadata.settings().post_ingest_hooks;
         hooks
@@ -178,7 +174,6 @@ mod tests {
         assert_eq!(saved(&state), [untouched("Hook 2")]);
     }
 
-    /// A new hook in the place of a removed one is another hook.
     #[test]
     fn a_click_on_a_removed_hook_leaves_the_one_added_since() {
         let dir = tempfile::tempdir().unwrap();

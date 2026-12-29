@@ -630,7 +630,6 @@ mod tests {
         assert_eq!(state.backup_destinations, other);
     }
 
-    /// The remove buttons, as the panel shows them now.
     fn backup_removes(state: &Ferrocull) -> Vec<destination::Message> {
         let panel = || backup_panel(&state.backup_destinations);
         let size = Size::new(300.0, 200.0);
