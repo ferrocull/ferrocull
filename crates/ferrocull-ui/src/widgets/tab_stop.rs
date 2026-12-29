@@ -99,7 +99,7 @@ impl Focusable for State {
 }
 
 /// A key that only changes what others do, or a lock.
-fn is_modifier(key: &Key) -> bool {
+pub(super) fn is_modifier(key: &Key) -> bool {
     matches!(
         key,
         Key::Named(
@@ -226,6 +226,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for TabStop<'_, Message> {
             let state = tree.state.downcast_mut::<State>();
             if state.has_keys && !shell.is_event_captured() {
                 self.answer(state, key, *modifiers, *repeat, shell);
+                // Tells `one_press` that a control had the keys.
+                shell.invalidate_widgets();
             }
         }
         self.button.as_widget_mut().update(
@@ -328,7 +330,7 @@ mod tests {
     use super::{Place, TabStop};
     use crate::{
         headless::{Window, key_event, key_press, lay_out, renderer},
-        widgets::press_releases_keys,
+        widgets::event_gate::press_releases_keys,
     };
 
     const RING: Color = Color::from_rgb(1.0, 0.0, 0.0);

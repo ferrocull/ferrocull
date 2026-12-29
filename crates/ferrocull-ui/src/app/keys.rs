@@ -37,15 +37,19 @@ const SYSTEM_HELP: Option<Modifiers> = if cfg!(target_os = "macos") {
 };
 
 impl Ferrocull {
-    /// The step a key asks for from control to control. The view publishes it, so
-    /// [`Self::handle_key_press`] never sees the key.
+    /// The step a key asks for from control to control. On a menu or a dialog the
+    /// arrows step too, having no photograph to move to.
     pub(super) fn step(&self, key: &Key, modifiers: Modifiers) -> Option<Step> {
-        if self.modal.is_some() || self.popover.is_some() {
-            Step::on_surface(key, modifiers)
-        } else if matches!(self.view_mode, ViewMode::Grid) {
-            Step::by_tab(key, modifiers)
-        } else {
-            None
+        let Key::Named(key) = key else { return None };
+        let on_surface = self.modal.is_some() || self.popover.is_some();
+        match (key, modifiers) {
+            _ if !on_surface && !matches!(self.view_mode, ViewMode::Grid) => None,
+            (Named::Tab, Modifiers::NONE) => Some(Step::Next),
+            (Named::Tab, Modifiers::SHIFT) => Some(Step::Previous),
+            _ if !on_surface || !modifiers.is_empty() => None,
+            (Named::ArrowRight | Named::ArrowDown, _) => Some(Step::Next),
+            (Named::ArrowLeft | Named::ArrowUp, _) => Some(Step::Previous),
+            _ => None,
         }
     }
 
@@ -411,7 +415,7 @@ mod tests {
     };
     use super::{chord_beyond_typing, toggles_shortcuts};
     use crate::{
-        messages::{Message, Popover, compare},
+        messages::{Popover, compare},
         widgets::ViewState,
     };
 
@@ -496,7 +500,7 @@ mod tests {
     /// The messages a key press publishes, in order.
     fn press(state: &mut Ferrocull, press: &Press) -> Vec<String> {
         if let Some(step) = state.step(&press.key, press.modifiers) {
-            return vec![format!("{:?}", Message::ControlStepped(step))];
+            return vec![format!("ControlStepped({step:?})")];
         }
         let task = state.handle_key_press(&press.key, &press.modified_key, press.modifiers);
         let Some(stream) = iced_runtime::task::into_stream(task) else {

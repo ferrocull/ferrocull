@@ -18,7 +18,7 @@ use iced::{
 
 use crate::{
     icons, kit,
-    messages::{Message, Panel, Popover, Step, filters, settings},
+    messages::{Message, Panel, Popover, filters, settings},
     theme::{Surface, height, spacing, tokens},
     widgets::{self, Place, TabStop, glass::Pane},
 };
@@ -180,10 +180,7 @@ impl<'a> Toolbar<'a> {
                 .id(MENU_ID)
                 .width(MENU_WIDTH);
             let glass = kit::glass(Pane::Popover, content).shown(self.shown);
-            widgets::step_keys(widgets::press_releases_keys(glass), |key, modifiers| {
-                Step::on_surface(key, modifiers).map(Message::ControlStepped)
-            })
-            .into()
+            widgets::one_press(glass, true, |_, _| false).into()
         });
         let place = if is_open { Place::OpenMenu } else { Place::Bar };
         widgets::Popover::new(

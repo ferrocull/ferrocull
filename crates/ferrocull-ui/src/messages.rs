@@ -296,7 +296,7 @@ use ferrocull_core::{
     xmp::Metadata,
 };
 use ferrocull_devices::ScannedFile;
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, Modifiers};
 
 /// One unit of scan progress, drained from the pipeline in batches (see
 /// [`Message::ScanBatch`]). The pipeline emits two of these per file — EXIF
@@ -378,27 +378,6 @@ pub(crate) enum Step {
     Previous,
 }
 
-impl Step {
-    pub(crate) fn by_tab(key: &Key, modifiers: Modifiers) -> Option<Self> {
-        match (key, modifiers) {
-            (Key::Named(Named::Tab), Modifiers::NONE) => Some(Self::Next),
-            (Key::Named(Named::Tab), Modifiers::SHIFT) => Some(Self::Previous),
-            _ => None,
-        }
-    }
-
-    /// On a menu or a dialog the arrows step too, having no photograph to move to.
-    pub(crate) fn on_surface(key: &Key, modifiers: Modifiers) -> Option<Self> {
-        match (key, modifiers) {
-            (Key::Named(Named::ArrowRight | Named::ArrowDown), Modifiers::NONE) => Some(Self::Next),
-            (Key::Named(Named::ArrowLeft | Named::ArrowUp), Modifiers::NONE) => {
-                Some(Self::Previous)
-            }
-            _ => Self::by_tab(key, modifiers),
-        }
-    }
-}
-
 /// The surfaces the toolbar opens. One is open at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Popover {
@@ -426,9 +405,8 @@ pub(crate) enum Message {
     TogglePanel(Panel),
     PopoverToggled(Popover),
     PopoverDismissed,
-    /// Give the keys to a neighbour of the control that has them: on the open
-    /// menu or dialog, else in the bars over the grid.
-    ControlStepped(Step),
+    /// The pointer pressed after a key that may have given a control the keys.
+    ControlsReleased,
     /// A frame is about to be drawn while something moves.
     Frame,
     PanelResized(Panel, f32),

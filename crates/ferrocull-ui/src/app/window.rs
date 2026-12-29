@@ -27,10 +27,7 @@ use crate::{
     styles,
     theme::{Surface, height, radius, spacing, tokens},
     views::{self, collapsible_section, thumbnails::Insets, toolbar::Toolbar},
-    widgets::{
-        Place, Slide, Splitter, glass::Pane, press_releases_keys, splitter::Side, step_keys,
-        tab_releases_keys,
-    },
+    widgets::{Place, Slide, Splitter, glass::Pane, one_press, splitter::Side, tab_releases_keys},
 };
 
 /// The smallest window the panels, the toolbar and the grid all fit.
@@ -132,10 +129,8 @@ pub(super) fn view(state: &Ferrocull) -> Element<'_, Message> {
         };
         root = root.push(overlay);
     }
-    step_keys(press_releases_keys(root), |key, modifiers| {
-        state.step(key, modifiers).map(Message::ControlStepped)
-    })
-    .into()
+    let in_dialog = state.modal.is_some();
+    one_press(root, in_dialog, |key, held| state.step(key, held).is_some()).into()
 }
 
 /// The grid with its two bars floating over it.

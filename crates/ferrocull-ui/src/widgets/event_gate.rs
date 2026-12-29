@@ -5,8 +5,7 @@
 //! uncaptured so subscriptions still receive it), publish a message and
 //! capture it, notify with a message and let the event travel on untouched, take
 //! the keyboard from what the child holds before the child sees the event, or
-//! publish a message for a key the child left alone and hold back the keys that
-//! would act before that message does.
+//! let it act only as the first press on the view.
 //! A message, published or notified, answers only an uncaptured event, so two
 //! gates over the same spot never both answer one notch; a dropped event is held
 //! back whether or not something else has already captured it. A notification reports the state the event leaves behind
@@ -22,6 +21,9 @@ use iced::{
     keyboard::{self, Key, Modifiers, key::Named},
     touch,
 };
+
+use super::tab_stop::is_modifier;
+use crate::{app::key_message, messages::Message};
 
 /// What an [`EventGate`] does with an event.
 pub(crate) enum Verdict<Message> {
@@ -40,18 +42,15 @@ pub(crate) enum Verdict<Message> {
     /// then forward the event to it. A message would come after the event and
     /// also take them from the field the event gives them to.
     ReleaseKeys,
-    /// Forward the event, and where the wrapped widget leaves it alone, publish
-    /// `Message` and capture it. `Message` moves the keys to another control, but
-    /// only after every event that arrived with this one, so until then Enter,
-    /// Space and Escape are captured too: they would act where the keys were.
-    Step(Message),
+    /// Forward the event, and if the controls are in play, by `in_play` or because
+    /// one of them had the keys, count it as the press the view answers. `message`
+    /// is what a key says that the wrapped widget leaves alone, and what a press of
+    /// the pointer says after the first. A key after the first is captured.
+    OnePress {
+        in_play: bool,
+        message: Option<Message>,
+    },
 }
-
-/// Whether a step was published and the view not built again since. The message
-/// has iced rebuild the view before it hands out more events, whatever the step
-/// comes to, so this never outlives the events that arrived together.
-#[derive(Default)]
-struct Stepping(bool);
 
 /// The rule an [`EventGate`] applies to every event it sees.
 type Gate<'a, Message> = dyn Fn(&iced::Event, mouse::Cursor, Rectangle) -> Verdict<Message> + 'a;
@@ -60,6 +59,10 @@ type Gate<'a, Message> = dyn Fn(&iced::Event, mouse::Cursor, Rectangle) -> Verdi
 pub(crate) struct EventGate<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
     gate: Box<Gate<'a, Message>>,
+    /// Whether a press has acted while the controls were in play. That invalidates
+    /// the view, which iced then builds again, with a new gate, before it hands out
+    /// more events, whether or not the press led to a message.
+    answered: bool,
 }
 
 impl<'a, Message, Theme, Renderer> EventGate<'a, Message, Theme, Renderer> {
@@ -72,6 +75,7 @@ impl<'a, Message, Theme, Renderer> EventGate<'a, Message, Theme, Renderer> {
         Self {
             content: content.into(),
             gate: Box::new(gate),
+            answered: false,
         }
     }
 }
@@ -129,6 +133,39 @@ pub(crate) fn press_releases_keys<'a, Message>(
     })
 }
 
+/// Let one press act on `content` while its controls are in play: where a menu or
+/// a dialog `is_open`, where one of them has the keys, or where the press
+/// `is_step`, which gives one the keys.
+///
+/// iced hands out the events that arrive together before it handles the first, so
+/// a key after it would act on a control or a menu that is about to change. The
+/// pointer is never held back, but takes away the ring that a Tab before it gives.
+pub(crate) fn one_press<'a>(
+    content: impl Into<Element<'a, Message>>,
+    is_open: bool,
+    is_step: impl Fn(&Key, Modifiers) -> bool + 'a,
+) -> EventGate<'a, Message> {
+    EventGate::new(
+        press_releases_keys(content),
+        move |event, _cursor, _bounds| {
+            let (in_play, message) = match event {
+                iced::Event::Keyboard(
+                    press @ keyboard::Event::KeyPressed { key, modifiers, .. },
+                ) if !is_modifier(key) => (
+                    is_open || is_step(key, *modifiers),
+                    key_message(press.clone()),
+                ),
+                iced::Event::Mouse(mouse::Event::ButtonPressed(_))
+                | iced::Event::Touch(touch::Event::FingerPressed { .. }) => {
+                    (is_open, Some(Message::ControlsReleased))
+                }
+                _ => return Verdict::Pass,
+            };
+            Verdict::OnePress { in_play, message }
+        },
+    )
+}
+
 /// Let Tab and Shift+Tab take the keys from a text field in `content`, and travel
 /// on to the application, which gives them to a control elsewhere.
 pub(crate) fn tab_releases_keys<'a, Message>(
@@ -142,32 +179,6 @@ pub(crate) fn tab_releases_keys<'a, Message>(
         }) => Verdict::ReleaseKeys,
         _ => Verdict::Pass,
     })
-}
-
-/// Publish what `step` makes of a key press that `content` leaves alone, to give
-/// the keys to another control.
-pub(crate) fn step_keys<'a, Message>(
-    content: impl Into<Element<'a, Message>>,
-    step: impl Fn(&Key, Modifiers) -> Option<Message> + 'a,
-) -> EventGate<'a, Message> {
-    EventGate::new(content, move |event, _cursor, _bounds| match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            step(key, *modifiers).map_or(Verdict::Pass, Verdict::Step)
-        }
-        _ => Verdict::Pass,
-    })
-}
-
-/// Whether `event` presses a key that acts on the control with the keys, or takes
-/// them from it.
-fn answers_a_control(event: &iced::Event) -> bool {
-    matches!(
-        event,
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(Named::Enter | Named::Space | Named::Escape),
-            ..
-        })
-    )
 }
 
 /// Report a change in what sits under the cursor over `content`.
@@ -202,20 +213,11 @@ impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer>
 where
     Renderer: renderer::Renderer,
 {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Stepping>()
-    }
-
-    fn state(&self) -> tree::State {
-        tree::State::new(Stepping::default())
-    }
-
     fn children(&self) -> Vec<tree::Tree> {
         vec![tree::Tree::new(&self.content)]
     }
 
     fn diff(&self, tree: &mut tree::Tree) {
-        *tree.state.downcast_mut() = Stepping(false);
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
@@ -257,11 +259,8 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        if tree.state.downcast_ref::<Stepping>().0 && answers_a_control(event) {
-            shell.capture_event();
-            return;
-        }
-        let mut step = None;
+        let is_key = matches!(event, iced::Event::Keyboard(_));
+        let mut press = None;
         match (self.gate)(event, cursor, layout.bounds()) {
             Verdict::Drop => return,
             Verdict::Publish(message) if !shell.is_event_captured() => {
@@ -279,7 +278,11 @@ where
                 );
                 shell.request_redraw();
             }
-            Verdict::Step(message) => step = Some(message),
+            Verdict::OnePress { .. } if self.answered && is_key => {
+                shell.capture_event();
+                return;
+            }
+            Verdict::OnePress { in_play, message } => press = Some((in_play, message)),
             Verdict::Publish(_) | Verdict::Notify(_) | Verdict::Pass => {}
         }
 
@@ -293,12 +296,20 @@ where
             shell,
             viewport,
         );
-        if let Some(message) = step
-            && !shell.is_event_captured()
+        // A control that had the keys has invalidated the view.
+        if let Some((in_play, message)) = press
+            && (in_play || self.answered || shell.are_widgets_invalid())
         {
-            shell.publish(message);
-            shell.capture_event();
-            *tree.state.downcast_mut() = Stepping(true);
+            let speaks = self.answered || is_key && !shell.is_event_captured();
+            if let Some(message) = message.filter(|_| speaks) {
+                shell.publish(message);
+            }
+            // A menu still has to see that the pointer pressed outside it.
+            if is_key {
+                shell.capture_event();
+            }
+            self.answered = true;
+            shell.invalidate_widgets();
         }
     }
 

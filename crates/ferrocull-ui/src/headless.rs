@@ -19,7 +19,7 @@ use iced::{
     keyboard::{self, Key, Location, Modifiers, key},
     mouse, window,
 };
-use iced_runtime::user_interface::{Cache, UserInterface};
+use iced_runtime::user_interface::{Cache, State, UserInterface};
 
 /// A software renderer that measures text with the fonts the app draws with,
 /// its default one included, so a size never depends on the system's fonts.
@@ -197,6 +197,22 @@ impl Window {
             );
             let is_captured = |status| status == event::Status::Captured;
             (messages, statuses.into_iter().map(is_captured).collect())
+        })
+    }
+
+    /// Whether `event` has iced build `view` again though it published nothing.
+    pub(crate) fn is_rebuilt_after<'a, Message: 'a>(
+        &mut self,
+        view: impl Into<Element<'a, Message>>,
+        event: Event,
+        at: Option<Point>,
+    ) -> bool {
+        let cursor = at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
+        self.show(view, |shown, renderer| {
+            let mut messages = Vec::new();
+            let clipboard = &mut clipboard::Null;
+            let (state, _) = shown.update(&[event], cursor, renderer, clipboard, &mut messages);
+            messages.is_empty() && matches!(state, State::Outdated)
         })
     }
 

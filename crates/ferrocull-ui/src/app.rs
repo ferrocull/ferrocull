@@ -618,21 +618,19 @@ impl Ferrocull {
 
     /// Give the keys to a neighbour of the control that has them, among those of
     /// the surface that holds the keyboard. From none, the first or the last one
-    /// takes them.
-    fn step_control(&self, step: Step) -> Task<Message> {
+    /// takes them. No `step` takes them from the control and gives them to none.
+    fn step_control(&self, step: Option<Step>) -> Task<Message> {
         let surface = if self.modal.is_some() {
             window::DIALOG_ID
-        } else if self.is_grid_covered() {
-            // The preview opened between the key and this message.
-            return Task::none();
         } else if self.popover.is_some() {
             views::toolbar::MENU_ID
         } else {
             window::BARS_ID
         };
         match step {
-            Step::Next => operate(scope(surface.into(), focus_next())),
-            Step::Previous => operate(scope(surface.into(), focus_previous())),
+            Some(Step::Next) => operate(scope(surface.into(), focus_next())),
+            Some(Step::Previous) => operate(scope(surface.into(), focus_previous())),
+            None => operate(scope(surface.into(), unfocus())),
         }
     }
 
@@ -973,7 +971,7 @@ fn window_settings() -> iced::window::Settings {
 }
 
 /// What a key event that no widget took says to the application.
-fn key_message(event: KeyboardEvent) -> Option<Message> {
+pub(crate) fn key_message(event: KeyboardEvent) -> Option<Message> {
     match event {
         // A held Space, Enter or Escape acts once. What it acted on may be gone by
         // the first repeat, which would then open the preview or drop the focus.
@@ -1098,7 +1096,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             state.popover = None;
             Task::none()
         }
-        Message::ControlStepped(step) => state.step_control(step),
+        Message::ControlsReleased => state.step_control(None),
         Message::PanelResized(panel, width) => {
             state.resize_panel(panel, width);
             Task::none()
@@ -1111,7 +1109,10 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             ref key,
             ref modified_key,
             modifiers,
-        } => state.handle_key_press(key, modified_key, modifiers),
+        } => match state.step(key, modifiers) {
+            None => state.handle_key_press(key, modified_key, modifiers),
+            step => state.step_control(step),
+        },
         Message::ModifiersChanged(modifiers) => {
             state.modifiers = modifiers;
             Task::none()
@@ -1284,9 +1285,8 @@ mod tests {
     use super::{ArrivalsWindow, Ferrocull, Modal, ViewMode, dispatch, update, window};
     use crate::{
         headless,
-        messages::{FailureInfo, Message, Panel, Popover, ScanEvent, Step, grid, settings},
+        messages::{FailureInfo, Message, Panel, Popover, ScanEvent, grid, settings},
         motion::{self, Reveal},
-        views::toolbar::MENU_ID,
     };
 
     /// An app holding the frames `a`, `b` and `c`, in that order, with its
@@ -1491,29 +1491,22 @@ mod tests {
             sent
         }
 
-        /// From the control `from` of `controls`, or from none, presses `keys` at
-        /// once. They must step and do nothing else, and the next Enter must press
-        /// the control `to`.
-        #[track_caller]
-        fn assert_only_steps(
-            &mut self,
-            controls: &[String],
-            from: Option<usize>,
-            keys: &[Event],
-            to: usize,
-        ) {
-            for _ in 0..from.map_or(0, |at| at + 1) {
-                self.press(&[Named::Tab]);
-            }
-            let sent = self.send_together(keys.to_vec(), None);
-            assert!(
-                sent.iter().all(|sent| sent.starts_with("ControlStepped")),
-                "from {from:?}, {keys:?} sent {sent:?}"
-            );
-            let enter = headless::key_press(Named::Enter);
-            let (pressed, _) = self.window.event(window::view(&self.state), enter, None);
-            let pressed: Vec<_> = pressed.iter().map(|m| format!("{m:?}")).collect();
-            assert_eq!(pressed, [controls[to].as_str()], "from {from:?}, {keys:?}");
+        /// What the user would find on the screen.
+        fn shown(&mut self) -> String {
+            let keys = self.window.keys(window::view(&self.state)).focused;
+            let state = &self.state;
+            format!(
+                "ring {keys:?}, focus {:?}, tagged {:?}, preview {}, dialog {}, menu {:?}, \
+                 sources {}, ratings {:?}, sort {:?}",
+                state.focused_index,
+                state.selected,
+                matches!(state.view_mode, ViewMode::Preview(_)),
+                state.modal.is_some(),
+                state.popover,
+                state.sources_panel.is_shown(),
+                state.config.selected_ratings,
+                state.config.view.sort_order,
+            )
         }
 
         fn press(&mut self, keys: &[Named]) {
@@ -1871,13 +1864,12 @@ mod tests {
     }
 
     #[test]
-    fn a_late_step_gives_no_control_under_the_preview_the_keys() {
+    fn a_tab_that_arrives_with_the_preview_gives_no_control_the_keys() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = Driven::new(&dir, WINDOW);
         app.state.focused_index = Some(0);
-        app.press(&[Named::Space]);
+        app.send_together(together(&[Named::Space, Named::Tab]), None);
         assert!(matches!(app.state.view_mode, ViewMode::Preview(_)));
-        app.run(vec![Message::ControlStepped(Step::Next)]);
         assert!(!app.has_keys());
     }
 
@@ -1885,111 +1877,245 @@ mod tests {
         keys.iter().map(|&key| headless::key_press(key)).collect()
     }
 
-    /// iced hands out the keys that arrive together before Tab has moved the ring,
-    /// so Enter would press the control Tab is leaving.
+    fn letter(typed: &str) -> Event {
+        headless::key_event(Key::Character(typed.into()), Modifiers::NONE, false)
+    }
+
+    fn shift_tab() -> Event {
+        headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false)
+    }
+
+    fn button(button: mouse::Button) -> Event {
+        Event::Mouse(mouse::Event::ButtonPressed(button))
+    }
+
+    /// The photograph `a` in focus, and the ring moved on by `tabs`.
+    fn on_the_bars(dir: &tempfile::TempDir, tabs: usize) -> Driven {
+        let mut app = Driven::new(dir, WINDOW);
+        app.state.focused_index = Some(0);
+        app.press(&vec![Named::Tab; tabs]);
+        app
+    }
+
+    fn on_the_view_button(dir: &tempfile::TempDir) -> Driven {
+        let mut app = on_the_bars(dir, 0);
+        for _ in 0..3 {
+            app.send(shift_tab(), None);
+        }
+        app
+    }
+
+    /// The dialog `modal`, with the ring on the control that sends `name`.
+    fn on_a_dialog(dir: &tempfile::TempDir, modal: Modal, name: &str) -> Driven {
+        let mut app = on_the_bars(dir, 0);
+        app.state.selected.insert(0);
+        app.state.last_ingest_failures = vec![FailureInfo {
+            source: app.state.media.item(0).path.clone(),
+            error: String::new(),
+            rendered_dest: None,
+        }];
+        app.state.modal = Some(modal);
+        if let Some(settings) = app.state.settings_mut() {
+            settings.pending_cache_dir = Some("/elsewhere".into());
+        }
+        let controls = app.walk(window::DIALOG_ID);
+        let at = controls.iter().position(|sent| sent == name).unwrap();
+        app.press(&vec![Named::Tab; at + 1]);
+        app
+    }
+
+    /// `events` that arrive together must do what the first does alone, and any
+    /// press of the pointer after it. The next Enter must then act the same too.
+    #[track_caller]
+    fn assert_answers_one(start: impl Fn() -> Driven, events: &[Event], at: Option<Point>) {
+        let (mut together, mut apart) = (start(), start());
+        together.send_together(events.to_vec(), at);
+        for (index, event) in events.iter().enumerate() {
+            if index == 0 || !matches!(event, Event::Keyboard(_)) {
+                apart.send(event.clone(), at);
+            }
+        }
+        assert_eq!(together.shown(), apart.shown(), "{events:?}");
+        let enter = press_enter(&mut together);
+        assert_eq!(enter, press_enter(&mut apart), "Enter after {events:?}");
+        assert_eq!(together.shown(), apart.shown(), "Enter after {events:?}");
+    }
+
+    fn press_enter(app: &mut Driven) -> Vec<String> {
+        app.send_together(together(&[Named::Enter]), None)
+    }
+
+    /// A point on the photographs, beside any menu.
+    const OUTSIDE: Option<Point> = Some(Point::new(500.0, 600.0));
+
     #[test]
-    fn keys_that_arrive_with_a_tab_act_on_nothing() {
+    fn the_bars_answer_one_press_of_those_that_arrive_together() {
         let dir = tempfile::tempdir().unwrap();
-        for (keys, steps) in [
-            (&[Named::Tab, Named::Enter][..], 1),
-            (&[Named::Tab, Named::Space], 1),
-            (&[Named::Tab, Named::Tab, Named::Enter], 2),
-            (&[Named::Tab, Named::Escape], 1),
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let touch = Event::Touch(touch::Event::FingerPressed {
+            id: touch::Finger(0),
+            position: OUTSIDE.unwrap(),
+        });
+        let tab = headless::key_press(Named::Tab);
+        let enter = headless::key_press(Named::Enter);
+        for tabs in [0, 6] {
+            for events in [
+                together(&[Named::Tab, Named::Enter]),
+                together(&[Named::Tab, Named::Space]),
+                together(&[Named::Tab, Named::Escape]),
+                together(&[Named::Tab, Named::Tab, Named::Enter]),
+                together(&[Named::Tab, Named::ArrowRight]),
+                vec![tab.clone(), letter("t")],
+                vec![tab.clone(), touch.clone()],
+                vec![
+                    tab.clone(),
+                    button(mouse::Button::Left),
+                    release.clone(),
+                    enter.clone(),
+                ],
+            ] {
+                assert_answers_one(|| on_the_bars(&dir, tabs), &events, OUTSIDE);
+            }
+        }
+        for events in [
+            together(&[Named::Enter, Named::Enter]),
+            together(&[Named::Escape, Named::Enter]),
+            vec![letter("t"), letter("t")],
         ] {
-            for (from, to) in [(None, steps - 1), (Some(5), 5 + steps)] {
-                let mut app = Driven::new(&dir, WINDOW);
-                app.state.focused_index = Some(0);
-                let controls = app.walk(window::BARS_ID);
-                app.assert_only_steps(&controls, from, &together(keys), to);
-                assert_eq!(app.state.focused_index, Some(0), "{keys:?}");
-            }
+            assert_answers_one(|| on_the_bars(&dir, 6), &events, None);
+        }
+        for events in [
+            together(&[Named::Enter, Named::ArrowDown]),
+            together(&[Named::Enter, Named::ArrowDown, Named::Enter]),
+            together(&[Named::Enter, Named::Enter]),
+        ] {
+            assert_answers_one(|| on_the_view_button(&dir), &events, None);
         }
     }
 
     #[test]
-    fn keys_that_arrive_with_a_step_in_a_menu_act_on_nothing() {
+    fn a_menu_answers_one_press_of_those_that_arrive_together() {
         let dir = tempfile::tempdir().unwrap();
-        let mut opened = Driven::new(&dir, WINDOW);
-        opened.run(vec![Message::PopoverToggled(Popover::View)]);
-        let controls = opened.walk(MENU_ID);
-        for step in [Named::ArrowDown, Named::Tab] {
-            for (from, to) in [(None, 0), (Some(1), 2)] {
-                let mut app = Driven::new(&dir, WINDOW);
-                let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
-                for _ in 0..3 {
-                    app.send(back.clone(), None);
-                }
-                app.press(&[Named::Enter]);
-                assert_eq!(app.state.popover, Some(Popover::View));
-                let keys = together(&[step, Named::Enter]);
-                app.assert_only_steps(&controls, from, &keys, to);
+        let by_pointer = || {
+            let mut app = on_the_bars(&dir, 0);
+            app.run(vec![Message::PopoverToggled(Popover::View)]);
+            app
+        };
+        let on_a_choice = || {
+            let mut app = on_the_view_button(&dir);
+            app.press(&[Named::Enter, Named::ArrowDown, Named::ArrowDown]);
+            app
+        };
+        let right = headless::key_press(Named::ArrowRight);
+        let enter = headless::key_press(Named::Enter);
+        let starts: [&dyn Fn() -> Driven; 2] = [&by_pointer, &on_a_choice];
+        for start in starts {
+            for events in [
+                together(&[Named::ArrowDown, Named::Enter]),
+                together(&[Named::Tab, Named::Enter]),
+                together(&[Named::Escape, Named::Enter]),
+                together(&[Named::Escape, Named::ArrowRight]),
+                vec![button(mouse::Button::Left), right.clone()],
+                vec![button(mouse::Button::Left), enter.clone()],
+                vec![button(mouse::Button::Right), enter.clone()],
+            ] {
+                assert_answers_one(start, &events, OUTSIDE);
             }
+            // On the heading of the menu, which stays open.
+            let step = headless::key_press(Named::ArrowDown);
+            let events = [step, button(mouse::Button::Left)];
+            assert_answers_one(start, &events, Some(Point::new(1160.0, 77.0)));
         }
     }
 
+    /// A point on any dialog.
+    const INSIDE: Option<Point> = Some(Point::new(700.0, 400.0));
+
     #[test]
-    fn keys_that_arrive_with_a_step_in_a_dialog_act_on_nothing() {
+    fn a_dialog_answers_one_press_of_those_that_arrive_together() {
         let dir = tempfile::tempdir().unwrap();
-        for step in [Named::Tab, Named::ArrowDown] {
-            let mut app = Driven::new(&dir, WINDOW);
-            app.run(vec![Message::Settings(settings::Message::Open)]);
-            app.state.settings_mut().unwrap().pending_cache_dir = Some("/elsewhere".into());
-            let controls = app.walk(window::DIALOG_ID);
-            let at = |name| controls.iter().position(|sent| sent == name).unwrap();
-            let (move_cache, cancel) = (
-                at("Settings(ConfirmCacheDir)"),
-                at("Settings(CancelCacheDir)"),
+        let settings = || Modal::Settings(super::SettingsState::new());
+        let on_move = || on_a_dialog(&dir, settings(), "Settings(ConfirmCacheDir)");
+        let on_retry = || {
+            let name = "Destination(RetryFailedIngest)";
+            on_a_dialog(&dir, Modal::IngestFailures, name)
+        };
+        let starts: [(&dyn Fn() -> Driven, _); 2] = [
+            (&on_move, "Settings(ConfirmCacheDir)"),
+            (&on_retry, "Destination(RetryFailedIngest)"),
+        ];
+        for (start, confirmed) in starts {
+            for events in [
+                together(&[Named::Escape, Named::Enter]),
+                together(&[Named::Escape, Named::ArrowRight]),
+                together(&[Named::Tab, Named::Enter]),
+                together(&[Named::ArrowDown, Named::Enter]),
+                vec![shift_tab(), headless::key_press(Named::Enter)],
+                vec![headless::key_press(Named::Tab), button(mouse::Button::Left)],
+            ] {
+                let sent = start().send_together(events.clone(), INSIDE);
+                assert!(!sent.iter().any(|sent| sent == confirmed), "{events:?}");
+                assert_answers_one(start, &events, INSIDE);
+            }
+        }
+
+        let mut app = on_move();
+        app.send_together(together(&[Named::Tab, Named::Enter]), None);
+        assert_eq!(press_enter(&mut app), ["Settings(CancelCacheDir)"]);
+    }
+
+    /// Nothing is in play over the photographs, nor while the user types.
+    #[test]
+    fn keys_that_arrive_together_all_act_where_no_control_has_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = on_the_bars(&dir, 0);
+        let right = headless::key_press(Named::ArrowRight);
+        app.send_together(vec![letter("t"), right.clone(), right], None);
+        assert_eq!(app.state.selected, [0].into());
+        assert_eq!(app.state.focused_index, Some(2));
+
+        app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+        let field = app.press_a_field();
+        let sent = app.send_together(vec![letter("t"), letter("3")], None);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent.iter().all(|sent| !sent.starts_with("KeyPressed")));
+
+        // A field pressed after a Tab has the keys alone.
+        let tab = headless::key_press(Named::Tab);
+        app.send_together(vec![tab, button(mouse::Button::Left)], Some(field));
+        let typed = app.send_together(vec![letter("t")], None);
+        assert!(!typed[0].starts_with("KeyPressed"), "{typed:?}");
+    }
+
+    #[test]
+    fn a_modifier_that_arrives_with_a_tab_is_no_press_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = on_the_bars(&dir, 6);
+        let shift = headless::key_event(Key::Named(Named::Shift), Modifiers::SHIFT, false);
+        app.send_together(vec![shift, shift_tab()], None);
+        assert_eq!(app.window.keys(window::view(&app.state)).focused, Some(4));
+    }
+
+    /// iced builds a view again before it hands out more events once a press has
+    /// published a message or invalidated the view. The first alone would let the
+    /// hold outlive a press that says nothing.
+    #[test]
+    fn the_hold_ends_even_after_a_press_that_says_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = headless::key_event(Key::Named(Named::Enter), Modifiers::NONE, true);
+        let update = |app: &mut Driven, event: Event| {
+            let view = window::view(&app.state);
+            app.window.is_rebuilt_after(view, event, INSIDE)
+        };
+        for event in [headless::key_press(Named::Escape), held] {
+            assert!(
+                update(&mut on_the_bars(&dir, 6), event.clone()),
+                "{event:?}"
             );
-            let keys = together(&[step, Named::Enter]);
-            app.assert_only_steps(&controls, Some(move_cache), &keys, cancel);
         }
-    }
-
-    #[test]
-    fn keys_that_arrive_with_a_step_do_not_retry_an_ingest() {
-        let dir = tempfile::tempdir().unwrap();
-        let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
-        for (from, step, to) in [(1, back, 0), (0, headless::key_press(Named::Tab), 1)] {
-            let mut app = Driven::new(&dir, WINDOW);
-            app.state.selected.insert(0);
-            app.state.last_ingest_failures = vec![FailureInfo {
-                source: app.state.media.item(0).path.clone(),
-                error: String::new(),
-                rendered_dest: None,
-            }];
-            app.state.modal = Some(Modal::IngestFailures);
-            let controls = app.walk(window::DIALOG_ID);
-            assert_eq!(controls[1], "Destination(RetryFailedIngest)");
-            let keys = [step, headless::key_press(Named::Enter)];
-            app.assert_only_steps(&controls, Some(from), &keys, to);
-        }
-    }
-
-    /// Past the last control Tab leaves none with the ring. The Enter that arrived
-    /// with it does nothing, and the next one is the photograph's again.
-    #[test]
-    fn a_step_to_no_control_holds_back_no_later_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = Driven::new(&dir, WINDOW);
-        app.state.focused_index = Some(0);
-        for _ in app.walk(window::BARS_ID) {
-            app.press(&[Named::Tab]);
-        }
-        assert!(app.has_keys());
-        let sent = app.send_together(together(&[Named::Tab, Named::Enter]), None);
-        assert_eq!(sent, ["ControlStepped(Next)"]);
-        assert!(!app.has_keys());
-        app.press(&[Named::Enter]);
-        assert!(matches!(app.state.view_mode, ViewMode::Preview(_)));
-    }
-
-    #[test]
-    fn a_letter_that_arrives_with_a_tab_still_marks_the_photograph() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = Driven::new(&dir, WINDOW);
-        app.state.focused_index = Some(0);
-        let letter = headless::key_event(Key::Character("t".into()), Modifiers::NONE, false);
-        app.send_together(vec![headless::key_press(Named::Tab), letter], None);
-        assert!(app.state.selected.contains(&0));
+        let mut dialog = on_the_bars(&dir, 0);
+        dialog.state.modal = Some(Modal::Shortcuts);
+        assert!(update(&mut dialog, button(mouse::Button::Left)));
+        assert!(!update(&mut on_the_bars(&dir, 0), letter("t")));
     }
 }
