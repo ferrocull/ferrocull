@@ -268,14 +268,14 @@ Every control comes from `kit.rs`, which sets its size and style. A view never b
 ### States
 Each control has four states: rest, hover, pressed and disabled. A selected control answers hover and press like any other. Hover is a step lighter in the dark theme and darker in the light one; pressed sinks below the sheet. Disabled controls fade to half.
 
-The control that has the keys shows a 2px ring in the focus color, just inside its edge so that nothing moves. On an amber button the ring takes the button's ink, because the focus color does not read on amber in the dark theme. A text field shows it as its border. A press of the pointer gives no control the keys, so the ring only shows while the keyboard is used.
+The control that has the keys shows a 2px ring in the focus color, just inside its edge so that nothing moves. On an amber button the ring takes the button's ink, because the focus color does not read on amber in the dark theme. A text field shows it as its border. A press of the pointer gives no control the keys and takes them from the one that had them. The button of an open menu is the exception: opened by key, it keeps the keys without a ring while the menu is open, and the ring is back on it once the menu closes, by a press outside too.
 
 ### Keys
 Tab and Shift+Tab go from control to control through the toolbar and the status bar, and Space or Enter presses the one with the ring. This covers every control without a shortcut each, which Photo Mechanic's list leaves no room for, and Photo Mechanic does nothing with Tab outside its two-up preview.
 
 The photographs keep the keyboard all the same. Escape gives it back to them, and any key that is theirs acts at once and takes the ring away, so that the next Space opens the preview.
 
-The controls of the side panels and the thumbnail size are not reached this way yet.
+The controls of the side panels, the thumbnail size, and the *Add Directory…* and *Clear Filters* buttons of an empty grid are not reached this way yet.
 
 ### Kit
 - **Standard button:** filled with the control color. For any action that is not Ingest.
@@ -295,7 +295,7 @@ The controls of the side panels and the thumbnail size are not reached this way 
 ### Toolbar
 One line, always. From the left: the Sources panel, the filters, then *View*, the settings and Ingest. *View* holds what is chosen once and left alone: the sort order, how bursts and RAW with JPEG are shown, and hiding rejects. When the line is too short, the filters move into a *Filter* menu that counts the ones in force, first the ratings and labels, then the file types. A test lays the toolbar out at every width from the narrowest one possible to 1400px and fails if a control is cut off.
 
-A press outside an open menu only closes it: it never tags or focuses the photograph under it. It holds the keyboard as well: Tab and the arrows go through its controls alone, Escape closes it and leaves the ring on the button that opened it, and no key reaches the photographs, since a mark must not land on one the menu hides.
+A press outside an open menu only closes it: it never tags or focuses the photograph under it. It holds the keyboard as well: Tab and the arrows go through its controls alone, Escape or a press outside closes it and, where a key opened it, leaves the ring on the button that did, and no key reaches the photographs, since a mark must not land on one the menu hides.
 
 ### Ingest panel
 Its sections fold, in the order an ingest runs. The footer stays in view: the backups made, the switch that deletes originals, and the button, which says how many files it takes and whether it deletes them.

@@ -140,6 +140,8 @@ impl<Message: Clone> TabStop<'_, Message> {
             }
             _ if self.place != Place::Bar => {}
             Key::Named(Named::Tab) => {}
+            // The press that closed a menu, still held, leaves the ring it gave back.
+            Key::Named(Named::Escape) if repeat => {}
             key if is_modifier(key) => {}
             key => {
                 state.has_keys = false;

@@ -263,13 +263,18 @@ pub(crate) fn key_press(key: key::Named) -> Event {
 }
 
 pub(crate) fn key_event(key: Key, modifiers: Modifiers, repeat: bool) -> Event {
+    // A text field takes a letter by the text it types.
+    let text = match &key {
+        Key::Character(typed) => Some(typed.clone()),
+        _ => None,
+    };
     Event::Keyboard(keyboard::Event::KeyPressed {
         modified_key: key.clone(),
         key,
         physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
         location: Location::Standard,
         modifiers,
-        text: None,
+        text,
         repeat,
     })
 }

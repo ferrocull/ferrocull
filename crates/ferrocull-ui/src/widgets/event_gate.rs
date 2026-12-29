@@ -101,7 +101,8 @@ pub(crate) fn keyboard_shield<'a, Message>(
 }
 
 /// Let a press take the keys from every control and text field in `content`,
-/// whatever it lands on. A text field it lands on then takes them itself.
+/// whatever it lands on. A text field it lands on then takes them itself, which
+/// it does for the left button and a touch only, so no other press counts.
 ///
 /// The controls cannot see to that themselves: a layer that captures the press
 /// keeps it from those beneath.
@@ -109,7 +110,7 @@ pub(crate) fn press_releases_keys<'a, Message>(
     content: impl Into<Element<'a, Message>>,
 ) -> EventGate<'a, Message> {
     EventGate::new(content, |event, _cursor, _bounds| match event {
-        iced::Event::Mouse(mouse::Event::ButtonPressed(_))
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
         | iced::Event::Touch(touch::Event::FingerPressed { .. }) => Verdict::ReleaseKeys,
         _ => Verdict::Pass,
     })

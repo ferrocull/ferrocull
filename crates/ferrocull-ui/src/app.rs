@@ -619,6 +619,9 @@ impl Ferrocull {
     fn step_control(&self, step: Step) -> Task<Message> {
         let surface = if self.modal.is_some() {
             window::DIALOG_ID
+        } else if self.is_grid_covered() {
+            // The preview opened between the key and this message.
+            return Task::none();
         } else if self.popover.is_some() {
             views::toolbar::MENU_ID
         } else {
@@ -969,10 +972,10 @@ fn window_settings() -> iced::window::Settings {
 /// What a key event that no widget took says to the application.
 fn key_message(event: KeyboardEvent) -> Option<Message> {
     match event {
-        // A held Space or Enter acts once. The control it pressed may be gone by
-        // the first repeat, which would then open the preview.
+        // A held Space, Enter or Escape acts once. What it acted on may be gone by
+        // the first repeat, which would then open the preview or drop the focus.
         KeyboardEvent::KeyPressed {
-            key: Key::Named(Named::Space | Named::Enter),
+            key: Key::Named(Named::Space | Named::Enter | Named::Escape),
             repeat: true,
             ..
         }
@@ -1278,7 +1281,7 @@ mod tests {
     use super::{ArrivalsWindow, Ferrocull, Modal, ViewMode, dispatch, update, window};
     use crate::{
         headless,
-        messages::{FailureInfo, Message, Panel, Popover, ScanEvent, grid, settings},
+        messages::{FailureInfo, Message, Panel, Popover, ScanEvent, Step, grid, settings},
         motion::{self, Reveal},
     };
 
@@ -1486,6 +1489,20 @@ mod tests {
             count.focused.is_some()
         }
 
+        /// Presses down the open Ingest panel until a text field has the keys, and
+        /// says where that is.
+        fn press_a_field(&mut self) -> Point {
+            let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+            (60..700_u16)
+                .step_by(6)
+                .map(|y| Point::new(1250.0, f32::from(y)))
+                .find(|&at| {
+                    self.send(press.clone(), Some(at));
+                    self.has_keys()
+                })
+                .expect("no text field in the Ingest panel")
+        }
+
         fn walk(&mut self, container: &'static str) -> Vec<String> {
             self.window.walk(|| window::view(&self.state), container)
         }
@@ -1671,13 +1688,7 @@ mod tests {
             let mut app = Driven::new(&dir, WINDOW);
             app.state.focused_index = Some(0);
             app.state.ingest_panel = Reveal::new(true, motion::PANEL);
-            // Down the panel until a press lands on a field.
-            let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-            let on_a_field = (60..700_u16).step_by(6).any(|y| {
-                app.send(press.clone(), Some(Point::new(1250.0, f32::from(y))));
-                app.has_keys()
-            });
-            assert!(on_a_field);
+            app.press_a_field();
             let unbound = headless::key_event(Key::Named(Named::Tab), Modifiers::CTRL, false);
             app.send(unbound, None);
             assert!(app.has_keys(), "Ctrl+Tab took the keys from the field");
@@ -1714,17 +1725,78 @@ mod tests {
     }
 
     #[test]
-    fn only_space_and_enter_do_not_repeat() {
+    fn space_enter_and_escape_do_not_repeat() {
         let held = |key| {
             let Event::Keyboard(event) = headless::key_event(key, Modifiers::NONE, true) else {
                 unreachable!("a key event")
             };
             super::key_message(event).is_some()
         };
-        for key in [Named::Space, Named::Enter] {
+        for key in [Named::Space, Named::Enter, Named::Escape] {
             assert!(!held(Key::Named(key)), "{key:?}");
         }
         assert!(held(Key::Named(Named::ArrowRight)));
         assert!(held(Key::Character("3".into())));
+    }
+
+    #[test]
+    fn a_held_escape_acts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = || headless::key_event(Key::Named(Named::Escape), Modifiers::NONE, true);
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+
+        app.press(&[Named::Tab, Named::Escape]);
+        app.send(held(), None);
+        assert!(!app.has_keys());
+        assert_eq!(app.state.focused_index, Some(0), "after the ring");
+
+        let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
+        for _ in 0..3 {
+            app.send(back.clone(), None);
+        }
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+        app.press(&[Named::Escape]);
+        app.send(held(), None);
+        assert_eq!(app.state.popover, None);
+        assert!(app.has_keys(), "the button of the menu lost the ring");
+        assert_eq!(app.state.focused_index, Some(0), "after a menu");
+
+        app.run(vec![Message::Settings(settings::Message::Open)]);
+        app.press(&[Named::Escape]);
+        app.send(held(), None);
+        assert!(app.state.modal.is_none());
+        assert_eq!(app.state.focused_index, Some(0), "after a dialog");
+    }
+
+    /// iced's text field takes the keys on a left press only, so another button
+    /// must not take them away: the next letter would mark the photograph.
+    #[test]
+    fn a_right_press_leaves_a_text_field_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+        app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+        let field = app.press_a_field();
+        for button in [mouse::Button::Right, mouse::Button::Middle] {
+            let press = Event::Mouse(mouse::Event::ButtonPressed(button));
+            app.send(press, Some(field));
+            assert!(app.has_keys(), "{button:?}");
+            let letter = headless::key_event(Key::Character("t".into()), Modifiers::NONE, false);
+            app.send(letter, None);
+            assert!(app.state.selected.is_empty(), "{button:?}: t tagged");
+        }
+    }
+
+    #[test]
+    fn a_late_step_gives_no_control_under_the_preview_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+        app.press(&[Named::Space]);
+        assert!(matches!(app.state.view_mode, ViewMode::Preview(_)));
+        app.run(vec![Message::ControlStepped(Step::Next)]);
+        assert!(!app.has_keys());
     }
 }
