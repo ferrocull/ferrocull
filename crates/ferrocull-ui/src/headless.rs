@@ -1,4 +1,5 @@
-//! Lays real views out without a window, for tests that check sizes.
+//! Runs real views without a window, for tests of sizes, pixels, events and
+//! which control has the keys.
 
 use std::{borrow::Cow, time::Instant};
 

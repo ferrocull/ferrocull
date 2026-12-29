@@ -1278,7 +1278,7 @@ mod tests {
         Event, Point, Size,
         futures::{FutureExt, StreamExt},
         keyboard::{Key, Modifiers, key::Named},
-        mouse,
+        mouse, touch,
     };
 
     use super::{ArrivalsWindow, Ferrocull, Modal, ViewMode, dispatch, update, window};
@@ -1658,6 +1658,14 @@ mod tests {
         assert_eq!(app.walk(window::DIALOG_ID), [toggle], "Retry is disabled");
     }
 
+    #[test]
+    fn tab_reaches_the_close_button_of_the_shortcuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.run(vec![Message::ToggleShortcuts]);
+        assert_eq!(app.walk(window::DIALOG_ID), ["ToggleShortcuts"]);
+    }
+
     /// Opening a panel narrows the toolbar, which then shows fewer filters and
     /// other buttons. The one that was pressed must not lose the keys.
     #[test]
@@ -1791,6 +1799,39 @@ mod tests {
             app.send(letter, None);
             assert!(app.state.selected.is_empty(), "{button:?}: t tagged");
         }
+    }
+
+    #[test]
+    fn a_touch_takes_the_keys_from_a_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.press(&[Named::Tab]);
+        assert!(app.has_keys());
+        let position = Point::new(700.0, 500.0);
+        let touch = Event::Touch(touch::Event::FingerPressed {
+            id: touch::Finger(0),
+            position,
+        });
+        app.send(touch, Some(position));
+        assert!(!app.has_keys());
+    }
+
+    #[test]
+    fn a_press_outside_a_menu_opened_by_key_leaves_its_button_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
+        for _ in 0..3 {
+            app.send(back.clone(), None);
+        }
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        app.send(press, Some(Point::new(700.0, 500.0)));
+        assert_eq!(app.state.popover, None);
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View), "the ring moved");
     }
 
     #[test]
