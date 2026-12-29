@@ -9,7 +9,7 @@
 //! `advanced::Widget` API instead of a stable widget call: check it on every iced upgrade.
 
 use iced::{
-    ContentFit, Element, Length, Pixels, Point, Radians, Rectangle, Size, Vector,
+    ContentFit, Element, Length, Padding, Point, Radians, Rectangle, Size, Vector,
     advanced::{
         Clipboard, Layout, Shell, Widget,
         image::{self, FilterMethod, Image},
@@ -78,7 +78,7 @@ pub struct Viewer<'a, Handle, Message> {
     handle: Handle,
     view_state: ViewState,
     on_change: Box<dyn Fn(Event) -> Message + 'a>,
-    padding: f32,
+    safe_area: Padding,
     width: Length,
     height: Length,
     min_scale: f32,
@@ -97,7 +97,7 @@ impl<'a, Handle, Message> Viewer<'a, Handle, Message> {
             handle: handle.into(),
             view_state,
             on_change: Box::new(on_change),
-            padding: 0.0,
+            safe_area: Padding::ZERO,
             width: Length::Shrink,
             height: Length::Shrink,
             min_scale: 0.25,
@@ -120,9 +120,11 @@ impl<'a, Handle, Message> Viewer<'a, Handle, Message> {
         self
     }
 
+    /// What to keep free around the image while it is fitted. Zoomed in, the image
+    /// covers it like the rest of the widget.
     #[must_use]
-    pub fn padding(mut self, padding: impl Into<Pixels>) -> Self {
-        self.padding = padding.into().0;
+    pub fn safe_area(mut self, padding: Padding) -> Self {
+        self.safe_area = padding;
         self
     }
 
@@ -219,6 +221,7 @@ where
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let area = fitted_area(bounds, self.safe_area);
         let drag_state = tree.state.downcast_mut::<DragState>();
 
         match event {
@@ -247,27 +250,27 @@ where
                         renderer,
                         &self.handle,
                         new_scale,
-                        bounds.size(),
+                        area.size(),
                         self.content_fit,
                     );
 
                     let factor = new_scale / previous_scale - 1.0;
-                    let cursor_to_center = cursor_position - bounds.center();
+                    let cursor_to_center = cursor_position - area.center();
                     let adjustment = cursor_to_center * factor + self.view_state.offset * factor;
 
                     let new_offset = Vector::new(
-                        if scaled_size.width > bounds.width {
+                        if scaled_size.width > area.width {
                             self.view_state.offset.x + adjustment.x
                         } else {
                             0.0
                         },
-                        if scaled_size.height > bounds.height {
+                        if scaled_size.height > area.height {
                             self.view_state.offset.y + adjustment.y
                         } else {
                             0.0
                         },
                     );
-                    let new_offset = clamped_offset(new_offset, bounds, scaled_size);
+                    let new_offset = clamped_offset(new_offset, area, scaled_size);
 
                     shell.publish((self.on_change)(Event::Zoomed {
                         scale: new_scale,
@@ -297,22 +300,22 @@ where
                         renderer,
                         &self.handle,
                         self.view_state.scale,
-                        bounds.size(),
+                        area.size(),
                         self.content_fit,
                     );
 
-                    let hidden_width = (scaled_size.width - bounds.width / 2.0).max(0.0).round();
-                    let hidden_height = (scaled_size.height - bounds.height / 2.0).max(0.0).round();
+                    let hidden_width = (scaled_size.width - area.width / 2.0).max(0.0).round();
+                    let hidden_height = (scaled_size.height - area.height / 2.0).max(0.0).round();
 
                     let delta = *position - origin;
 
-                    let x = if bounds.width < scaled_size.width {
+                    let x = if area.width < scaled_size.width {
                         (drag_state.starting_offset.x - delta.x).clamp(-hidden_width, hidden_width)
                     } else {
                         0.0
                     };
 
-                    let y = if bounds.height < scaled_size.height {
+                    let y = if area.height < scaled_size.height {
                         (drag_state.starting_offset.y - delta.y)
                             .clamp(-hidden_height, hidden_height)
                     } else {
@@ -362,28 +365,29 @@ where
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let area = fitted_area(bounds, self.safe_area);
 
         let final_size = scaled_image_size(
             renderer,
             &self.handle,
             self.view_state.scale,
-            bounds.size(),
+            area.size(),
             self.content_fit,
         );
 
         let translation = {
-            let diff_w = bounds.width - final_size.width;
-            let diff_h = bounds.height - final_size.height;
+            let diff_w = area.width - final_size.width;
+            let diff_h = area.height - final_size.height;
 
             let image_top_left = match self.content_fit {
                 ContentFit::None => Vector::new(diff_w.max(0.0) / 2.0, diff_h.max(0.0) / 2.0),
                 _ => Vector::new(diff_w / 2.0, diff_h / 2.0),
             };
 
-            image_top_left - clamped_offset(self.view_state.offset, bounds, final_size)
+            image_top_left - clamped_offset(self.view_state.offset, area, final_size)
         };
 
-        let drawing_bounds = Rectangle::new(bounds.position(), final_size);
+        let drawing_bounds = Rectangle::new(area.position(), final_size);
 
         #[expect(
             clippy::shadow_unrelated,
@@ -407,6 +411,16 @@ where
         };
 
         renderer.with_layer(bounds, render);
+    }
+}
+
+/// The part of `bounds` a fitted image takes.
+fn fitted_area(bounds: Rectangle, safe_area: Padding) -> Rectangle {
+    Rectangle {
+        x: bounds.x + safe_area.left,
+        y: bounds.y + safe_area.top,
+        width: (bounds.width - safe_area.left - safe_area.right).max(0.0),
+        height: (bounds.height - safe_area.top - safe_area.bottom).max(0.0),
     }
 }
 

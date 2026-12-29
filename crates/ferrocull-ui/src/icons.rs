@@ -50,19 +50,54 @@ pub(crate) fn star_outline<'a>() -> Text<'a> {
     bootstrap::star()
 }
 
-/// The zero-rating mark on the rating filter pill.
+/// The zero-rating mark on the rating filter.
 pub(crate) fn unrated<'a>() -> Text<'a> {
     bootstrap::slash_circle()
 }
 
-/// Compare's scroll-lock toggle, panning both panes together.
-pub(crate) fn scroll_locked<'a>() -> Text<'a> {
-    bootstrap::lock()
+/// Shows and hides the sources panel, at the window's left edge.
+pub(crate) fn sources_panel<'a>() -> Text<'a> {
+    bootstrap::layout_sidebar()
 }
 
-/// Compare's scroll-lock toggle, panning each pane on its own.
-pub(crate) fn scroll_unlocked<'a>() -> Text<'a> {
-    bootstrap::unlock()
+/// Shows and hides the ingest panel, at the window's right edge.
+pub(crate) fn ingest_panel<'a>() -> Text<'a> {
+    bootstrap::layout_sidebar_reverse()
+}
+
+/// Adds an entry to a list.
+pub(crate) fn add<'a>() -> Text<'a> {
+    bootstrap::plus_lg()
+}
+
+/// Looks for sources again.
+pub(crate) fn refresh<'a>() -> Text<'a> {
+    bootstrap::arrow_clockwise()
+}
+
+/// The empty grid, waiting for photographs.
+pub(crate) fn photographs<'a>() -> Text<'a> {
+    bootstrap::images()
+}
+
+/// Compare's two frames beside each other.
+pub(crate) fn side_by_side<'a>() -> Text<'a> {
+    bootstrap::layout_split()
+}
+
+/// Compare's two frames one above the other.
+pub(crate) fn stacked<'a>() -> Text<'a> {
+    bootstrap::hr()
+}
+
+/// The mark inside a ticked check box.
+pub(crate) fn toggle_on<'a>() -> Text<'a> {
+    bootstrap::check_lg()
+}
+
+/// Takes an entry off a list.
+pub(crate) fn remove<'a>() -> Text<'a> {
+    bootstrap::x_lg()
 }
 
 /// Close affordance on full-screen views.
@@ -70,24 +105,17 @@ pub(crate) fn close<'a>() -> Text<'a> {
     bootstrap::x_lg()
 }
 
-/// The reject mark: badges, filter toggle, session tally.
 pub(crate) fn reject<'a>() -> Text<'a> {
     bootstrap::x_lg()
 }
 
-/// The tag check: badges and the session tally.
 pub(crate) fn tag_check<'a>() -> Text<'a> {
     bootstrap::check_lg()
 }
 
-/// The already-ingested mark: badges and the status bar.
+/// The already-ingested mark: captions, and the file name chip.
 pub(crate) fn ingested<'a>() -> Text<'a> {
     bootstrap::download()
-}
-
-/// Zoom-to-preview affordance on a hovered thumbnail.
-pub(crate) fn zoom<'a>() -> Text<'a> {
-    bootstrap::zoom_in()
 }
 
 pub(crate) fn settings<'a>() -> Text<'a> {
@@ -98,7 +126,7 @@ pub(crate) fn undo<'a>() -> Text<'a> {
     bootstrap::arrow_counterclockwise()
 }
 
-/// The burst pill's stacked-frames cue.
+/// The burst control's stacked-frames cue.
 pub(crate) fn burst<'a>() -> Text<'a> {
     bootstrap::stack()
 }

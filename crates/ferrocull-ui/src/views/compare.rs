@@ -4,124 +4,56 @@
 
 use ferrocull_core::media::Item;
 use iced::{
-    Alignment, Element, Fill,
-    widget::{Space, button, center, column, container, row, text},
+    Alignment, Element, Fill, Padding,
+    widget::{column, container, row, text, tooltip},
 };
-use iced_aw::Spinner;
 
 use crate::{
+    icons, kit,
     messages::{
         Message,
         compare::{self, Layout, Pane},
     },
     styles,
-    theme::{colors, spacing},
-    views::status,
-    widgets::{self, ViewState, Viewer},
+    theme::{Surface, spacing, tokens},
+    views::{self, status},
+    widgets::{self, ViewState},
 };
 
-/// What happened in an image pane (no pane identity — parent knows which pane).
+/// What happened in an image pane (no pane identity: the parent knows which pane).
 #[derive(Clone)]
 pub(crate) enum PaneEvent {
     Clicked,
     ViewStateChanged(widgets::Event),
 }
 
-/// Renders the top bar with filenames, position, lock, and close button.
 pub(crate) fn top_bar(
-    select_item: &Item,
-    candidate_item: &Item,
     select_position: Option<usize>,
     total: usize,
-    active_pane: Pane,
-    lock_scroll: bool,
+    sync_zoom: bool,
 ) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
-    let select_name = select_item
-        .path
-        .file_name()
-        .expect("item path has no filename")
-        .to_string_lossy()
-        .into_owned();
-
-    let candidate_name = candidate_item
-        .path
-        .file_name()
-        .expect("item path has no filename")
-        .to_string_lossy()
-        .into_owned();
-
-    let select_text = text(select_name)
-        .size(12)
-        .color(if active_pane == Pane::Select {
-            colors::ACCENT
-        } else {
-            palette.background.base.text
-        });
-
-    let candidate_text = text(candidate_name)
-        .size(12)
-        .color(if active_pane == Pane::Candidate {
-            colors::ACCENT
-        } else {
-            palette.background.base.text
-        });
-
-    let lock_icon = if lock_scroll {
-        crate::icons::scroll_locked()
-    } else {
-        crate::icons::scroll_unlocked()
-    };
-    let lock_btn = button(lock_icon.size(14))
-        .padding([4, 8])
-        .style(if lock_scroll {
-            styles::primary_button
-        } else {
-            styles::ghost_button
-        })
-        .on_press(Message::Compare(compare::Message::ToggleLockScroll));
-
-    let close_btn = button(
-        crate::icons::close()
-            .size(14)
-            .color(palette.background.base.text),
+    let sync = kit::on_off(
+        text("Lock scrolling").size(kit::TEXT),
+        sync_zoom,
+        Some(Message::Compare(compare::Message::ToggleSyncZoom)),
+    );
+    let close = kit::icon(icons::close(), false).on_press(Message::Compare(compare::Message::Exit));
+    kit::bar(
+        views::position(select_position, total),
+        kit::tip(
+            sync,
+            "Zoom and pan both frames together (L)",
+            tooltip::Position::Bottom,
+        ),
+        close,
     )
-    .padding([6, 12])
-    .style(styles::ghost_button)
-    .on_press(Message::Compare(compare::Message::Exit));
-
-    // The select may be filtered out of the view; show "–" rather than a
-    // misleading position.
-    let position_label = select_position.map_or_else(|| "–".to_owned(), |p| (p + 1).to_string());
-    let position = text(format!("{position_label} / {total}"))
-        .size(11)
-        .color(palette.background.weak.text);
-
-    container(
-        row![
-            position,
-            Space::new().width(spacing::LG),
-            select_text,
-            Space::new().width(Fill),
-            lock_btn,
-            Space::new().width(Fill),
-            candidate_text,
-            Space::new().width(spacing::LG),
-            close_btn,
-        ]
-        .align_y(Alignment::Center)
-        .padding([spacing::SM, spacing::LG]),
-    )
-    .style(styles::preview_bar)
-    .width(Fill)
-    .into()
 }
 
-/// Renders a single image pane with border indicating active state.
-/// Doesn't know its pane identity for event routing — parent maps `PaneEvent`.
-/// `label` is display text ("SELECT" or "CANDIDATE").
+/// Renders a single image pane, outlined when it is the active one.
+/// Doesn't know its pane identity for event routing: the parent maps `PaneEvent`.
+/// `label` is display text ("Select" or "Candidate").
 ///
-/// Each pane carries its own status marks, so both panes answer "which of
+/// Each pane carries its own file name and marks, so both panes answer "which of
 /// these two is already in my selection?" regardless of which is active.
 ///
 /// `info` is the pane's info-strip readout when the strip is open. It sits
@@ -136,81 +68,31 @@ pub(crate) fn image_pane(
     is_tagged: bool,
     info: Option<Element<'static, PaneEvent>>,
 ) -> Element<'static, PaneEvent> {
-    let palette = crate::theme::palette();
-    let content: Element<'static, PaneEvent> = preview.map_or_else(
-        || {
-            center(Spinner::new().width(40.0).height(40.0).circle_radius(3.0))
-                .width(Fill)
-                .height(Fill)
-                .into()
-        },
-        |handle| {
-            Viewer::new(handle.clone(), view_state, PaneEvent::ViewStateChanged)
-                .min_scale(0.25)
-                .max_scale(8.0)
-                .scale_step(0.25)
-                .width(Fill)
-                .height(Fill)
-                .into()
-        },
+    let photograph = views::photograph(
+        preview,
+        view_state,
+        Padding::ZERO,
+        PaneEvent::ViewStateChanged,
     );
 
-    // The pane label sits in the column above the marked content, so the
-    // badges never cover it.
-    let content = status::marked(content, item, is_tagged, spacing::MD);
-
-    let border_color = if is_active {
-        colors::ACCENT
+    let label_ink = if is_active {
+        tokens().ink_on_table
     } else {
-        palette.background.strong.color
+        tokens().ink_secondary_on_table
     };
+    let heading = row![
+        kit::quiet_in(text(label).size(kit::TEXT), label_ink).on_press(PaneEvent::Clicked),
+        status::chip(item, is_tagged, tokens().ink_on_table),
+    ]
+    .spacing(spacing::XS)
+    .align_y(Alignment::Center);
 
-    let label = button(text(label).size(11).color(if is_active {
-        colors::ACCENT
-    } else {
-        palette.background.strong.text
-    }))
-    .padding([2, 6])
-    .style(styles::ghost_button)
-    .on_press(PaneEvent::Clicked);
-
-    let border_width = if is_active { 2.0 } else { 1.0 };
-
-    let mut pane_content = column![label, content].width(Fill).height(Fill);
-    if let Some(info) = info {
-        pane_content = pane_content.push(info);
-    }
-
-    container(pane_content)
+    container(column![heading, photograph, info].spacing(spacing::XS))
         .width(Fill)
         .height(Fill)
-        .padding(2)
-        .style(move |_theme| container::Style {
-            border: iced::Border {
-                color: border_color,
-                width: border_width,
-                radius: 0.0.into(),
-            },
-            ..Default::default()
-        })
+        .padding(spacing::SM)
+        .style(move |_| styles::pane(tokens(), is_active))
         .into()
-}
-
-/// Layout toggle button (H/V) with active state styling.
-fn layout_toggle_btn(
-    label: &'static str,
-    is_active: bool,
-    on_press: Message,
-) -> iced::widget::Button<'static, Message> {
-    let style = if is_active {
-        styles::primary_button
-    } else {
-        styles::secondary_button
-    };
-    button(text(label).size(11))
-        .padding([6, 10])
-        .style(style)
-        .on_press(on_press)
 }
 
 /// Renders the bottom bar with navigation, promote, layout controls, and pre-mapped item controls.
@@ -218,66 +100,44 @@ pub(crate) fn bottom_bar(
     layout: Layout,
     item_controls: Element<'static, Message>,
 ) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
-
-    let promote_btn = button(
-        text("Promote (G)")
-            .size(11)
-            .color(palette.background.base.text),
-    )
-    .padding([6, 12])
-    .style(styles::secondary_button)
-    .on_press(Message::Compare(compare::Message::Promote));
-
-    let nav_prev = button(
-        crate::icons::nav_previous()
-            .size(14)
-            .color(palette.background.base.text),
-    )
-    .padding([10, 20])
-    .style(styles::ghost_button)
-    .on_press(Message::Compare(compare::Message::CandidatePrev));
-
-    let nav_next = button(
-        crate::icons::nav_next()
-            .size(14)
-            .color(palette.background.base.text),
-    )
-    .padding([10, 20])
-    .style(styles::ghost_button)
-    .on_press(Message::Compare(compare::Message::CandidateNext));
-
-    let h_btn = layout_toggle_btn(
-        "H",
-        layout == Layout::Horizontal,
-        Message::Compare(compare::Message::EnterHorizontal),
+    let promote = kit::button("Promote", Surface::Sheet)
+        .on_press(Message::Compare(compare::Message::Promote));
+    let promote = kit::tip(
+        promote,
+        "Keep the candidate as the select (G)",
+        tooltip::Position::Top,
     );
-    let v_btn = layout_toggle_btn(
-        "V",
-        layout == Layout::Vertical,
-        Message::Compare(compare::Message::EnterVertical),
-    );
+    let choice = |glyph: iced::widget::Text<'static>, tip, is_active, message| {
+        let choice =
+            kit::choice(glyph.size(kit::TEXT), is_active).on_press(Message::Compare(message));
+        kit::tip(choice, tip, tooltip::Position::Top).into()
+    };
+    let layouts = kit::choices([
+        choice(
+            icons::side_by_side(),
+            "Side by side (H)",
+            layout == Layout::Horizontal,
+            compare::Message::EnterHorizontal,
+        ),
+        choice(
+            icons::stacked(),
+            "Stacked (V)",
+            layout == Layout::Vertical,
+            compare::Message::EnterVertical,
+        ),
+    ]);
 
-    container(
+    kit::bar(
+        views::previous(Message::Compare(compare::Message::CandidatePrev)),
+        item_controls,
         row![
-            nav_prev,
-            Space::new().width(spacing::MD),
-            item_controls,
-            Space::new().width(spacing::MD),
-            promote_btn,
-            Space::new().width(Fill),
-            h_btn,
-            Space::new().width(spacing::XS),
-            v_btn,
-            Space::new().width(spacing::MD),
-            nav_next,
+            promote,
+            layouts,
+            views::next(Message::Compare(compare::Message::CandidateNext)),
         ]
-        .align_y(Alignment::Center)
-        .padding([spacing::SM, spacing::LG]),
+        .spacing(spacing::SM)
+        .align_y(Alignment::Center),
     )
-    .style(styles::preview_bar)
-    .width(Fill)
-    .into()
 }
 
 /// Assembles the full compare overlay from pre-built sub-elements.
@@ -306,29 +166,54 @@ pub(crate) fn compose(
 
     let image_area: Element<'static, Message> = match layout {
         Layout::Horizontal => row![select, candidate]
-            .spacing(2)
+            .spacing(spacing::SM)
             .width(Fill)
             .height(Fill)
             .into(),
         Layout::Vertical => column![select, candidate]
-            .spacing(2)
+            .spacing(spacing::SM)
             .width(Fill)
             .height(Fill)
             .into(),
     };
 
-    let content = column![
-        top,
-        container(image_area)
-            .width(Fill)
-            .height(Fill)
-            .padding(spacing::XS),
-        bottom,
-    ];
+    kit::table(column![top, image_area, bottom]).into()
+}
 
-    container(content)
-        .width(Fill)
-        .height(Fill)
-        .style(styles::preview_background)
-        .into()
+#[cfg(test)]
+mod tests {
+    use iced::{Color, Point, Size};
+
+    use super::{PaneEvent, ViewState, image_pane};
+    use crate::{headless, styles, theme::themes, views::status::tests::item};
+
+    #[test]
+    fn only_the_active_pane_shows_an_outline() {
+        for (theme, t) in themes() {
+            let (active, inactive) = (styles::pane(t, true).border, styles::pane(t, false).border);
+            assert!(active.width > 0.0, "{theme}");
+            assert_eq!(active.color, t.focus, "{theme}");
+            assert_eq!(inactive.color, Color::TRANSPARENT, "{theme}");
+        }
+    }
+
+    #[test]
+    fn pressing_a_pane_label_picks_the_pane() {
+        let pane = image_pane(
+            None,
+            false,
+            ViewState::default(),
+            "Select",
+            &item(0, false),
+            false,
+            None,
+        );
+        let events = headless::press(
+            &headless::renderer(),
+            pane,
+            Size::new(600.0, 400.0),
+            Point::new(20.0, 20.0),
+        );
+        assert!(matches!(events[..], [PaneEvent::Clicked]));
+    }
 }

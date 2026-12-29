@@ -1,46 +1,77 @@
 use iced::{
-    Element, Fill, Length,
-    widget::{button, column, container, scrollable, text, text_input},
+    Element,
+    widget::{column, text},
 };
 
-use crate::{messages::destination::Message, theme::spacing};
+use crate::{kit, messages::destination::Message, theme::spacing};
 
 pub(crate) fn jobcode_panel<'a>(current_code: &str, history: &'a [String]) -> Element<'a, Message> {
-    let input_section = column![
-        text("Job Code").size(13),
-        text_input("e.g. CLIENT-001", current_code)
-            .on_input(Message::JobCodeChanged)
-            .size(12),
-    ]
-    .spacing(spacing::XS);
+    let input = kit::field("e.g. CLIENT-001", current_code).on_input(Message::JobCodeChanged);
 
-    let mut content = column![input_section].spacing(spacing::MD);
-
-    if !history.is_empty() {
-        let history_items: Vec<Element<'a, Message>> = history
-            .iter()
-            .map(|code| {
-                button(text(code).size(11))
-                    .on_press(Message::JobCodeSelected(code.clone()))
-                    .padding([4, 8])
-                    .width(Fill)
-                    .style(button::text)
-                    .into()
-            })
-            .collect();
-
-        let history_list = column(history_items).spacing(2);
-
-        let history_section = column![
-            text("Recent").size(12),
-            container(scrollable(history_list).height(Length::Shrink))
-                .max_height(150)
-                .width(Fill),
+    let recent = (!history.is_empty()).then(|| {
+        let codes = column(history.iter().map(|code| {
+            let label = text(code)
+                .size(kit::TEXT)
+                .wrapping(text::Wrapping::WordOrGlyph);
+            kit::list_row(label, false)
+                .on_press(Message::JobCodeSelected(code.clone()))
+                .into()
+        }));
+        column![
+            kit::inset(kit::label("Recent")),
+            kit::capped_scroll(codes, 150.0),
         ]
-        .spacing(spacing::XS);
+        .spacing(2)
+    });
 
-        content = content.push(history_section);
+    column![kit::inset(input), recent]
+        .spacing(spacing::SM)
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::{Size, advanced::layout::Node};
+
+    use super::jobcode_panel;
+    use crate::{
+        headless::{lay_out, renderer},
+        theme::height,
+    };
+
+    /// The deepest bottom edge of anything laid out inside `node`.
+    fn content_bottom(node: &Node) -> f32 {
+        node.children()
+            .iter()
+            .map(|child| child.bounds().y + child.bounds().height.max(content_bottom(child)))
+            .fold(0.0, f32::max)
     }
 
-    content.into()
+    #[test]
+    fn a_long_recent_code_makes_its_row_taller() {
+        let long = "SMITH-JONES-WEDDING-2026-CEREMONY-AND-RECEPTION-SECOND-CAMERA";
+        let history = ["A-1".to_owned(), long.to_owned(), "B-2".to_owned()];
+        let panel = lay_out(
+            &renderer(),
+            jobcode_panel("", &history),
+            Size::new(160.0, 1000.0),
+        );
+
+        // The panel's second part is a title over the scrolled column of rows.
+        let scrolled = &panel.children()[1].children()[1];
+        let mut rows = scrolled;
+        while rows.children().len() == 1 {
+            rows = &rows.children()[0];
+        }
+        let heights: Vec<f32> = rows.children().iter().map(|r| r.size().height).collect();
+        assert_eq!(heights.len(), 3);
+        assert_eq!([heights[0], heights[2]], [height::ROW; 2]);
+        assert!(heights[1] > height::ROW, "{heights:?}");
+        for row in rows.children() {
+            assert!(
+                content_bottom(row) <= row.size().height,
+                "text leaves its row"
+            );
+        }
+    }
 }

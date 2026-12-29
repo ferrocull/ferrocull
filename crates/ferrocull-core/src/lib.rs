@@ -30,6 +30,7 @@ use jiff::Timestamp;
 /// when many reads interleave, so a few near-sequential streams beat a full
 /// fan-out. Interleaving costs most on SD cards.
 pub(crate) const READ_CONCURRENCY: usize = 2;
+pub use copy::Error as CopyError;
 pub use ferrocull_media::{FileCategory, categorize_extension, is_media_file};
 pub use fingerprint::ingest_fingerprint;
 pub use history::JobCodeHistory;

@@ -32,12 +32,20 @@ pub(super) fn update(state: &mut Ferrocull, msg: filters::Message) -> Task<Messa
     // display sequence, and the anchor still names the same card.
     match msg {
         filters::Message::SortChanged(order) => return state.handle_sort_changed(order),
-        filters::Message::AscendingToggled => {
-            state.config.view.ascending = !state.config.view.ascending;
+        filters::Message::DirectionChanged { ascending } => {
+            if ascending == state.config.view.ascending {
+                return Task::none();
+            }
+            state.config.view.ascending = ascending;
             state.persist_settings();
             return state.reset_grid_scroll();
         }
         filters::Message::FilterChanged(mode) => {
+            // The choice already on answers a press too, and must not cost the
+            // photographer their place.
+            if mode == state.config.view.filter_mode {
+                return Task::none();
+            }
             state.config.view.filter_mode = mode;
             state.persist_settings();
         }
@@ -188,6 +196,49 @@ impl Ferrocull {
         match self.focused_index {
             Some(idx) => self.anchor_grid_to(idx),
             None => self.reset_grid_scroll(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{dispatch, tests::app},
+        update,
+    };
+    use crate::messages::{filters::Message, grid};
+
+    #[test]
+    fn choosing_what_is_already_shown_keeps_the_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for message in [
+            grid::Message::Resized(200.0),
+            grid::Message::Scrolled {
+                offset: 0.0,
+                viewport_height: 200.0,
+                content_height: 600.0,
+            },
+            grid::Message::FocusEnd,
+        ] {
+            drop(dispatch(
+                &mut state,
+                crate::messages::Message::Grid(message),
+            ));
+        }
+        let place = (state.grid_scroll_y, state.grid_anchor);
+        assert!(place.0 > 0.0, "the last row is below the first screenful");
+
+        let shown = [
+            Message::FilterChanged(state.config.view.filter_mode),
+            Message::DirectionChanged {
+                ascending: state.config.view.ascending,
+            },
+        ];
+        for message in shown {
+            let scroll = update(&mut state, message);
+            assert_eq!(scroll.units(), 0, "scrolls asked of the widget");
+            assert_eq!((state.grid_scroll_y, state.grid_anchor), place);
         }
     }
 }

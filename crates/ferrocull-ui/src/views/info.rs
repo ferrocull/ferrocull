@@ -8,21 +8,19 @@
 
 use ferrocull_core::media::{CaptureSettings, CaptureTime};
 use iced::{
-    Alignment, Element, Fill,
-    alignment::Horizontal,
-    widget::{Space, container, row, text},
+    Alignment, Color, Element,
+    widget::{row, text},
 };
 use jiff::tz::TimeZone;
 
-use crate::theme::spacing;
+use crate::{kit, theme::spacing};
 
 /// Fields in display order: shutter, aperture, ISO, focal length, capture time.
 pub(crate) const FIELD_COUNT: usize = 5;
 
-/// Fixed strip height, tall enough for the burst badge. Holding it constant
-/// keeps the bar from growing on the frames that carry a badge and shrinking on
-/// the ones that do not.
-const HEIGHT: f32 = 28.0;
+/// Height of a strip, tall enough for the burst control, so it does not change
+/// from a frame that carries one to a frame that does not.
+pub(crate) const HEIGHT: f32 = 28.0;
 
 /// Stands in for a value the file does not carry, so both panes keep the same
 /// five columns and absence reads as absence rather than as a gap.
@@ -70,51 +68,24 @@ pub(crate) fn differing(
     std::array::from_fn(|field| select[field] != candidate[field])
 }
 
-/// One frame's readout as a single centered line, optionally fronted by a badge
-/// (the burst marker). Differing fields take the brighter body ink; equal ones
-/// stay in the muted secondary tone.
-///
-/// With a badge the strip is three regions: the badge in a left flank, the
-/// readout, and an equal-weight empty right flank. Equal flanks center the
-/// readout on the strip; right-aligning the badge in its flank sets it just in
-/// front of the readout, so the badge never shifts the fields off center.
+/// One frame's readout on one line, which wraps where it does not fit. Differing
+/// fields take `ink`, equal ones the muted `secondary`.
 pub(crate) fn strip<Message: 'static>(
     values: &[String; FIELD_COUNT],
     differing: [bool; FIELD_COUNT],
-    badge: Option<Element<'static, Message>>,
+    ink: Color,
+    secondary: Color,
 ) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
     let fields = values.iter().zip(differing).map(|(value, differs)| {
         text(value.clone())
-            .size(12)
-            .color(if differs {
-                palette.background.base.text
-            } else {
-                palette.background.weak.text
-            })
+            .size(kit::TEXT)
+            .color(if differs { ink } else { secondary })
             .into()
     });
-    let readout = row(fields)
+    row(fields)
         .spacing(spacing::MD)
         .align_y(Alignment::Center)
-        .wrap();
-
-    let content: Element<'static, Message> = match badge {
-        Some(pill) => row![
-            container(pill).width(Fill).align_x(Horizontal::Right),
-            readout,
-            Space::new().width(Fill),
-        ]
-        .spacing(spacing::MD)
-        .align_y(Alignment::Center)
-        .into(),
-        None => container(readout).center_x(Fill).into(),
-    };
-
-    container(content)
-        .width(Fill)
-        .center_y(HEIGHT)
-        .padding([0.0, spacing::SM])
+        .wrap()
         .into()
 }
 

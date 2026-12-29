@@ -298,11 +298,10 @@ impl MissingSources {
             .map_or(Ok(()), |e| Err(io::Error::new(e.kind(), e.to_string())))
     }
 
-    /// [`Self::check`] as the failure of a copy of `src` to `dest`.
-    fn check_copy(&self, src: &Path, dest: &Path) -> Result<(), copy::Error> {
-        self.check(src).map_err(|source| copy::Error::Io {
+    /// [`Self::check`] as the failure of a copy of `src`.
+    fn check_copy(&self, src: &Path) -> Result<(), copy::Error> {
+        self.check(src).map_err(|source| copy::Error::Read {
             src: src.to_path_buf(),
-            dest: dest.to_path_buf(),
             source,
         })
     }
@@ -409,8 +408,11 @@ fn match_contents(src: &Path, dest: &Path) -> Result<Option<Match>, copy::Error>
         dest: dest.to_path_buf(),
         source,
     };
-    let (checksum, source_version) = hash_file(src).map_err(map_io)?;
-    let source_version = source_version.map_err(|e| e.of_source(src, dest))?;
+    let (checksum, source_version) = hash_file(src).map_err(|source| copy::Error::Read {
+        src: src.to_path_buf(),
+        source,
+    })?;
+    let source_version = source_version.map_err(|e| e.of_source(src))?;
     let matched = match_checksum(&checksum, dest).map_err(map_io)?;
     Ok(matched.map(|matched| Match {
         checksum,
@@ -575,7 +577,7 @@ fn unreadable_for_each(
                     VersionError::ChangedWhileRead
                 }
             };
-            (dest.clone(), error.of_source(src, dest))
+            (dest.clone(), error.of_source(src))
         })
         .collect()
 }
@@ -644,7 +646,7 @@ fn copy_extras(
         let mut matched_read = None;
         let mut failure = None;
         let copied = missing
-            .check_copy(extra, &extra_dest)
+            .check_copy(extra)
             .and_then(|()| copy_with_checksum(extra, &extra_dest, &backup_dests, |_| {}));
         match copied {
             Ok(tee) => {
@@ -960,7 +962,7 @@ fn ingest_file<'a>(
         .map(|backup| backup.join(&relative))
         .collect();
 
-    if let Err(error) = missing.check_copy(&source, &dest) {
+    if let Err(error) = missing.check_copy(&source) {
         return Err(Failure {
             source,
             destination: dest,

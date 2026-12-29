@@ -11,7 +11,7 @@
 //! (no per-item entity objects, no `Rc`/`RefCell`).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Bound::{Excluded, Unbounded},
     path::{Path, PathBuf},
 };
@@ -123,7 +123,7 @@ pub(crate) struct MediaView {
     /// rebuild would produce.
     burst_order: BTreeSet<(CaptureTime, usize)>,
     /// Burst key (first member's second) → members, in capture-time order.
-    /// The badge count is `members.len()` — never duplicated per member.
+    /// The burst count is `members.len()`, never duplicated per member.
     burst_map: HashMap<Timestamp, Vec<usize>>,
     /// Item index → its burst key, for every burst member.
     burst_of: HashMap<usize, Timestamp>,
@@ -209,13 +209,11 @@ impl MediaView {
         &self.sorted_view
     }
 
-    /// Item index → burst key, for the grid (badge toggle target).
     #[must_use]
     pub(crate) fn burst_of(&self) -> &HashMap<usize, Timestamp> {
         &self.burst_of
     }
 
-    /// Burst key → members. The grid derives the badge count from the length.
     #[must_use]
     pub(crate) fn burst_map(&self) -> &HashMap<Timestamp, Vec<usize>> {
         &self.burst_map
@@ -363,20 +361,42 @@ impl MediaView {
             .collapsed_burst_members(idx, group_bursts)
             .unwrap_or_else(|| std::slice::from_ref(&idx));
 
+        let mut seen = HashSet::with_capacity(members.len());
         let mut group: Vec<usize> = Vec::with_capacity(members.len());
         for &member in members {
-            if !group.contains(&member) {
+            if seen.insert(member) {
                 group.push(member);
             }
             if group_raw_jpeg
                 && let Some(jpeg) = &self.items[member].jpeg_pair
                 && let Some(jpeg_idx) = self.item_index.get(jpeg).copied()
-                && !group.contains(&jpeg_idx)
+                && seen.insert(jpeg_idx)
             {
                 group.push(jpeg_idx);
             }
         }
         group
+    }
+
+    /// How many files [`Self::group_of`] returns for `idx`. The date headers ask
+    /// for every card on each frame, so a lone card is counted without building
+    /// its group.
+    #[must_use]
+    pub(crate) fn files_behind(
+        &self,
+        idx: usize,
+        group_bursts: bool,
+        group_raw_jpeg: bool,
+    ) -> usize {
+        if self.collapsed_burst_members(idx, group_bursts).is_some() {
+            return self.group_of(idx, group_bursts, group_raw_jpeg).len();
+        }
+        let hides_jpeg = group_raw_jpeg
+            && self.items[idx]
+                .jpeg_pair
+                .as_ref()
+                .is_some_and(|jpeg| self.item_index.contains_key(jpeg));
+        1 + usize::from(hides_jpeg)
     }
 
     /// Tag state of the logical unit `idx` stands for, over the same
@@ -1719,7 +1739,7 @@ mod tests {
     }
 
     /// A burst of three between two lone frames, for the status and navigation
-    /// cases the preview's burst badge reads.
+    /// cases the preview's burst control reads.
     fn burst_between_singles() -> [Item; 5] {
         [
             item_at("before.raw", 0, 0),
@@ -2418,7 +2438,7 @@ mod tests {
     }
 
     /// A filter that drops a burst member must drop it from the reported state
-    /// too — the badge may only speak for frames still in the working set.
+    /// too: the count may only speak for frames still in the working set.
     #[test]
     fn filtered_out_member_no_longer_counts_toward_the_state() {
         let params = Params::new();

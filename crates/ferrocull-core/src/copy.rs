@@ -13,6 +13,9 @@ const BUFFER_SIZE: usize = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("could not read {}: {source}", src.display())]
+    Read { src: PathBuf, source: io::Error },
+    /// Creating, writing or reading back a destination failed.
     #[error("I/O error copying {} to {}: {source}", src.display(), dest.display())]
     Io {
         src: PathBuf,
@@ -71,15 +74,11 @@ pub(crate) enum VersionError {
 
 impl VersionError {
     /// The error of a copy or comparison that found this of its source.
-    pub(crate) fn of_source(self, src: &Path, dest: &Path) -> Error {
+    pub(crate) fn of_source(self, src: &Path) -> Error {
         let src = src.to_path_buf();
         match self {
             Self::ChangedWhileRead | Self::Differs => Error::SourceChanged { src },
-            Self::Io(source) => Error::Io {
-                src,
-                dest: dest.to_path_buf(),
-                source,
-            },
+            Self::Io(source) => Error::Read { src, source },
         }
     }
 
@@ -246,7 +245,8 @@ pub(crate) fn remove_partial(path: &Path) {
 ///
 /// Returns `Error::DestinationExists` if `dest` already exists.
 /// Returns `Error::SourceChanged` if `src` changed while it was read.
-/// Returns `Error::Io` on source or primary-destination I/O failures.
+/// Returns `Error::Read` if `src` cannot be read, and `Error::Io` on
+/// primary-destination I/O failures.
 pub(crate) fn copy_with_checksum(
     src: &Path,
     dest: &Path,
@@ -259,7 +259,12 @@ pub(crate) fn copy_with_checksum(
         source,
     };
 
-    let mut src_file = VersionReader::open(src).map_err(map_io)?;
+    let unreadable = |source: io::Error| Error::Read {
+        src: src.to_path_buf(),
+        source,
+    };
+
+    let mut src_file = VersionReader::open(src).map_err(unreadable)?;
 
     let mut primary = open_writer(src, dest)?;
     let mut backup_slots: Vec<BackupSlot> = backups
@@ -275,7 +280,7 @@ pub(crate) fn copy_with_checksum(
         let mut buffer = vec![0u8; BUFFER_SIZE].into_boxed_slice();
 
         loop {
-            let bytes_read = src_file.read(&mut buffer).map_err(map_io)?;
+            let bytes_read = src_file.read(&mut buffer).map_err(unreadable)?;
             if bytes_read == 0 {
                 break;
             }
@@ -289,7 +294,7 @@ pub(crate) fn copy_with_checksum(
         }
 
         primary.sync_all().map_err(map_io)?;
-        let source_version = src_file.finish().map_err(|e| e.of_source(src, dest))?;
+        let source_version = src_file.finish().map_err(|e| e.of_source(src))?;
         Ok((Checksum::from(hasher.finalize()), source_version))
     })();
 
@@ -445,10 +450,33 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create temp dir");
         let [src, dest, backup] = ["src", "dest", "backup"].map(|name| dir.path().join(name));
 
-        copy_with_checksum(&src, &dest, slice::from_ref(&backup), |_| {})
+        let error = copy_with_checksum(&src, &dest, slice::from_ref(&backup), |_| {})
             .expect_err("a missing source was copied");
 
+        assert!(
+            matches!(&error, Error::Read { src: path, .. } if *path == src),
+            "{error}"
+        );
         assert!(!dest.exists() && !backup.exists(), "empty copy left");
+    }
+
+    /// Linux opens a directory and refuses to read it, as a failing card does
+    /// with a file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_source_that_fails_while_read_is_not_blamed_on_the_destination() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let [src, dest] = ["src", "dest"].map(|name| dir.path().join(name));
+        fs::create_dir(&src).expect("failed to create source");
+
+        let error = copy_with_checksum(&src, &dest, &[], |_| {})
+            .expect_err("an unreadable source was copied");
+
+        assert!(
+            matches!(&error, Error::Read { src: path, .. } if *path == src),
+            "{error}"
+        );
+        assert!(!dest.exists(), "empty copy left");
     }
 
     #[test]

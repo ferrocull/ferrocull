@@ -124,8 +124,8 @@ pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message>
         grid::Message::ThumbnailHover(idx) => {
             if idx != state.hovered_thumbnail {
                 state.hovered_thumbnail = idx;
-                // The star row lives in the hovered cell's overlay alone: when
-                // the overlay moves to another cell the old row goes away
+                // The star row lives in the hovered cell's caption alone: when
+                // the hover moves to another cell the old row goes away
                 // without ever reporting that the cursor left it.
                 state.hovered_star = None;
             }
@@ -853,7 +853,7 @@ impl Ferrocull {
 
     /// Collapse/expand burst `key` as one undoable view-state entry, repairing
     /// focus onto the burst's visible representative when a collapse hides the
-    /// focused member. Shared by the `B` key and the badge-click path, in the
+    /// focused member. Shared by the `B` key and the caption-click path, in the
     /// grid and in the preview alike, so every route is undoable and repairs
     /// identically. `key` must name a live burst; `target` is the acted-on item,
     /// used for the status echo.
@@ -884,7 +884,7 @@ impl Ferrocull {
                 focus_after,
             },
         });
-        // Reveal the toggled burst, not the focused card: a badge click does
+        // Reveal the toggled burst, not the focused card: a caption click does
         // not move focus, so the stored focus can sit far off-screen and
         // revealing it would yank the viewport there.
         let reveal = self.scroll_focus_into_view(self.media.burst_map()[&key][0]);
@@ -1930,6 +1930,26 @@ mod tests {
             assert_focus(&state, Some("c"), &when);
             assert_eq!(state.focused_ordinal_in_view(WIDTH), Some(2), "{when}");
         }
+    }
+
+    #[test]
+    fn a_narrower_then_shorter_grid_keeps_the_focused_card_in_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let report = |viewport_height| grid::Message::Scrolled {
+            offset: 0.0,
+            viewport_height,
+            content_height: 600.0,
+        };
+        send(&mut state, grid::Message::Resized(220.0));
+        send(&mut state, report(400.0));
+        send(&mut state, grid::Message::FileFocused(path("b")));
+        assert_eq!(state.focused_ordinal_in_view(220.0), Some(1), "at first");
+
+        send(&mut state, grid::Message::Resized(200.0));
+        send(&mut state, report(150.0));
+        assert!(state.grid_scroll_y > 0.0, "the first row still fills it");
+        assert_eq!(state.focused_ordinal_in_view(200.0), Some(1), "after");
     }
 
     #[test]

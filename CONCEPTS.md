@@ -67,7 +67,7 @@ The full-size single-photo view opened from the grid, navigating the same filter
 *Avoid:* Loupe, viewer
 
 ### Thumbnail size
-The edge length of a grid cell, chosen by the user.
+The width of a grid cell, chosen by the user.
 *Avoid:* Grid zoom, cell size, zoom (zoom means the **Preview** and **Compare mode** zoom)
 
 Thumbnail size applies to the grid only. It is not the resolution of the cached thumbnail image, which is a storage preference.

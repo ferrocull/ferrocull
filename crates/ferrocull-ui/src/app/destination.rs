@@ -6,14 +6,15 @@ use std::{
 };
 
 use ferrocull_core::{
-    FileCategory, MediaFile, Pattern, RenderContext,
+    CopyError, FileCategory, MediaFile, Pattern, RenderContext,
     hooks::{Context, Spec, run_hooks},
     ingest::{self, FileResult, execute_ingest},
     media::Item,
+    xmp::sidecar_path_for,
 };
 use iced::{Task, task::sipper};
 
-use super::{Ferrocull, Modal, pick_folder};
+use super::{Ferrocull, Modal, file_count, pick_folder};
 use crate::messages::{
     FailureInfo, IngestResult, IngestSnapshot, Message, SuccessInfo, destination,
 };
@@ -122,16 +123,22 @@ fn results_to_ingest_result(results: Vec<FileResult>) -> IngestResult {
             // by matching the intact primary copy. The retry reuses the
             // rendering so it finds that copy even under a per-run token
             // like {sequence}.
-            Ok(s) if !s.backup_failures.is_empty() => failures.push(FailureInfo {
-                source: s.source,
-                error: s
+            Ok(s) if !s.backup_failures.is_empty() => {
+                // Not all of them are backups: a paired file that missed the
+                // primary destination is here too, so each names its own path.
+                let mut reasons: Vec<_> = s
                     .backup_failures
                     .iter()
-                    .map(|(_, e)| format!("backup failed: {e}"))
-                    .collect::<Vec<_>>()
-                    .join("; "),
-                rendered_dest: s.rendered_dest,
-            }),
+                    .map(|(_, e)| failure_reason(e))
+                    .collect();
+                // An unreadable source fails every destination the same way.
+                reasons.dedup();
+                failures.push(FailureInfo {
+                    source: s.source,
+                    error: reasons.join("\n"),
+                    rendered_dest: s.rendered_dest,
+                });
+            }
             Ok(s) => successes.push(SuccessInfo {
                 source: s.source,
                 destination: s.destination,
@@ -142,7 +149,7 @@ fn results_to_ingest_result(results: Vec<FileResult>) -> IngestResult {
             // also pin an invalid pattern the user has since fixed.
             Err(f) => failures.push(FailureInfo {
                 source: f.source,
-                error: f.error.to_string(),
+                error: failure_reason(&f.error),
                 rendered_dest: None,
             }),
         }
@@ -151,6 +158,47 @@ fn results_to_ingest_result(results: Vec<FileResult>) -> IngestResult {
         successes,
         failures,
     }
+}
+
+/// Why a file was not ingested, for the dialog that already names the file.
+fn failure_reason(error: &ingest::Error) -> String {
+    match error {
+        // The file read may be one paired with the file the dialog names.
+        ingest::Error::Copy(CopyError::Read { src, source }) => {
+            format!("Could not read {}: {}", src.display(), cause(source))
+        }
+        ingest::Error::Copy(CopyError::Io { dest, source, .. }) => {
+            format!("Could not copy it to {}: {}", dest.display(), cause(source))
+        }
+        ingest::Error::Copy(CopyError::DestinationExists { path }) => {
+            format!("Another file is already there: {}", path.display())
+        }
+        ingest::Error::Copy(CopyError::SourceChanged { src }) => {
+            format!("{} changed while it was being copied.", src.display())
+        }
+        ingest::Error::Copy(CopyError::DestinationChanged { path }) => {
+            format!("The copy was changed during the ingest: {}", path.display())
+        }
+        ingest::Error::Xmp { dest, source } => {
+            format!(
+                "Could not write its XMP sidecar {}: {}",
+                sidecar_path_for(dest).display(),
+                cause(source)
+            )
+        }
+        ingest::Error::InvalidDestinationPath { rendered, .. } => {
+            format!("The rename pattern gives an unusable path: {rendered}")
+        }
+    }
+}
+
+/// What the system said, without the number that ends it, which means nothing to
+/// a reader.
+fn cause(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    text.split_once(" (os error")
+        .map_or(&*text, |(words, _)| words)
+        .to_owned()
 }
 
 /// Render the item's destination with the pattern matching its media type,
@@ -236,14 +284,24 @@ impl Ferrocull {
         self.start_ingest_for(&files)
     }
 
-    /// Re-run ingest for exactly the files that failed last time.
+    /// The files that failed last time and are still to be ingested. Untagging or
+    /// rejecting one takes it out, and tagging it again brings it back. One that
+    /// is no longer loaded stays, so its failure does not go unseen.
+    pub(super) fn failures_to_retry(&self) -> impl Iterator<Item = &FailureInfo> {
+        self.last_ingest_failures.iter().filter(|failure| {
+            self.media
+                .index_of(&failure.source)
+                .is_none_or(|idx| self.selected.contains(&idx))
+        })
+    }
+
+    /// Re-run ingest for exactly the files of [`Self::failures_to_retry`].
     fn handle_retry_failed_ingest(&mut self) -> Task<Message> {
-        let total = self.last_ingest_failures.len();
+        let total = self.failures_to_retry().count();
         // filter_map, not map+expect: a rescan between failure and retry can
         // legitimately drop failed sources from the loaded set.
         let files: Vec<(usize, Option<String>)> = self
-            .last_ingest_failures
-            .iter()
+            .failures_to_retry()
             .filter_map(|failure| {
                 self.media
                     .index_of(&failure.source)
@@ -345,6 +403,17 @@ impl Ferrocull {
             };
             sender.send(snapshot(&tracker)).await;
 
+            // The dialog leaves out what only helps a diagnosis, such as the
+            // system's error code. Debug, because an XMP error's text omits its
+            // cause.
+            for failure in results.iter().filter_map(|result| result.as_ref().err()) {
+                tracing::warn!(
+                    source = %failure.source.display(),
+                    destination = %failure.destination.display(),
+                    error = ?failure.error,
+                    "file not ingested"
+                );
+            }
             results_to_ingest_result(results)
         });
 
@@ -381,13 +450,14 @@ impl Ferrocull {
             // and keyed the same way the ingest itself was recorded. Frames
             // whose ingest failed keep their tag and stay in the working set.
             self.apply_tags(&ingested, false);
-            self.status_message = None;
             // Recorded undo/redo entries reference pre-ingest tag state that no
             // longer holds — a stale undo would re-tag already-ingested files.
             self.undo_stack = crate::undo::Stack::default();
             // Reconcile focus: a now-ingested file may leave a "new only"
-            // filter.
+            // filter. The count comes after, since it matters more than the
+            // notice this leaves.
             self.reconcile_focus();
+            self.echo(format!("Ingested {}", file_count(ingested.len())));
         }
 
         if result.successes.is_empty() || self.hooks.is_empty() {
@@ -439,18 +509,139 @@ impl Ferrocull {
 #[cfg(test)]
 mod tests {
     use ferrocull_core::{
-        ColorLabel,
+        ColorLabel, CopyError,
         ingest::{Error, Failure, Success},
         media::{CaptureSettings, CaptureTime},
     };
     use jiff::Timestamp;
 
     use super::{
-        super::{dispatch, tests::app},
-        Cell, FileCategory, Item, Message, PathBuf, Pattern, item_to_media_file,
-        results_to_ingest_result,
+        super::{StatusMessage, dispatch, tests::app},
+        Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, PathBuf, Pattern,
+        failure_reason, item_to_media_file, results_to_ingest_result,
     };
-    use crate::messages::grid;
+    use crate::messages::{destination, filters, grid};
+
+    /// The reason names the side that failed: a pulled card and a full disk are
+    /// fixed in different places.
+    #[test]
+    fn a_failure_names_the_side_that_failed() {
+        let dest = PathBuf::from("/photos/IMG_1234.CR3");
+        let os_error = std::io::Error::from_raw_os_error;
+        let copy = failure_reason(&Error::Copy(CopyError::Io {
+            src: PathBuf::from("/cards/A/IMG_1234.CR3"),
+            dest: dest.clone(),
+            source: os_error(28),
+        }));
+        let read = failure_reason(&Error::Copy(CopyError::Read {
+            src: PathBuf::from("/cards/A/IMG_1234.CR3"),
+            source: os_error(5),
+        }));
+        let sidecar = failure_reason(&Error::Xmp {
+            dest,
+            source: os_error(28),
+        });
+        assert!(copy.contains("/photos/IMG_1234.CR3: "), "{copy}");
+        assert!(read.contains("/cards/A/IMG_1234.CR3: "), "{read}");
+        assert!(!read.contains("/photos"), "{read}");
+        assert!(sidecar.contains("/photos/IMG_1234.CR3.xmp: "), "{sidecar}");
+        for reason in [copy, read, sidecar] {
+            assert!(!reason.contains("os error"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_paired_file_that_missed_the_primary_destination_is_no_backup() {
+        let unreadable = || {
+            let error = Error::Copy(CopyError::Read {
+                src: PathBuf::from("/cards/A/IMG_1234.JPG"),
+                source: std::io::Error::from_raw_os_error(5),
+            });
+            (PathBuf::from("/photos/IMG_1234.JPG"), error)
+        };
+        let result = results_to_ingest_result(vec![Ok(Success {
+            source: PathBuf::from("/cards/A/IMG_1234.CR3"),
+            destination: PathBuf::from("/photos/IMG_1234.CR3"),
+            rendered_dest: None,
+            checksum: String::from("checksum"),
+            source_deleted: false,
+            backup_failures: vec![unreadable(), unreadable()],
+        })]);
+        let reason = &result.failures[0].error;
+        assert!(
+            reason.starts_with("Could not read /cards/A/IMG_1234.JPG: "),
+            "{reason}"
+        );
+        assert!(!reason.to_lowercase().contains("backup"), "{reason}");
+        assert_eq!(reason.lines().count(), 1, "{reason}");
+    }
+
+    /// `d` and `e` failed, and so did `gone`, which is no longer loaded.
+    #[test]
+    fn a_retry_takes_only_the_failed_files_still_tagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let paths = ["/src/d.CR3", "/src/e.CR3", "/src/gone.CR3"].map(PathBuf::from);
+        let [d, e, gone] = &paths;
+        for (path, second) in [(d, 180), (e, 240)] {
+            let failed = Item {
+                path: path.clone(),
+                capture_time: CaptureTime::new(Timestamp::from_second(second).unwrap(), 0),
+                ..item(CaptureSettings::default())
+            };
+            state.media.insert(failed, &state.config.params());
+        }
+        drop(dispatch(&mut state, Message::Grid(grid::Message::TagAll)));
+        state.last_ingest_failures = paths
+            .iter()
+            .map(|source| FailureInfo {
+                source: source.clone(),
+                error: String::from("error"),
+                rendered_dest: None,
+            })
+            .collect();
+        let to_retry = |shown: &Ferrocull| -> Vec<PathBuf> {
+            let failures = shown.failures_to_retry();
+            failures.map(|failure| failure.source.clone()).collect()
+        };
+
+        let reject = Message::Grid(grid::Message::RejectFile(d.clone()));
+        drop(dispatch(&mut state, reject.clone()));
+        assert_eq!(to_retry(&state), [e.clone(), gone.clone()]);
+        drop(dispatch(&mut state, Message::Grid(grid::Message::Undo)));
+        assert_eq!(to_retry(&state), paths);
+
+        drop(dispatch(&mut state, reject));
+        let retry = Message::Destination(destination::Message::RetryFailedIngest);
+        drop(dispatch(&mut state, retry));
+        let progress = state.ingest_progress.expect("the retry did not start");
+        assert_eq!(progress.total_files, 1);
+    }
+
+    #[test]
+    fn the_count_shows_when_new_only_hides_the_ingested_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        drop(dispatch(
+            &mut state,
+            Message::Filters(filters::Message::NewOnlyToggled),
+        ));
+        state.focused_index = Some(0);
+        let result = results_to_ingest_result(vec![Ok(Success {
+            source: PathBuf::from("/src/a"),
+            destination: PathBuf::from("/dest/a"),
+            rendered_dest: None,
+            checksum: String::from("checksum"),
+            source_deleted: false,
+            backup_failures: Vec::new(),
+        })]);
+        drop(dispatch(&mut state, Message::IngestComplete(result)));
+
+        assert_eq!(state.focused_index, None);
+        assert!(
+            matches!(&state.status_message, Some(StatusMessage::Echo(text)) if text == "Ingested 1 file"),
+        );
+    }
 
     fn item(capture_settings: CaptureSettings) -> Item {
         let second = "2024-05-01T10:14:22Z"

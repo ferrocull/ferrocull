@@ -1,51 +1,24 @@
 //! Theme system with Light/Dark mode and OS preference detection.
-//!
-//! **Darkroom Editorial** aesthetic: warm neutrals, amber accents, refined for photography.
 
 use std::cell::Cell;
 
 use ferrocull_core::ThemePreference;
-use iced::{
-    Color, Theme,
-    theme::{Palette, palette},
-};
-
-#[derive(Clone, Copy)]
-struct CachedTheme {
-    palette: palette::Extended,
-    is_dark: bool,
-}
+use iced::{Color, Theme, theme::Palette};
 
 thread_local! {
     static PREFERENCE: Cell<ThemePreference> = const { Cell::new(ThemePreference::Auto) };
-    static CACHED: Cell<Option<CachedTheme>> = const { Cell::new(None) };
-}
-
-fn cached() -> CachedTheme {
-    CACHED.with(Cell::get).unwrap_or_else(|| {
-        let theme = dark_theme();
-        CachedTheme {
-            palette: *theme.extended_palette(),
-            is_dark: true,
-        }
-    })
+    static IS_DARK: Cell<bool> = const { Cell::new(true) };
 }
 
 /// Build an iced `Theme`. Called once per frame by iced's runtime. Pure: reads
-/// from cache populated by `set_os_is_dark` (called from the app's update arms).
+/// the value `set_os_is_dark` resolved (called from the app's update arms).
 #[must_use]
 pub(crate) fn resolve_theme() -> Theme {
-    if cached().is_dark {
-        dark_theme()
+    if IS_DARK.with(Cell::get) {
+        iced_theme("Ferrocull Dark", &DARK)
     } else {
-        light_theme()
+        iced_theme("Ferrocull Light", &LIGHT)
     }
-}
-
-/// Extended palette. Pure: reads from the same cache as `resolve_theme`.
-#[must_use]
-pub(crate) fn palette() -> palette::Extended {
-    cached().palette
 }
 
 /// Detect the OS dark mode preference. Performs OS I/O — call from a `Task`
@@ -67,13 +40,7 @@ pub(crate) fn set_os_is_dark(os_is_dark: bool) {
         ThemePreference::Light => false,
         ThemePreference::Auto => os_is_dark,
     };
-    let theme = if is_dark { dark_theme() } else { light_theme() };
-    CACHED.with(|c| {
-        c.set(Some(CachedTheme {
-            palette: *theme.extended_palette(),
-            is_dark,
-        }));
-    });
+    IS_DARK.with(|dark| dark.set(is_dark));
 }
 
 /// Set theme preference and re-resolve against current OS value.
@@ -86,6 +53,174 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
+/// Every colour role of one theme. Views and styles read colours from here, so
+/// a role reads the same everywhere and both themes stay complete.
+#[derive(Debug)]
+pub(crate) struct Tokens {
+    pub(crate) is_light: bool,
+    /// The neutral ground behind sheets and photographs.
+    pub(crate) table: Color,
+    /// The board behind a grid photograph and its caption, a faint neutral step
+    /// from the table that holds a portrait frame and its file name together.
+    pub(crate) mount: Color,
+    pub(crate) mount_hover: Color,
+    /// The mount of the focused frame, inside its ring.
+    pub(crate) mount_focus: Color,
+    /// Panels and bars lying on the table.
+    pub(crate) sheet: Color,
+    /// Recessed track and inset areas.
+    pub(crate) well: Color,
+    /// Resting fill of a standard button.
+    pub(crate) control: Color,
+    pub(crate) hover: Color,
+    pub(crate) pressed: Color,
+    /// Fill of a selected choice, toggle or drop-down option.
+    pub(crate) selected: Color,
+    /// Fill of a selected control straight on a sheet, with no well around it
+    /// to stand out from: a list row, an icon button.
+    pub(crate) selected_row: Color,
+    /// Menus, dialog cards and tooltips.
+    pub(crate) floating: Color,
+    /// The control under the pointer in a menu or on a card.
+    pub(crate) floating_hover: Color,
+    /// Field borders, slider rails and check box outlines.
+    pub(crate) line: Color,
+    /// Text fields and drop-downs.
+    pub(crate) field: Color,
+    pub(crate) ink: Color,
+    pub(crate) ink_secondary: Color,
+    pub(crate) ink_on_table: Color,
+    pub(crate) ink_secondary_on_table: Color,
+    /// The keyboard cursor: the focused frame, the active compare pane and the
+    /// focused text field. Neutral, because blue is a color label.
+    pub(crate) focus: Color,
+    /// Amber as a mark on a sheet or the table: the partial tag, the tagged
+    /// count.
+    pub(crate) amber_ink: Color,
+    /// The caption of a tagged frame: amber mixed down so that it does not
+    /// outshine the photograph above it.
+    pub(crate) tagged: Color,
+    pub(crate) error: Color,
+}
+
+static DARK: Tokens = Tokens {
+    is_light: false,
+    table: rgb(0x16, 0x16, 0x16),
+    mount: rgb(0x20, 0x20, 0x20),
+    mount_hover: rgb(0x27, 0x27, 0x27),
+    mount_focus: rgb(0x34, 0x34, 0x34),
+    sheet: rgb(0x26, 0x26, 0x26),
+    well: rgb(0x1A, 0x1A, 0x1A),
+    control: rgb(0x37, 0x37, 0x37),
+    hover: rgb(0x43, 0x43, 0x43),
+    pressed: rgb(0x12, 0x12, 0x12),
+    selected: rgb(0x52, 0x52, 0x52),
+    selected_row: rgb(0x46, 0x46, 0x46),
+    floating: rgb(0x30, 0x30, 0x30),
+    floating_hover: rgb(0x4A, 0x4A, 0x4A),
+    line: rgb(0x76, 0x76, 0x76),
+    field: rgb(0x1A, 0x1A, 0x1A),
+    ink: rgb(0xED, 0xED, 0xED),
+    ink_secondary: rgb(0xB0, 0xB0, 0xB0),
+    ink_on_table: rgb(0xD6, 0xD6, 0xD6),
+    ink_secondary_on_table: rgb(0xB4, 0xB4, 0xB4),
+    focus: rgb(0xF2, 0xF2, 0xF2),
+    amber_ink: rgb(0xD9, 0x8E, 0x48),
+    tagged: rgb(0x4B, 0x36, 0x21),
+    error: rgb(0xF0, 0x80, 0x80),
+};
+
+static LIGHT: Tokens = Tokens {
+    is_light: true,
+    table: rgb(0xC8, 0xC8, 0xC8),
+    mount: rgb(0xD6, 0xD6, 0xD6),
+    mount_hover: rgb(0xDF, 0xDF, 0xDF),
+    mount_focus: rgb(0xEF, 0xEF, 0xEF),
+    sheet: rgb(0xF2, 0xF2, 0xF2),
+    well: rgb(0xE2, 0xE2, 0xE2),
+    control: rgb(0xDF, 0xDF, 0xDF),
+    hover: rgb(0xD2, 0xD2, 0xD2),
+    pressed: rgb(0xC2, 0xC2, 0xC2),
+    selected: Color::WHITE,
+    // White does not show on the sheet, so a row takes the hover step.
+    selected_row: rgb(0xD2, 0xD2, 0xD2),
+    floating: rgb(0xFA, 0xFA, 0xFA),
+    floating_hover: rgb(0xDC, 0xDC, 0xDC),
+    line: rgb(0x7E, 0x7E, 0x7E),
+    field: Color::WHITE,
+    ink: rgb(0x1D, 0x1D, 0x1D),
+    ink_secondary: rgb(0x55, 0x55, 0x55),
+    ink_on_table: rgb(0x26, 0x26, 0x26),
+    ink_secondary_on_table: rgb(0x48, 0x48, 0x48),
+    focus: rgb(0x1A, 0x1A, 0x1A),
+    amber_ink: rgb(0x7D, 0x40, 0x08),
+    tagged: rgb(0xED, 0xC7, 0x9B),
+    error: rgb(0xA6, 0x2C, 0x2C),
+};
+
+/// What a control lies on. A dark dialog card is lighter than a sheet, so the
+/// controls on it step up with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Surface {
+    Sheet,
+    Card,
+    /// An inset area.
+    Well,
+}
+
+/// The dark roles for a control on a card.
+static DARK_CARD: Tokens = Tokens {
+    control: DARK.hover,
+    hover: DARK.floating_hover,
+    selected_row: DARK.selected,
+    ..DARK
+};
+
+/// The light theme on an inset area, which is as dark as a control: controls
+/// there are white, like the selected choice in its track.
+static LIGHT_WELL: Tokens = Tokens {
+    control: Color::WHITE,
+    ..LIGHT
+};
+
+/// `from` moved `step` of the way to `to`.
+pub(crate) fn mix(from: Color, to: Color, step: f32) -> Color {
+    let channel = |start: f32, end: f32| start + (end - start) * step;
+    Color::from_rgb(
+        channel(from.r, to.r),
+        channel(from.g, to.g),
+        channel(from.b, to.b),
+    )
+}
+
+impl Tokens {
+    /// The selected fill under the pointer: a step from `selected` toward the
+    /// ink.
+    #[must_use]
+    pub(crate) fn selected_hover(&self) -> Color {
+        mix(self.selected, self.ink, 0.15)
+    }
+}
+
+/// The current theme's colour roles. Read at draw time by the styles; a view
+/// that bakes one into a widget is rebuilt when the theme changes, except
+/// inside `lazy`, where the colour must come from a style function.
+#[must_use]
+pub(crate) fn tokens() -> &'static Tokens {
+    tokens_on(Surface::Sheet)
+}
+
+/// The current theme's roles as they read for a control lying on `surface`.
+#[must_use]
+pub(crate) fn tokens_on(surface: Surface) -> &'static Tokens {
+    match (IS_DARK.with(Cell::get), surface) {
+        (true, Surface::Sheet | Surface::Well) => &DARK,
+        (true, Surface::Card) => &DARK_CARD,
+        (false, Surface::Sheet | Surface::Card) => &LIGHT,
+        (false, Surface::Well) => &LIGHT_WELL,
+    }
+}
+
 pub(crate) mod colors {
     use iced::Color;
 
@@ -93,60 +228,18 @@ pub(crate) mod colors {
 
     pub(crate) const ACCENT: Color = rgb(0xD9, 0x8E, 0x48); // Warm amber
     pub(crate) const ACCENT_HOVER: Color = rgb(0xE5, 0x9E, 0x58);
-    pub(crate) const ACCENT_MUTED: Color = rgb(0xA0, 0x6A, 0x35); // Subdued for backgrounds
     pub(crate) const ACCENT_PRESSED: Color = rgb(0xC6, 0x7F, 0x3D); // Pressed primary-button fill; keeps 4.5:1 with ON_ACCENT
-    pub(crate) const ACCENT_DEEP: Color = rgb(0x6E, 0x44, 0x19); // Dark amber ink for selected text on amber tints in the light theme
 
     pub(crate) const ON_ACCENT: Color = rgb(0x2A, 0x26, 0x22); // Warm-black ink on amber button fills (both themes)
 
-    // Focus-cursor blue — the one sanctioned cool hue. Marks the keyboard
-    // cursor (focused thumbnail border); amber stays selection/state.
-    pub(crate) const FOCUS_DARK: Color = rgb(0x5A, 0x9B, 0xD9);
-    pub(crate) const FOCUS_LIGHT: Color = rgb(0x3D, 0x6F, 0xA6); // Darkened for >=3:1 on warm-white surfaces
-
-    pub(crate) const SUCCESS: Color = rgb(0x5C, 0xB8, 0x7A); // Soft sage green
-    pub(crate) const WARNING: Color = rgb(0xE5, 0xA8, 0x53); // Warm gold (close to accent family)
-    pub(crate) const DANGER: Color = rgb(0xD9, 0x53, 0x53); // Warm red (semantic text ink)
-    // Resting fill for danger *buttons*: deepened from DANGER so white ink clears
-    // 4.5:1 (DANGER itself is 3.95:1 with white). Kept separate from DANGER so the
-    // danger text ink stays bright enough (4.53:1) on the dark theme.
-    pub(crate) const DANGER_REST: Color = rgb(0xCB, 0x47, 0x47);
-    pub(crate) const DANGER_HOVER: Color = rgb(0xC4, 0x3E, 0x3E);
-    pub(crate) const DANGER_PRESSED: Color = rgb(0xB9, 0x47, 0x47);
-
-    pub(crate) const REJECTED_BG: Color = rgb(0x3D, 0x1C, 0x1C); // Dark warm red
-
-    pub(crate) const OVERLAY_BADGE: Color = Color::from_rgba(0.12, 0.11, 0.10, 0.88);
-    pub(crate) const OVERLAY_INGESTED: Color = Color::from_rgba(0.08, 0.07, 0.06, 0.55); // Warm black
-    pub(crate) const BADGE_REJECTED: Color = Color::from_rgba(0.75, 0.15, 0.15, 0.92);
-    pub(crate) const BADGE_BURST: Color = rgb(0x6B, 0x5D, 0x4E); // Deep warm taupe; holds 4.5:1 with BADGE_TEXT
-    pub(crate) const BADGE_BURST_HOVER: Color = rgb(0x74, 0x63, 0x53); // Lightened on hover, still 4.5:1
-
-    // Explicit warm-white text on the fixed dark badge fills above — badges
-    // keep their own ink in both themes instead of inheriting theme text.
-    pub(crate) const BADGE_TEXT: Color = rgb(0xF0, 0xEB, 0xE5);
-
-    // "Already ingested" ink on OVERLAY_BADGE. Deliberately not amber: the
-    // Safelight Rule reserves amber for active state, and a copied frame is
-    // completed history. The muted-taupe text colour reads only 4.13:1 here;
-    // this lighter taupe clears the floor at 5.94:1.
-    pub(crate) const BADGE_INGESTED: Color = rgb(0xA8, 0x96, 0x82);
-
-    pub(crate) const RATING_STAR: Color = rgb(0xE5, 0xA8, 0x53); // Rating stars/badge — WARNING's hue, its own role
-
-    // Secondary text, one warm taupe stepped per theme so each clears the
-    // 4.5:1 contrast floor against its own panel.
-    pub(crate) const TEXT_MUTED_DARK: Color = rgb(0xA8, 0x96, 0x82);
-    pub(crate) const TEXT_MUTED_LIGHT: Color = rgb(0x6B, 0x5D, 0x4E);
-
     // Indexed to match ColorLabel discriminants 1-7
-    pub(crate) const COLOR_LABEL_1: Color = rgb(0xD9, 0x4F, 0x4F); // Warm red
-    pub(crate) const COLOR_LABEL_2: Color = rgb(0xE5, 0xC0, 0x4D); // Gold
+    pub(crate) const COLOR_LABEL_1: Color = rgb(0xE8, 0x50, 0x5B); // Red, toward pink and away from orange
+    pub(crate) const COLOR_LABEL_2: Color = rgb(0xF0, 0xCC, 0x3E); // Gold
     pub(crate) const COLOR_LABEL_3: Color = rgb(0x5C, 0xB8, 0x7A); // Sage green
     pub(crate) const COLOR_LABEL_4: Color = rgb(0x5A, 0x9B, 0xD9); // Sky blue
-    pub(crate) const COLOR_LABEL_5: Color = rgb(0x9B, 0x6B, 0xC9); // Lavender
-    pub(crate) const COLOR_LABEL_6: Color = rgb(0xE5, 0x6A, 0x2E); // Orange (hue ~20°, redder than gold/amber)
-    pub(crate) const COLOR_LABEL_7: Color = rgb(0xAD, 0xA6, 0x9C); // Warm gray (low-saturation neutral)
+    pub(crate) const COLOR_LABEL_5: Color = rgb(0xA8, 0x7C, 0xD6); // Lavender
+    pub(crate) const COLOR_LABEL_6: Color = rgb(0xEB, 0x64, 0x20); // Orange (hue ~20°, redder than gold/amber)
+    pub(crate) const COLOR_LABEL_7: Color = rgb(0x9C, 0x9C, 0x9C); // Gray
 }
 
 /// Color label colors indexed by `ColorLabel` discriminant (1-7). Index 0 unused (transparent).
@@ -161,56 +254,6 @@ pub(crate) const COLOR_LABELS: [Color; 8] = [
     colors::COLOR_LABEL_7,
 ];
 
-/// Light-theme label-bar variants: same seven hues, darkened where the
-/// original fails 3:1 as a mark on warm-white (gold, green, blue, orange,
-/// gray). Red and purple already pass and stay identical.
-pub(crate) const COLOR_LABELS_LIGHT: [Color; 8] = [
-    Color::TRANSPARENT,    // 0: unused
-    colors::COLOR_LABEL_1, // Red passes as-is (3.82)
-    rgb(0xA8, 0x86, 0x2B), // Gold, darkened (3.24)
-    rgb(0x3D, 0x8E, 0x58), // Green, darkened (3.80)
-    rgb(0x3A, 0x78, 0xB5), // Blue, darkened (4.37)
-    colors::COLOR_LABEL_5, // Purple passes as-is (3.71)
-    rgb(0xC0, 0x5A, 0x1E), // Orange, darkened (4.19)
-    rgb(0x7D, 0x74, 0x68), // Gray, darkened (4.34)
-];
-
-/// Focus-cursor color for a card, accounting for a rejected background. In the
-/// light theme the darkened focus blue (`FOCUS_LIGHT`) reads only 2.91:1 on the
-/// dark-red `REJECTED_BG`; the dark-theme blue reads 5.16:1 there while staying
-/// the same focus hue, so a rejected card in the light theme borrows it.
-#[must_use]
-pub(crate) fn focus_color_for(is_rejected: bool) -> Color {
-    if cached().is_dark || is_rejected {
-        colors::FOCUS_DARK
-    } else {
-        colors::FOCUS_LIGHT
-    }
-}
-
-/// Secondary text ink: the warm taupe of the chrome, in the step that reads on
-/// the current theme's panels.
-#[must_use]
-pub(crate) fn text_muted() -> Color {
-    if cached().is_dark {
-        colors::TEXT_MUTED_DARK
-    } else {
-        colors::TEXT_MUTED_LIGHT
-    }
-}
-
-/// Amber wash behind tagged (working-set) thumbnail cards. A hue cue, not the
-/// accessible mark — the tag check badge carries that; alpha is tuned per
-/// theme so the tint reads over each base background.
-#[must_use]
-pub(crate) fn tagged_wash() -> Color {
-    if cached().is_dark {
-        colors::ACCENT_MUTED.scale_alpha(0.35)
-    } else {
-        colors::ACCENT_MUTED.scale_alpha(0.28)
-    }
-}
-
 pub(crate) mod spacing {
     pub(crate) const XS: f32 = 4.0;
     pub(crate) const SM: f32 = 8.0;
@@ -219,34 +262,51 @@ pub(crate) mod spacing {
 }
 
 pub(crate) mod radius {
-    pub(crate) const XS: f32 = 2.0;
-    pub(crate) const SM: f32 = 4.0;
-    pub(crate) const MD: f32 = 6.0;
-    pub(crate) const LG: f32 = 10.0;
+    /// Panels, bars, popovers and dialog cards.
+    pub(crate) const SHEET: f32 = 14.0;
+    /// Mounts and compare panes.
+    pub(crate) const MOUNT: f32 = 8.0;
+    /// Buttons, fields, menus and tracks.
+    pub(crate) const CONTROL: f32 = 7.0;
+    /// Items inside a track and list rows: what leaves an even rim around
+    /// them inside a control's corner.
+    pub(crate) const INNER: f32 = 5.0;
+    /// Check boxes, color label squares and other small marks.
+    pub(crate) const MARK: f32 = 4.0;
 }
 
-fn dark_theme() -> Theme {
-    let pal = Palette {
-        background: rgb(0x18, 0x17, 0x16), // Warm near-black
-        text: rgb(0xF0, 0xEB, 0xE5),       // Warm white
-        primary: colors::ACCENT,
-        success: colors::SUCCESS,
-        warning: colors::WARNING,
-        danger: colors::DANGER,
-    };
-    Theme::custom_with_fn("Ferrocull Dark", pal, palette::Extended::generate)
+/// Control heights, in logical pixels.
+pub(crate) mod height {
+    pub(crate) const BAR: f32 = 44.0;
+    pub(crate) const CONTROL: f32 = 28.0;
+    /// A choice inside its track.
+    pub(crate) const CHOICE: f32 = 24.0;
+    pub(crate) const ROW: f32 = 28.0;
 }
 
-fn light_theme() -> Theme {
-    let pal = Palette {
-        background: rgb(0xFA, 0xF8, 0xF5), // Warm white
-        text: rgb(0x2A, 0x26, 0x22),       // Warm black
-        primary: colors::ACCENT,
-        success: colors::SUCCESS,
-        warning: colors::WARNING,
-        danger: colors::DANGER,
+/// What iced draws with where no style of ours reaches. Its primary is plain
+/// ink: amber there would mark something that is not tagged.
+fn iced_theme(name: &'static str, t: &Tokens) -> Theme {
+    let palette = Palette {
+        background: t.sheet,
+        text: t.ink,
+        primary: t.ink,
+        success: t.ink,
+        warning: t.ink,
+        danger: t.error,
     };
-    Theme::custom_with_fn("Ferrocull Light", pal, palette::Extended::generate)
+    Theme::custom(name, palette)
+}
+
+/// Every set of roles by name, for tests that hold in each.
+#[cfg(test)]
+pub(crate) fn themes() -> [(&'static str, &'static Tokens); 4] {
+    [
+        ("dark", &DARK),
+        ("dark card", &DARK_CARD),
+        ("light", &LIGHT),
+        ("light well", &LIGHT_WELL),
+    ]
 }
 
 #[cfg(test)]
@@ -254,25 +314,7 @@ mod tests {
     use ferrocull_core::ColorLabel;
     use iced::Color;
 
-    use super::{COLOR_LABELS, colors, dark_theme, light_theme};
-
-    /// WCAG relative luminance.
-    fn luminance(c: Color) -> f32 {
-        fn channel(v: f32) -> f32 {
-            if v <= 0.039_28 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-    }
-
-    /// WCAG contrast ratio between two colors.
-    fn contrast(a: Color, b: Color) -> f32 {
-        let (la, lb) = (luminance(a), luminance(b));
-        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-    }
+    use super::{COLOR_LABELS, Tokens, colors, themes};
 
     /// HSV hue (degrees) and saturation of a color, for asserting a label's hue
     /// still matches its XMP name.
@@ -303,20 +345,166 @@ mod tests {
         (hue, sat)
     }
 
-    /// Secondary text carries the chrome's warm taupe, which sits close enough
-    /// to both panel surfaces to fail quietly. Each theme's step must clear
-    /// 4.5:1 against the `weakest` background the sidebars are drawn on.
-    #[test]
-    fn muted_text_clears_the_contrast_floor() {
-        for (theme_name, theme, ink) in [
-            ("dark", dark_theme(), colors::TEXT_MUTED_DARK),
-            ("light", light_theme(), colors::TEXT_MUTED_LIGHT),
-        ] {
-            let panel = theme.extended_palette().background.weakest.color;
-            let ratio = contrast(ink, panel);
+    fn assert_contrast(floor: f32, theme: &str, pairs: &[(&str, Color, Color)]) {
+        for &(name, ink, ground) in pairs {
+            let ratio = ink.relative_contrast(ground);
             assert!(
-                ratio >= 4.5,
-                "{theme_name} secondary text reads {ratio:.2}:1 on its panel"
+                ratio >= floor,
+                "{theme}: {name} reads {ratio:.2}:1, under {floor}:1"
+            );
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::unneeded_field_pattern,
+        reason = "`..` would let a new role go unchecked"
+    )]
+    fn every_surface_and_ink_is_a_true_grey() {
+        for (theme, t) in themes() {
+            let &Tokens {
+                is_light: _,
+                table,
+                mount,
+                mount_hover,
+                mount_focus,
+                sheet,
+                well,
+                control,
+                hover,
+                pressed,
+                selected,
+                selected_row,
+                floating,
+                floating_hover,
+                line,
+                field,
+                ink,
+                ink_secondary,
+                ink_on_table,
+                ink_secondary_on_table,
+                focus,
+                amber_ink: _,
+                tagged: _,
+                error: _,
+            } = t;
+            for color in [
+                table,
+                mount,
+                mount_hover,
+                mount_focus,
+                sheet,
+                well,
+                control,
+                hover,
+                pressed,
+                selected,
+                selected_row,
+                floating,
+                floating_hover,
+                line,
+                field,
+                ink,
+                ink_secondary,
+                ink_on_table,
+                ink_secondary_on_table,
+                focus,
+            ] {
+                let [r, g, b, _] = color.into_rgba8();
+                assert!(r == g && g == b, "{theme}: {color:?} is tinted");
+            }
+        }
+    }
+
+    /// Every ink on every ground it is drawn on.
+    #[test]
+    fn text_clears_the_contrast_floor() {
+        for (theme, t) in themes() {
+            assert_contrast(
+                4.5,
+                theme,
+                &[
+                    ("ink on sheet", t.ink, t.sheet),
+                    ("ink on control", t.ink, t.control),
+                    ("ink on hover", t.ink, t.hover),
+                    ("ink on pressed", t.ink, t.pressed),
+                    ("ink on selected", t.ink, t.selected),
+                    ("ink on selected hover", t.ink, t.selected_hover()),
+                    ("ink on well", t.ink, t.well),
+                    ("ink on field", t.ink, t.field),
+                    ("ink on a card", t.ink, t.floating),
+                    ("ink on a menu's hover", t.ink, t.floating_hover),
+                    ("secondary ink on sheet", t.ink_secondary, t.sheet),
+                    ("secondary ink on well", t.ink_secondary, t.well),
+                    ("secondary ink on a card", t.ink_secondary, t.floating),
+                    ("ink on table", t.ink_on_table, t.table),
+                    ("ink on mount", t.ink_on_table, t.mount),
+                    ("secondary ink on table", t.ink_secondary_on_table, t.table),
+                    ("amber ink on sheet", t.amber_ink, t.sheet),
+                    ("error on sheet", t.error, t.sheet),
+                    ("error on a card", t.error, t.floating),
+                    ("error on well", t.error, t.well),
+                    ("ink on a tagged caption", t.ink, t.tagged),
+                    ("ink on a hovered mount", t.ink_on_table, t.mount_hover),
+                    ("ink on a focused mount", t.ink_on_table, t.mount_focus),
+                    (
+                        "a rejected name on mount",
+                        t.ink_secondary_on_table,
+                        t.mount,
+                    ),
+                    (
+                        "a rejected name on a hovered mount",
+                        t.ink_secondary_on_table,
+                        t.mount_hover,
+                    ),
+                    (
+                        "a rejected name on a focused mount",
+                        t.ink_secondary_on_table,
+                        t.mount_focus,
+                    ),
+                ],
+            );
+        }
+        assert_contrast(
+            4.5,
+            "both",
+            &[
+                ("ink on amber", colors::ON_ACCENT, colors::ACCENT),
+                (
+                    "ink on hovered amber",
+                    colors::ON_ACCENT,
+                    colors::ACCENT_HOVER,
+                ),
+                (
+                    "ink on pressed amber",
+                    colors::ON_ACCENT,
+                    colors::ACCENT_PRESSED,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn marks_clear_the_contrast_floor() {
+        for (theme, t) in themes() {
+            assert_contrast(
+                3.0,
+                theme,
+                &[
+                    ("focus on table", t.focus, t.table),
+                    ("focus on sheet", t.focus, t.sheet),
+                    ("focus on field", t.focus, t.field),
+                    ("line on field", t.line, t.field),
+                    ("line on sheet", t.line, t.sheet),
+                    ("amber ink on table", t.amber_ink, t.table),
+                    ("amber ink on mount", t.amber_ink, t.mount),
+                    ("amber ink on a tagged caption", t.amber_ink, t.tagged),
+                    ("error on mount", t.error, t.mount),
+                    ("error on a focused mount", t.error, t.mount_focus),
+                    ("error on a tagged caption", t.error, t.tagged),
+                    ("error on hover", t.error, t.hover),
+                    ("error on pressed", t.error, t.pressed),
+                ],
             );
         }
     }
@@ -355,19 +543,6 @@ mod tests {
         assert!(
             gray_sat < 0.2,
             "Gray saturation {gray_sat:.3} too high to read as a neutral"
-        );
-    }
-
-    /// The ingested mark is non-bold ink on the badge fill, below the
-    /// large-text threshold at every size it draws, so it owes 4.5:1.
-    /// Computed from the constants so a palette edit re-runs the check
-    /// rather than invalidating a hard-coded figure.
-    #[test]
-    fn ingested_badge_ink_clears_wcag_aa_on_the_badge_fill() {
-        let ratio = contrast(colors::BADGE_INGESTED, colors::OVERLAY_BADGE);
-        assert!(
-            ratio >= 4.5,
-            "BADGE_INGESTED on OVERLAY_BADGE is {ratio:.2}:1, under the 4.5:1 floor"
         );
     }
 }

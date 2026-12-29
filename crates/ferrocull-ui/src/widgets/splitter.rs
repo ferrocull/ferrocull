@@ -1,20 +1,20 @@
-//! Content-wrapping widget that turns a panel-edge handle into a drag-to-resize splitter.
+//! The gap beside a side panel, which resizes the panel when dragged.
 //!
-//! Wraps a styled handle: dragging resizes the sidebar (emitting raw widths for the caller to
-//! clamp), while a plain click with no meaningful movement fires a toggle message instead.
-//! Once a drag is grabbed the widget keeps receiving `CursorMoved` past its bounds, so no
-//! global event subscription is needed.
+//! At rest it is only the gap: a grip appears while the pointer is over it or drags it. Dragging
+//! emits raw widths for the caller to clamp, while a plain click with no meaningful movement fires
+//! a toggle message instead. Once a drag is grabbed the widget keeps receiving `CursorMoved` past
+//! its bounds, so no global event subscription is needed.
 
 use iced::{
-    Element, Length, Rectangle, Size, Vector,
-    advanced::{
-        Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer,
-        widget::{Operation, tree},
-    },
+    Border, Color, Element, Length, Rectangle, Size,
+    advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer, widget::tree},
 };
 
 /// Movement past this many pixels turns a click into a drag.
 const DRAG_THRESHOLD: f32 = 3.0;
+
+/// The grip shown in the middle of the gap.
+const GRIP: Size = Size::new(4.0, 40.0);
 
 /// Which side of the layout the resized panel sits on: a `Left` panel widens
 /// when its handle is dragged right, a `Right` panel when dragged left.
@@ -24,16 +24,25 @@ pub enum Side {
     Right,
 }
 
-/// Active drag tracking, stored in the widget tree.
+#[derive(Default)]
+struct State {
+    drag: Option<Drag>,
+    /// Whether the pointer was over the gap at the last event. iced redraws
+    /// only on request, so a change is what asks for one.
+    hovered: bool,
+}
+
+/// Active drag tracking.
 struct Drag {
     grab_x: f32,
     start_width: f32,
     moved: bool,
 }
 
-/// A panel-edge handle that resizes on drag and toggles on click.
-pub struct Splitter<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {
-    content: Element<'a, Message, Theme, Renderer>,
+/// A gap that resizes the panel beside it on drag and toggles it on click.
+pub struct Splitter<'a, Message> {
+    width: f32,
+    grip: Color,
     panel_width: f32,
     side: Side,
     on_resize: Option<Box<dyn Fn(f32) -> Message + 'a>>,
@@ -41,16 +50,13 @@ pub struct Splitter<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer>
     on_click: Option<Message>,
 }
 
-impl<'a, Message, Theme, Renderer> Splitter<'a, Message, Theme, Renderer> {
-    /// Wrap `content` as a splitter for the panel on the given `side`, currently
-    /// `panel_width` wide.
-    pub fn new(
-        content: impl Into<Element<'a, Message, Theme, Renderer>>,
-        panel_width: f32,
-        side: Side,
-    ) -> Self {
+impl<'a, Message> Splitter<'a, Message> {
+    /// A gap `width` wide beside the panel on the given `side`, currently
+    /// `panel_width` wide. `grip` is the colour of the grip.
+    pub fn new(width: f32, panel_width: f32, side: Side, grip: Color) -> Self {
         Self {
-            content: content.into(),
+            width,
+            grip,
             panel_width,
             side,
             on_resize: None,
@@ -81,53 +87,41 @@ impl<'a, Message, Theme, Renderer> Splitter<'a, Message, Theme, Renderer> {
     }
 }
 
-impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer>
-    for Splitter<'_, Message, Theme, Renderer>
+/// Where the grip sits in the gap: in the middle, and never taller than it.
+fn grip_bounds(gap: Rectangle) -> Rectangle {
+    let height = GRIP.height.min(gap.height);
+    Rectangle {
+        x: gap.x + (gap.width - GRIP.width) / 2.0,
+        y: gap.y + (gap.height - height) / 2.0,
+        width: GRIP.width,
+        height,
+    }
+}
+
+impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for Splitter<'_, Message>
 where
     Renderer: renderer::Renderer,
     Message: Clone,
 {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Option<Drag>>()
+        tree::Tag::of::<State>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Option::<Drag>::None)
-    }
-
-    fn children(&self) -> Vec<tree::Tree> {
-        vec![tree::Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut tree::Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
+        tree::State::new(State::default())
     }
 
     fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
+        Size::new(Length::Fixed(self.width), Length::Fill)
     }
 
     fn layout(
         &mut self,
-        tree: &mut tree::Tree,
-        renderer: &Renderer,
+        _tree: &mut tree::Tree,
+        _renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.content
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut tree::Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        self.content
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+        layout::atomic(limits, self.width, Length::Fill)
     }
 
     fn update(
@@ -136,28 +130,23 @@ where
         event: &iced::Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
-        viewport: &Rectangle,
+        _viewport: &Rectangle,
     ) {
-        self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
-
         if shell.is_event_captured() {
             return;
         }
 
         let bounds = layout.bounds();
-        let state = tree.state.downcast_mut::<Option<Drag>>();
+        let state = tree.state.downcast_mut::<State>();
+
+        let hovered = cursor.is_over(bounds);
+        if state.hovered != hovered {
+            state.hovered = hovered;
+            shell.request_redraw();
+        }
 
         match event {
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -165,7 +154,7 @@ where
                     return;
                 };
 
-                *state = Some(Drag {
+                state.drag = Some(Drag {
                     grab_x: position.x,
                     start_width: self.panel_width,
                     moved: false,
@@ -173,7 +162,7 @@ where
                 shell.capture_event();
             }
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                let Some(drag) = state.as_mut() else {
+                let Some(drag) = state.drag.as_mut() else {
                     return;
                 };
 
@@ -196,7 +185,7 @@ where
                 shell.capture_event();
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                let Some(drag) = state.take() else {
+                let Some(drag) = state.drag.take() else {
                     return;
                 };
 
@@ -208,6 +197,7 @@ where
                 if let Some(message) = message {
                     shell.publish(message.clone());
                 }
+                shell.request_redraw();
                 shell.capture_event();
             }
             _ => {}
@@ -219,21 +209,15 @@ where
         tree: &tree::Tree,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
     ) -> mouse::Interaction {
-        let state = tree.state.downcast_ref::<Option<Drag>>();
+        let state = tree.state.downcast_ref::<State>();
 
-        if state.is_some() || cursor.is_over(layout.bounds()) {
+        if state.drag.is_some() || cursor.is_over(layout.bounds()) {
             mouse::Interaction::ResizingHorizontally
         } else {
-            self.content.as_widget().mouse_interaction(
-                &tree.children[0],
-                layout,
-                cursor,
-                viewport,
-                renderer,
-            )
+            mouse::Interaction::default()
         }
     }
 
@@ -241,49 +225,116 @@ where
         &self,
         tree: &tree::Tree,
         renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
+        _theme: &Theme,
+        _style: &renderer::Style,
         layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
     ) {
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
+        let state = tree.state.downcast_ref::<State>();
+        if state.drag.is_none() && !state.hovered {
+            return;
+        }
+        let bounds = grip_bounds(layout.bounds());
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds,
+                border: Border {
+                    radius: (bounds.width / 2.0).into(),
+                    ..Border::default()
+                },
+                ..renderer::Quad::default()
+            },
+            self.grip,
         );
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut tree::Tree,
-        layout: Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
     }
 }
 
-impl<'a, Message, Theme, Renderer> From<Splitter<'a, Message, Theme, Renderer>>
+impl<'a, Message, Theme, Renderer> From<Splitter<'a, Message>>
     for Element<'a, Message, Theme, Renderer>
 where
     Message: 'a + Clone,
     Theme: 'a,
     Renderer: 'a + renderer::Renderer,
 {
-    fn from(splitter: Splitter<'a, Message, Theme, Renderer>) -> Self {
+    fn from(splitter: Splitter<'a, Message>) -> Self {
         Self::new(splitter)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::{
+        Color, Element, Event, Point, Rectangle, Size,
+        advanced::{Layout, Shell, clipboard, layout::Limits, widget::Tree},
+        mouse,
+        window::RedrawRequest,
+    };
+
+    use super::{Side, Splitter, State, grip_bounds};
+    use crate::headless;
+
+    #[test]
+    fn the_grip_sits_in_the_middle_of_the_gap() {
+        let gap = Rectangle {
+            x: 258.0,
+            y: 10.0,
+            width: 8.0,
+            height: 600.0,
+        };
+        let grip = Rectangle {
+            x: 260.0,
+            y: 290.0,
+            width: 4.0,
+            height: 40.0,
+        };
+        assert_eq!(grip_bounds(gap), grip);
+    }
+
+    #[test]
+    fn a_short_gap_caps_the_grip() {
+        let gap = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 8.0,
+            height: 30.0,
+        };
+        assert_eq!(grip_bounds(gap).height, 30.0);
+        assert_eq!(grip_bounds(gap).y, 0.0);
+    }
+
+    /// iced redraws only on request, so without one the grip would neither
+    /// appear nor go.
+    #[test]
+    fn the_grip_follows_the_pointer_in_and_out_of_the_gap() {
+        let renderer = headless::renderer();
+        let size = Size::new(8.0, 100.0);
+        let mut gap: Element<'_, ()> = Splitter::new(8.0, 250.0, Side::Left, Color::BLACK).into();
+        let mut tree = Tree::new(&gap);
+        let node = gap
+            .as_widget_mut()
+            .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+        for (x, hovered, redraw) in [
+            (4.0, true, RedrawRequest::NextFrame),
+            (5.0, true, RedrawRequest::Wait),
+            (20.0, false, RedrawRequest::NextFrame),
+        ] {
+            let position = Point::new(x, 50.0);
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&mut messages);
+            gap.as_widget_mut().update(
+                &mut tree,
+                &Event::Mouse(mouse::Event::CursorMoved { position }),
+                Layout::new(&node),
+                mouse::Cursor::Available(position),
+                &renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(size),
+            );
+            assert_eq!(shell.redraw_request(), redraw, "pointer at {x}");
+            let state = tree.state.downcast_ref::<State>();
+            assert_eq!(state.hovered, hovered, "pointer at {x}");
+        }
     }
 }

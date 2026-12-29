@@ -14,7 +14,7 @@ use iced::{
 };
 
 use super::{Ferrocull, Modal, ViewMode};
-use crate::messages::{Message, compare, grid, preview, settings};
+use crate::messages::{Message, Panel, compare, grid, preview, settings};
 
 const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.union(Modifiers::SHIFT);
 
@@ -60,6 +60,16 @@ impl Ferrocull {
                 self.modal = None;
             }
             return Task::none();
+        }
+
+        // An open menu holds the keyboard too: it covers cards, and a mark must
+        // not land on a frame it hides.
+        if self.popover.is_some() {
+            return if matches!(key, Key::Named(Named::Escape)) {
+                Task::done(Message::PopoverDismissed)
+            } else {
+                Task::none()
+            };
         }
 
         if toggles_shortcuts(key, modified_key, modifiers, SYSTEM_HELP) {
@@ -223,6 +233,11 @@ impl Ferrocull {
         }
         match modifiers {
             Modifiers::NONE => self.handle_unmodified_char(letter),
+            // Photo Mechanic's Ingest. The full-screen views cover the panel.
+            Modifiers::COMMAND if letter == 'g' => match self.view_mode {
+                ViewMode::Grid => Task::done(Message::TogglePanel(Panel::Right)),
+                ViewMode::Compare(_) | ViewMode::Preview(_) => Task::none(),
+            },
             _ => handle_command_chord(letter, modifiers),
         }
     }
@@ -242,7 +257,7 @@ impl Ferrocull {
             }
             (ViewMode::Compare(_), 'o') => Message::Compare(compare::Message::Exit),
             (ViewMode::Compare(_), 'g') => Message::Compare(compare::Message::Promote),
-            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleLockScroll),
+            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleSyncZoom),
             (ViewMode::Compare(_), 'z') => Message::Compare(compare::Message::ResetZoom),
             (ViewMode::Preview(_), 'z') => Message::Preview(preview::Message::ResetZoom),
             // I: Photo Mechanic's Info binding, here the info strip.
@@ -382,7 +397,10 @@ mod tests {
         CompareState, Ferrocull, Modal, PreviewState, SettingsState, ViewMode, tests::app,
     };
     use super::{chord_beyond_typing, toggles_shortcuts};
-    use crate::{messages::compare, widgets::ViewState};
+    use crate::{
+        messages::{Popover, compare},
+        widgets::ViewState,
+    };
 
     /// A key as iced reports it: the key without modifiers, the key the
     /// modifiers turned it into, and the modifiers held.
@@ -451,7 +469,7 @@ mod tests {
             select_index: 0,
             candidate_index: 1,
             active_pane,
-            lock_scroll: true,
+            sync_zoom: true,
             select_view_state: ViewState::new(),
             candidate_view_state: ViewState::new(),
             layout: compare::Layout::Horizontal,
@@ -639,6 +657,16 @@ mod tests {
             &mut state,
             [(named(Named::Tab), &["Compare(ActivePaneChanged(Select))"])],
         );
+    }
+
+    #[test]
+    fn the_ingest_key_opens_its_panel_in_the_grid_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let ingest = || character("g").holding(Modifiers::COMMAND);
+        assert_presses(&mut state, [(ingest(), &["TogglePanel(Right)"])]);
+        state.view_mode = preview(0);
+        assert_presses(&mut state, [(ingest(), &[])]);
     }
 
     #[test]
@@ -1017,7 +1045,10 @@ mod tests {
         for view_mode in every_view() {
             state.view_mode = view_mode;
             for letter in ["t", "x", "h", "v", "b", "i", "o", "g", "l"] {
-                for held in all_modifiers().filter(|held| *held != Modifiers::NONE) {
+                // Ctrl+G is a shortcut of its own: Photo Mechanic's Ingest.
+                let is_bound =
+                    |held| held == Modifiers::NONE || (letter == "g" && held == Modifiers::COMMAND);
+                for held in all_modifiers().filter(|held| !is_bound(*held)) {
                     assert_presses(&mut state, [(character(letter).holding(held), &[])]);
                 }
             }
@@ -1253,12 +1284,34 @@ mod tests {
                 (character("v"), &["Compare(EnterVertical)"]),
                 (character("o"), &["Compare(Exit)"]),
                 (character("g"), &["Compare(Promote)"]),
-                (character("l"), &["Compare(ToggleLockScroll)"]),
+                (character("l"), &["Compare(ToggleSyncZoom)"]),
                 (character("z"), &["Compare(ResetZoom)"]),
                 (character("i"), &["ToggleInfoStrip"]),
                 (character("b"), &[]),
             ],
         );
+    }
+
+    #[test]
+    fn an_open_menu_swallows_every_key_but_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(1);
+        state.popover = Some(Popover::View);
+        assert_presses(
+            &mut state,
+            [
+                (character("3"), &[]),
+                (character("t"), &[]),
+                (character("x"), &[]),
+                (character("z").holding(Modifiers::COMMAND), &[]),
+                (named(Named::ArrowRight), &[]),
+                (named(Named::Enter), &[]),
+                (named(Named::F1), &[]),
+                (named(Named::Escape), &["PopoverDismissed"]),
+            ],
+        );
+        assert_eq!(state.focused_index, Some(1), "a key moved the focus");
     }
 
     #[test]

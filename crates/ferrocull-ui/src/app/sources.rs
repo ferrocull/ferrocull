@@ -129,7 +129,8 @@ impl Ferrocull {
         let storage_devices = match result {
             Ok(devices) => devices,
             Err(e) => {
-                self.error(format!("source scan failed: {e}"));
+                tracing::warn!("source scan failed: {e}");
+                self.error("Can't look for memory cards. Add a directory instead.".to_owned());
                 return;
             }
         };

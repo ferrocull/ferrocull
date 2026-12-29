@@ -27,10 +27,10 @@ pub(super) fn update(state: &mut Ferrocull, msg: compare::Message) -> Task<Messa
             state.promote_candidate();
             state.load_compare_previews()
         }
-        compare::Message::ToggleLockScroll => {
+        compare::Message::ToggleSyncZoom => {
             if let ViewMode::Compare(ref mut cmp) = state.view_mode {
-                cmp.lock_scroll = !cmp.lock_scroll;
-                if cmp.lock_scroll {
+                cmp.sync_zoom = !cmp.sync_zoom;
+                if cmp.sync_zoom {
                     let synced = match cmp.active_pane {
                         compare::Pane::Select => cmp.select_view_state,
                         compare::Pane::Candidate => cmp.candidate_view_state,
@@ -74,7 +74,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: compare::Message) -> Task<Messa
                     }
                 }
 
-                if cmp.lock_scroll {
+                if cmp.sync_zoom {
                     let synced = *target;
                     cmp.select_view_state = synced;
                     cmp.candidate_view_state = synced;
@@ -84,7 +84,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: compare::Message) -> Task<Messa
         }
         compare::Message::ResetZoom => {
             if let ViewMode::Compare(ref mut cmp) = state.view_mode {
-                match (cmp.lock_scroll, cmp.active_pane) {
+                match (cmp.sync_zoom, cmp.active_pane) {
                     (true, _) => {
                         cmp.select_view_state.toggle_zoom();
                         cmp.candidate_view_state = cmp.select_view_state;
@@ -123,7 +123,7 @@ impl Ferrocull {
             select_index: select,
             candidate_index: candidate,
             active_pane: compare::Pane::Select,
-            lock_scroll: true,
+            sync_zoom: true,
             select_view_state: crate::widgets::ViewState::new(),
             candidate_view_state: crate::widgets::ViewState::new(),
             layout,
