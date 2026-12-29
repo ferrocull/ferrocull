@@ -28,7 +28,7 @@ Compare mode puts two frames side by side and locks zoom and pan together.
 
 **Ingest.** Copy from a card or a folder to a primary destination plus as many backups as you want, renamed by pattern, verified with SHA256, videos routed somewhere of their own, post-copy hooks, and XMP sidecars written on the way out.
 
-A hook is a shell command that runs after an ingest that copied something. It finds the photo destination in `FERROCULL_DEST_DIR`, the video destination in `FERROCULL_VIDEOS_DEST_DIR` (set even when the ingest had no videos), the number of files in `FERROCULL_FILE_COUNT`, and the path of a text file listing them, one per line, in `FERROCULL_FILE_LIST`.
+A hook is a shell command that runs after an ingest. It gets the photo destination in `FERROCULL_DEST_DIR` and the video destination in `FERROCULL_VIDEOS_DEST_DIR`, which is set even when the ingest had no videos. `FERROCULL_FILE_LIST` is the path of a text file that names the copied photos and videos, one per line, and `FERROCULL_FILE_COUNT` is their number. Only the primary file of each is listed, not a JPEG paired with a RAW or a sidecar. A photo or video that missed a destination or a backup is left out, and hooks do not run when none is left.
 
 Shortcuts and vocabulary follow Photo Mechanic, so there is nothing to relearn. Press `?` in the app for the full list.
 
