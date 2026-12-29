@@ -1160,7 +1160,8 @@ mod tests {
         let renderer = headless::renderer();
         let toolbar_width = |shown: &crate::app::Ferrocull| {
             let node = headless::lay_out(&renderer, middle(shown), Size::new(995.0, 700.0));
-            node.children()[1].children()[0].bounds().width
+            let bars = &node.children()[1].children()[0];
+            bars.children()[0].bounds().width
         };
         let filled = toolbar_width(&state);
 
