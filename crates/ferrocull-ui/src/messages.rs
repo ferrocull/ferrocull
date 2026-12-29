@@ -296,6 +296,7 @@ pub(crate) mod settings {
 use std::path::PathBuf;
 
 use ferrocull_core::{
+    Hook,
     media::{CaptureSettings, CaptureTime},
     xmp::Metadata,
 };
@@ -328,6 +329,14 @@ pub(crate) enum ScanEvent {
 pub(crate) struct IngestResult {
     pub successes: Vec<SuccessInfo>,
     pub failures: Vec<FailureInfo>,
+}
+
+/// What an ingest runs once its files are copied, as set when it started: an
+/// edit made while it runs is for the next one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PostIngest {
+    pub enabled_hooks: Vec<Hook>,
+    pub dest_dir: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -423,7 +432,7 @@ pub(crate) enum Message {
     ThumbnailsComplete,
     ThumbnailLoaded(PathBuf, iced::widget::image::Handle),
     IngestProgressUpdate(IngestSnapshot),
-    IngestComplete(IngestResult),
+    IngestComplete(IngestResult, PostIngest),
     PreviewLoaded(u64, PathBuf, Result<Vec<u8>, String>),
     PreviewAllocated(
         u64,

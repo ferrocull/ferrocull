@@ -1118,7 +1118,9 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::IngestComplete(result) => state.handle_ingest_complete(&result),
+        Message::IngestComplete(result, post_ingest) => {
+            state.handle_ingest_complete(&result, post_ingest)
+        }
         Message::PreviewLoaded(generation, path, result) => {
             // Generation mismatch means we navigated away; discard stale result.
             if generation != state.preview_generation {
