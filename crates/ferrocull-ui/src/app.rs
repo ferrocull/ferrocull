@@ -37,9 +37,7 @@ use iced::{
 
 use crate::{
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
-    messages::{
-        Message, Panel, Popover, ScanEvent, Section, compare as compare_msg, grid as grid_msg,
-    },
+    messages::{Message, Panel, Popover, ScanEvent, Section, compare as compare_msg},
     motion::{self, Reveal},
     undo, views,
 };
@@ -1058,7 +1056,13 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             ref key,
             ref modified_key,
             modifiers,
-        } => state.handle_key_press(key, modified_key, modifiers),
+        } => {
+            // Applied now rather than queued: iced handles every key that waits
+            // before anything a task publishes, so the next one would still read
+            // the Focus and the view from before this press.
+            let messages = state.handle_key_press(key, modified_key, modifiers);
+            Task::batch(messages.into_iter().map(|meant| dispatch(state, meant)))
+        }
         Message::ModifiersChanged(modifiers) => {
             state.modifiers = modifiers;
             Task::none()
@@ -1102,10 +1106,8 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             state.rebuild_view();
             // Seed focus onto the first card once a scan settles so the first
             // arrow press moves rather than being swallowed to seed focus.
-            if state.focused_index.is_none()
-                && let Some(first) = state.first_index()
-            {
-                return Task::done(Message::Grid(grid_msg::Message::FocusOn(first)));
+            if state.focused_index.is_none() {
+                state.focused_index = state.first_index();
             }
             Task::none()
         }
