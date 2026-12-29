@@ -93,8 +93,12 @@ pub(super) fn update(state: &mut Ferrocull, msg: destination::Message) -> Task<M
         }
         destination::Message::BackupDestPicked(Some(path)) => state.handle_backup_picked(path),
         destination::Message::DeleteAfterIngestToggled => {
-            state.delete_after_ingest = !state.delete_after_ingest;
-            state.persist_settings();
+            // A running ingest keeps the setting it started with, so a press
+            // queued before it started must not make the panel say otherwise.
+            if state.ingest_progress.is_none() {
+                state.delete_after_ingest = !state.delete_after_ingest;
+                state.persist_settings();
+            }
         }
         destination::Message::StartIngest => return state.handle_start_ingest(),
         destination::Message::ToggleIngestFailures => {
