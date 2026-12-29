@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ferrocull_core::Hook;
 use iced::{
     Element, Fill,
-    widget::{column, row, text},
+    widget::{column, keyed_column, row, text},
 };
 
 use crate::{
@@ -23,18 +23,19 @@ pub(crate) fn hooks_panel(hooks: &BTreeMap<HookId, Hook>) -> Element<'static, Me
             let toggle = kit::on_off(name, hook.enabled, Some(Message::HookToggled(id)))
                 .width(Fill)
                 .clip(true);
-            column![
+            let row = column![
                 row![toggle, kit::remove(Message::HookRemoved(id))],
                 kit::inset(
                     kit::field("Command", &hook.command)
                         .font(crate::fonts::MONO)
                         .on_input(move |command| Message::HookCommandEdited(id, command))
                 ),
-            ]
-            .into()
+            ];
+            (id, row.into())
         });
+        // Keyed, so that the focus stays with its hook when one above it goes.
         // The check boxes start where the panel's text does by their own padding.
-        kit::capped_scroll(column(rows).spacing(spacing::SM), 200.0)
+        kit::capped_scroll(keyed_column(rows).spacing(spacing::SM), 200.0)
             .padding(iced::padding::right(spacing::SM))
             .into()
     };

@@ -91,7 +91,7 @@ impl Ferrocull {
 
 #[cfg(test)]
 mod tests {
-    use iced::Size;
+    use iced::{Event, Point, Size, keyboard, mouse};
 
     use super::{
         super::{dispatch, tests::app},
@@ -154,6 +154,112 @@ mod tests {
 
             assert_eq!(saved(&state), left, "row {clicked}");
         }
+    }
+
+    const PANEL: Size = Size::new(300.0, 400.0);
+    const PRESS: Event = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    const RELEASE: Event = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+
+    /// Where the remove button and the command field of a row are.
+    fn controls(state: &Ferrocull, row: usize) -> (Point, Point) {
+        let id = *state.hooks.keys().nth(row).expect("a hook in that row");
+        let renderer = headless::renderer();
+        let remove = (0u16..400)
+            .step_by(4)
+            .map(|y| Point::new(270.0, f32::from(y)))
+            .find(|at| {
+                let sent = headless::press(&renderer, hooks_panel(&state.hooks), PANEL, *at);
+                matches!(sent[..], [profile::Message::HookRemoved(removed)] if removed == id)
+            })
+            .expect("a remove button in that row");
+        (remove, Point::new(150.0, remove.y + 40.0))
+    }
+
+    /// What the panel publishes for `events`, drawn as it is now.
+    fn events(
+        window: &mut headless::Window,
+        state: &Ferrocull,
+        events: &[Event],
+        at: Point,
+    ) -> Vec<profile::Message> {
+        window.events(hooks_panel(&state.hooks), events, Some(at)).0
+    }
+
+    fn type_letter(window: &mut headless::Window, state: &mut Ferrocull, letter: &str) {
+        let key = keyboard::Key::Character(letter.into());
+        let native = keyboard::key::NativeCode::Unidentified;
+        let typed = Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(native),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::NONE,
+            text: Some(letter.into()),
+            repeat: false,
+        });
+        for message in events(window, state, &[typed], Point::ORIGIN) {
+            send(state, message);
+        }
+    }
+
+    #[test]
+    fn typing_in_a_command_field_changes_only_its_own_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_hooks(&dir, 3);
+        let mut window = headless::Window::new(PANEL);
+        let (_, field) = controls(&state, 1);
+
+        events(&mut window, &state, &[PRESS, RELEASE], field);
+        type_letter(&mut window, &mut state, "a");
+        type_letter(&mut window, &mut state, "b");
+
+        let edited = ("Hook 2".to_owned(), "ab".to_owned(), true);
+        assert_eq!(
+            saved(&state),
+            [untouched("Hook 1"), edited, untouched("Hook 3")]
+        );
+    }
+
+    /// Both clicks reach the panel before it is drawn without the hook.
+    #[test]
+    fn a_clicked_command_field_keeps_the_focus_when_another_hook_goes() {
+        for (gone, clicked) in [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app_with_hooks(&dir, 3);
+            let mut window = headless::Window::new(PANEL);
+            let (remove, _) = controls(&state, gone);
+            let (_, field) = controls(&state, clicked);
+            let mut left = saved(&state);
+            left[clicked].1 = "a".to_owned();
+            left.remove(gone);
+
+            let mut sent = events(&mut window, &state, &[PRESS, RELEASE], remove);
+            sent.extend(events(&mut window, &state, &[PRESS, RELEASE], field));
+            for message in sent {
+                send(&mut state, message);
+            }
+            type_letter(&mut window, &mut state, "a");
+
+            assert_eq!(saved(&state), left, "removed {gone}, clicked {clicked}");
+        }
+    }
+
+    /// The panel is drawn without the hook between the second press and its
+    /// release, which puts the next remove button under the pointer.
+    #[test]
+    fn a_press_on_a_removed_hook_does_not_remove_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app_with_hooks(&dir, 3);
+        let mut window = headless::Window::new(PANEL);
+        let (remove, _) = controls(&state, 0);
+
+        for part in [&[PRESS, RELEASE, PRESS][..], &[RELEASE]] {
+            for message in events(&mut window, &state, part, remove) {
+                send(&mut state, message);
+            }
+        }
+
+        assert_eq!(saved(&state), [untouched("Hook 2"), untouched("Hook 3")]);
     }
 
     /// Removing the first of two hooks and adding one makes two that are equal

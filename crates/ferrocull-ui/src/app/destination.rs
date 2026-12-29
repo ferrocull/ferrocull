@@ -518,7 +518,7 @@ mod tests {
         ingest::{Error, Failure, Success},
         media::{CaptureSettings, CaptureTime},
     };
-    use iced::Size;
+    use iced::{Event, Point, Size, mouse};
     use jiff::Timestamp;
 
     use super::{
@@ -606,6 +606,31 @@ mod tests {
             let saved = state.metadata.settings().ingest.backup_destinations;
             assert_eq!(saved, left, "row {clicked}");
         }
+    }
+
+    /// The panel is drawn without the backup between the second press and its
+    /// release, which puts the next remove button under the pointer.
+    #[test]
+    fn a_press_on_a_removed_backup_does_not_remove_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.backup_destinations = ["/a", "/b", "/c"].map(PathBuf::from).to_vec();
+        let mut window = headless::Window::new(Size::new(300.0, 200.0));
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let first = Some(Point::new(270.0, 14.0));
+
+        for part in [&[press.clone(), release.clone(), press][..], &[release]] {
+            let (sent, _) = window.events(backup_panel(&state.backup_destinations), part, first);
+            for message in sent {
+                drop(dispatch(&mut state, Message::Destination(message)));
+            }
+        }
+
+        assert_eq!(
+            state.backup_destinations,
+            ["/b", "/c"].map(PathBuf::from).to_vec()
+        );
     }
 
     #[test]
