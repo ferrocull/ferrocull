@@ -2297,6 +2297,37 @@ mod tests {
         }
     }
 
+    /// The file types enter or leave the line beside the button of the open menu.
+    #[test]
+    fn a_menu_keeps_the_ring_when_the_file_types_change_place() {
+        let dir = tempfile::tempdir().unwrap();
+        for (width, tabs, dragged_to) in [(1000.0, 6, 350.0), (900.0, 2, 150.0)] {
+            for key in [Named::Enter, Named::Escape] {
+                let mut app = Driven::new(&dir, Size::new(width, 768.0));
+                let edge = |x| Some(Point::new(x, 400.0));
+                app.send(button(mouse::Button::Left), edge(260.0));
+                app.press(&vec![Named::Tab; tabs]);
+                app.press(&[Named::Enter]);
+                assert_eq!(app.state.popover, Some(Popover::Filter));
+                app.press(&[Named::ArrowUp]);
+                let position = edge(dragged_to).unwrap();
+                app.send(
+                    Event::Mouse(mouse::Event::CursorMoved { position }),
+                    Some(position),
+                );
+
+                let sent = app.send_together(&[headless::key_press(key)], None);
+                if key == Named::Enter {
+                    assert_eq!(sent, ["Filters(NewOnlyToggled)"], "at {width}");
+                } else {
+                    assert_eq!(app.state.popover, None);
+                    app.press(&[Named::Enter]);
+                    assert_eq!(app.state.popover, Some(Popover::Filter), "at {width}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_click_does_nothing_beneath_what_a_key_has_just_opened() {
         let dir = tempfile::tempdir().unwrap();

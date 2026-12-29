@@ -89,14 +89,16 @@ impl<'a> Toolbar<'a> {
     /// keys when the narrower toolbar has room for fewer filters.
     fn line(self, fit: Fit) -> Element<'a, Message> {
         let place = Place::Bar;
-        let mut leading = row![self.sources_button()]
+        // One child, so that the Filter button keeps its place when the file types
+        // leave. An empty widget there would add a gap.
+        let mut first = row![self.sources_button()]
             .spacing(GROUP_GAP)
             .align_y(Center);
+        if self.has_photographs && fit != Fit::Nothing {
+            first = first.push(file_types(self.view.filter_mode, place).map(Message::Filters));
+        }
+        let mut leading = row![first].spacing(GROUP_GAP).align_y(Center);
         if self.has_photographs {
-            if fit != Fit::Nothing {
-                leading =
-                    leading.push(file_types(self.view.filter_mode, place).map(Message::Filters));
-            }
             // The open Filter menu keeps its button.
             if fit == Fit::All && self.popover != Some(Popover::Filter) {
                 leading = leading
@@ -221,8 +223,8 @@ impl<'a> Toolbar<'a> {
                 )
             });
             let content = column![
-                types,
-                kit::heading("Rating"),
+                // One child, so that those below keep their places.
+                column![types, kit::heading("Rating")].spacing(spacing::SM),
                 rating_filter(self.ratings, place),
                 kit::heading("Color Label"),
                 label_filter(self.labels, place),
