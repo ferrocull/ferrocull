@@ -1233,19 +1233,19 @@ mod tests {
         }
     }
 
-    /// Handles `keys` as iced does when they arrive together: all of them first,
-    /// then the messages they queued.
-    async fn press_together(state: &mut Ferrocull, keys: &[Press]) {
+    fn pressed(key: &Press) -> Message {
+        Message::KeyPressed {
+            key: key.key.clone(),
+            modified_key: key.modified_key.clone(),
+            modifiers: key.modifiers,
+        }
+    }
+
+    /// Handles `messages` as iced does when they arrive together: all of them
+    /// first, then those they queued.
+    async fn handle_together(state: &mut Ferrocull, messages: Vec<Message>) {
         let mut handle = |message| iced_runtime::task::into_stream(update(state, message));
-        let mut queued: VecDeque<_> = keys
-            .iter()
-            .map(|key| Message::KeyPressed {
-                key: key.key.clone(),
-                modified_key: key.modified_key.clone(),
-                modifiers: key.modifiers,
-            })
-            .filter_map(&mut handle)
-            .collect();
+        let mut queued: VecDeque<_> = messages.into_iter().filter_map(&mut handle).collect();
         while let Some(mut actions) = queued.pop_front() {
             while let Some(action) = actions.next().await {
                 if let iced_runtime::Action::Output(message) = action {
@@ -1259,9 +1259,10 @@ mod tests {
     async fn the_end_of_a_scan_does_not_undo_a_move() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
-        drop(update(&mut state, Message::ThumbnailsComplete));
-        assert_eq!(state.focused_index, Some(0));
-        press_together(&mut state, &[named(Named::ArrowRight), character("t")]).await;
+        let right = pressed(&named(Named::ArrowRight));
+        let tag = pressed(&character("t"));
+        handle_together(&mut state, vec![Message::ThumbnailsComplete, right, tag]).await;
+        assert_eq!(state.focused_index, Some(1));
         assert_eq!(marks(&state), ["b tagged"]);
     }
 
@@ -1286,7 +1287,7 @@ mod tests {
         let mut state = app(&dir);
         state.focused_index = Some(0);
         state.view_mode = view_mode;
-        press_together(&mut state, keys).await;
+        handle_together(&mut state, keys.iter().map(pressed).collect()).await;
         let names: Vec<_> = keys.iter().map(|key| &key.key).collect();
         assert_eq!(marks(&state), expected, "{names:?}");
     }
@@ -1361,6 +1362,7 @@ mod tests {
         let redo = || character("y").holding(Modifiers::COMMAND);
         for (mark, expected) in [("t", "b tagged"), ("3", "b 3"), ("x", "b -1")] {
             let mark = || character(mark);
+            assert_marks_together(ViewMode::Grid, &[right(), mark(), undo()], &[]).await;
             let keys = [right(), mark(), undo(), redo()];
             assert_marks_together(ViewMode::Grid, &keys, &[expected]).await;
         }
