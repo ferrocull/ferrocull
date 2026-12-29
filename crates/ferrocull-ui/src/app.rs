@@ -38,7 +38,7 @@ use iced::{
             scope,
         },
     },
-    keyboard::{self, Event as KeyboardEvent, Key, Modifiers, key::Named},
+    keyboard::{Event as KeyboardEvent, Key, Modifiers, key::Named},
     task::sipper,
 };
 
@@ -47,6 +47,7 @@ use crate::{
     messages::{Message, Panel, Popover, ScanEvent, Section, Step, compare as compare_msg},
     motion::{self, Reveal},
     undo, views,
+    widgets::is_modifier,
 };
 
 /// Transient status-bar message. Errors render in the error ink; action
@@ -616,8 +617,8 @@ impl Ferrocull {
 
     /// Give the keys to a neighbour of the control that has them, among those of
     /// the surface that holds the keyboard. From none, the first or the last one
-    /// takes them. No `step` takes them from the control and gives them to none.
-    fn step_control(&self, step: Option<Step>) -> Task<Message> {
+    /// takes them.
+    fn step_control(&self, step: Step) -> Task<Message> {
         let surface = if self.modal.is_some() {
             window::DIALOG_ID
         } else if self.popover.is_some() {
@@ -626,9 +627,8 @@ impl Ferrocull {
             window::BARS_ID
         };
         match step {
-            Some(Step::Next) => operate(scope(surface.into(), focus_next())),
-            Some(Step::Previous) => operate(scope(surface.into(), focus_previous())),
-            None => operate(scope(surface.into(), unfocus())),
+            Step::Next => operate(scope(surface.into(), focus_next())),
+            Step::Previous => operate(scope(surface.into(), focus_previous())),
         }
     }
 
@@ -979,6 +979,8 @@ pub(crate) fn key_message(event: KeyboardEvent) -> Option<Message> {
             ..
         }
         | KeyboardEvent::KeyReleased { .. } => None,
+        // No shortcut is a modifier alone.
+        KeyboardEvent::KeyPressed { key, .. } if is_modifier(&key) => None,
         KeyboardEvent::KeyPressed {
             key,
             modified_key,
@@ -994,7 +996,6 @@ pub(crate) fn key_message(event: KeyboardEvent) -> Option<Message> {
 }
 
 fn subscription(state: &Ferrocull) -> Subscription<Message> {
-    let keys = keyboard::listen().filter_map(key_message);
     let tick = iced::time::every(Duration::from_mins(1)).map(|_| Message::Tick);
     let devices = Subscription::run(devices::device_events);
     let window = iced::window::events().filter_map(|(id, event)| match event {
@@ -1008,7 +1009,7 @@ fn subscription(state: &Ferrocull) -> Subscription<Message> {
     } else {
         Subscription::none()
     };
-    Subscription::batch([keys, tick, devices, window, frames])
+    Subscription::batch([tick, devices, window, frames])
 }
 
 fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
@@ -1094,7 +1095,6 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             state.popover = None;
             Task::none()
         }
-        Message::ControlsReleased => state.step_control(None),
         Message::PanelResized(panel, width) => {
             state.resize_panel(panel, width);
             Task::none()
@@ -1108,7 +1108,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             ref modified_key,
             modifiers,
         } => {
-            if let step @ Some(_) = state.step(key, modifiers) {
+            if let Some(step) = state.step(key, modifiers) {
                 return state.step_control(step);
             }
             // Applied now rather than queued: iced handles every key that waits
@@ -1267,7 +1267,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::VecDeque, path::PathBuf};
+    use std::path::PathBuf;
 
     use ferrocull_core::{
         AppSettings, FileCategory, Preferences,
@@ -1435,6 +1435,8 @@ mod tests {
         window: headless::Window,
         /// Loading a photograph asks for one.
         runtime: tokio::runtime::Runtime,
+        /// What tasks have published for the next turn.
+        waiting: Vec<Message>,
     }
 
     impl Driven {
@@ -1443,53 +1445,64 @@ mod tests {
                 state: app(dir),
                 window: headless::Window::new(size),
                 runtime: tokio::runtime::Runtime::new().unwrap(),
+                waiting: Vec::new(),
             };
             driven.state.reduce_motion = true;
             driven.run(vec![Message::WindowResized(size)]);
             driven
         }
 
-        /// Handles `messages` and what follows from them at once, as iced does
-        /// before it draws again.
-        fn run(&mut self, messages: Vec<Message>) {
+        /// One turn of iced: `events` go to one view, then the messages that wait
+        /// are handled, those of a task behind them left for the next turn, and
+        /// last the widget operations run on the view built anew. Returns what the
+        /// view published.
+        fn turn(&mut self, events: &[Event], at: Option<Point>) -> Vec<String> {
             let runtime = self.runtime.handle().clone();
             let _guard = runtime.enter();
-            let mut waiting = VecDeque::from(messages);
-            while let Some(message) = waiting.pop_front() {
+            let (sent, _) = self.window.events(window::view(&self.state), events, at);
+            let names = sent.iter().map(|m| format!("{m:?}")).collect();
+            let mut messages = std::mem::take(&mut self.waiting);
+            messages.extend(sent);
+            let mut operations = Vec::new();
+            for message in messages {
                 let task = update(&mut self.state, message);
                 let Some(mut actions) = iced_runtime::task::into_stream(task) else {
                     continue;
                 };
                 while let Some(Some(action)) = actions.next().now_or_never() {
                     match action {
-                        iced_runtime::Action::Output(next) => waiting.push_back(next),
-                        iced_runtime::Action::Widget(operation) => {
-                            self.window.operate(window::view(&self.state), operation);
-                        }
+                        iced_runtime::Action::Output(next) => self.waiting.push(next),
+                        iced_runtime::Action::Widget(operation) => operations.push(operation),
                         _ => {}
                     }
                 }
             }
+            for operation in operations {
+                self.window.operate(window::view(&self.state), operation);
+            }
+            names
+        }
+
+        /// Takes turns until nothing waits.
+        fn settle(&mut self) {
+            while !self.waiting.is_empty() {
+                self.turn(&[], None);
+            }
+        }
+
+        fn run(&mut self, messages: Vec<Message>) {
+            self.waiting.extend(messages);
+            self.settle();
         }
 
         fn send(&mut self, event: Event, at: Option<Point>) {
-            self.send_together(vec![event], at);
+            self.send_together(&[event], at);
         }
 
-        /// Hands `events` out before it handles what they publish, as iced does
-        /// with those that arrive together. Returns what they published.
-        fn send_together(&mut self, events: Vec<Event>, at: Option<Point>) -> Vec<String> {
-            let view = window::view(&self.state);
-            let (mut messages, captured) = self.window.events(view, &events, at);
-            for (event, is_captured) in events.into_iter().zip(captured) {
-                if let Event::Keyboard(event) = event
-                    && !is_captured
-                {
-                    messages.extend(super::key_message(event));
-                }
-            }
-            let sent = messages.iter().map(|m| format!("{m:?}")).collect();
-            self.run(messages);
+        /// Sends `events` in one turn, and nothing more until all is handled.
+        fn send_together(&mut self, events: &[Event], at: Option<Point>) -> Vec<String> {
+            let sent = self.turn(events, at);
+            self.settle();
             sent
         }
 
@@ -1761,8 +1774,7 @@ mod tests {
         app.run(vec![Message::PopoverToggled(Popover::View)]);
         app.press(&[Named::ArrowDown, Named::ArrowDown]);
         assert!(app.has_keys());
-        // The heading of the menu.
-        app.send(press, Some(Point::new(1160.0, 77.0)));
+        app.send(press, HEADING);
         assert_eq!(app.state.popover, Some(Popover::View), "a press beside it");
         assert!(!app.has_keys());
     }
@@ -1870,7 +1882,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = Driven::new(&dir, WINDOW);
         app.state.focused_index = Some(0);
-        app.send_together(together(&[Named::Space, Named::Tab]), None);
+        app.send_together(&together(&[Named::Space, Named::Tab]), None);
         assert!(matches!(app.state.view_mode, ViewMode::Preview(_)));
         assert!(!app.has_keys());
     }
@@ -1926,144 +1938,165 @@ mod tests {
         app
     }
 
-    /// `events` that arrive together must do what the first does alone, and any
-    /// press of the pointer after it. The next Enter must then act the same too.
+    /// Two of the `presses`, for every pair of them, on what `start` gives. In turns
+    /// that follow each other they do what they do when made slowly. In one turn
+    /// they do too, or the first alone acts.
     #[track_caller]
-    fn assert_answers_one(start: impl Fn() -> Driven, events: &[Event], at: Option<Point>) {
-        let (mut together, mut apart) = (start(), start());
-        together.send_together(events.to_vec(), at);
-        for (index, event) in events.iter().enumerate() {
-            if index == 0 || !matches!(event, Event::Keyboard(_)) {
-                apart.send(event.clone(), at);
+    fn assert_pairs(start: impl Fn() -> Driven, presses: &[(Event, Option<Point>)]) {
+        for (first, at) in presses {
+            let mut alone = start();
+            let sent_alone = alone.send_together(std::slice::from_ref(first), *at);
+            let shown_alone = alone.shown();
+            for (second, then_at) in presses {
+                let pair = [first.clone(), second.clone()];
+                let mut slow = start();
+                slow.send(first.clone(), *at);
+                let then = slow.send_together(&pair[1..], *then_at);
+                let sent_slow = [sent_alone.clone(), then].concat();
+                let shown_slow = slow.shown();
+
+                let mut turns = start();
+                turns.turn(&pair[..1], *at);
+                assert_eq!(turns.shown(), shown_alone, "the first turn of {pair:?}");
+                turns.turn(&pair[1..], *then_at);
+                assert_eq!(turns.shown(), shown_slow, "two turns of {pair:?}");
+
+                let mut together = start();
+                let sent = together.turn(&pair, at.or(*then_at));
+                let got = (sent, together.shown());
+                assert!(
+                    got == (sent_slow, shown_slow)
+                        || got == (sent_alone.clone(), shown_alone.clone()),
+                    "{pair:?} in one turn: {got:?}"
+                );
             }
         }
-        assert_eq!(together.shown(), apart.shown(), "{events:?}");
-        let enter = press_enter(&mut together);
-        assert_eq!(enter, press_enter(&mut apart), "Enter after {events:?}");
-        assert_eq!(together.shown(), apart.shown(), "Enter after {events:?}");
     }
 
-    fn press_enter(app: &mut Driven) -> Vec<String> {
-        app.send_together(together(&[Named::Enter]), None)
-    }
-
-    /// A point on the photographs, beside any menu.
+    /// A point on the photographs, beside any menu or dialog.
     const OUTSIDE: Option<Point> = Some(Point::new(500.0, 600.0));
+    /// A point on the photograph `b`.
+    const ON_B: Option<Point> = Some(Point::new(500.0, 96.0));
+    /// The heading of the View menu.
+    const HEADING: Option<Point> = Some(Point::new(1160.0, 77.0));
+
+    fn presses() -> Vec<(Event, Option<Point>)> {
+        let keys = [Named::Tab, Named::Enter, Named::Escape, Named::ArrowDown];
+        let keys = keys.map(headless::key_press).into_iter();
+        keys.chain([letter("t")])
+            .map(|key| (key, None))
+            .chain([(button(mouse::Button::Left), OUTSIDE)])
+            .collect()
+    }
+
+    fn on_an_open_menu(dir: &tempfile::TempDir) -> Driven {
+        let mut app = on_the_view_button(dir);
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+        app
+    }
 
     #[test]
-    fn the_bars_answer_one_press_of_those_that_arrive_together() {
+    fn two_quick_presses_on_the_bars_act_as_two_slow_ones_or_as_one() {
         let dir = tempfile::tempdir().unwrap();
-        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
-        let touch = Event::Touch(touch::Event::FingerPressed {
-            id: touch::Finger(0),
-            position: OUTSIDE.unwrap(),
-        });
-        let tab = headless::key_press(Named::Tab);
-        let enter = headless::key_press(Named::Enter);
         for tabs in [0, 6] {
-            for events in [
-                together(&[Named::Tab, Named::Enter]),
-                together(&[Named::Tab, Named::Space]),
-                together(&[Named::Tab, Named::Escape]),
-                together(&[Named::Tab, Named::Tab, Named::Enter]),
-                together(&[Named::Tab, Named::ArrowRight]),
-                vec![tab.clone(), letter("t")],
-                vec![tab.clone(), touch.clone()],
-                vec![
-                    tab.clone(),
-                    button(mouse::Button::Left),
-                    release.clone(),
-                    enter.clone(),
-                ],
-            ] {
-                assert_answers_one(|| on_the_bars(&dir, tabs), &events, OUTSIDE);
-            }
+            assert_pairs(|| on_the_bars(&dir, tabs), &presses());
         }
-        for events in [
-            together(&[Named::Enter, Named::Enter]),
-            together(&[Named::Escape, Named::Enter]),
-            vec![letter("t"), letter("t")],
-        ] {
-            assert_answers_one(|| on_the_bars(&dir, 6), &events, None);
-        }
-        for events in [
-            together(&[Named::Enter, Named::ArrowDown]),
-            together(&[Named::Enter, Named::ArrowDown, Named::Enter]),
-            together(&[Named::Enter, Named::Enter]),
-        ] {
-            assert_answers_one(|| on_the_view_button(&dir), &events, None);
-        }
+        assert_pairs(|| on_the_view_button(&dir), &presses());
     }
 
     #[test]
-    fn a_menu_answers_one_press_of_those_that_arrive_together() {
+    fn two_quick_presses_on_a_menu_act_as_two_slow_ones_or_as_one() {
         let dir = tempfile::tempdir().unwrap();
-        let by_pointer = || {
-            let mut app = on_the_bars(&dir, 0);
-            app.run(vec![Message::PopoverToggled(Popover::View)]);
-            app
-        };
+        assert_pairs(|| on_an_open_menu(&dir), &presses());
         let on_a_choice = || {
-            let mut app = on_the_view_button(&dir);
-            app.press(&[Named::Enter, Named::ArrowDown, Named::ArrowDown]);
+            let mut app = on_an_open_menu(&dir);
+            app.press(&[Named::ArrowDown, Named::ArrowDown]);
             app
         };
-        let right = headless::key_press(Named::ArrowRight);
-        let enter = headless::key_press(Named::Enter);
-        let starts: [&dyn Fn() -> Driven; 2] = [&by_pointer, &on_a_choice];
-        for start in starts {
-            for events in [
-                together(&[Named::ArrowDown, Named::Enter]),
-                together(&[Named::Tab, Named::Enter]),
-                together(&[Named::Escape, Named::Enter]),
-                together(&[Named::Escape, Named::ArrowRight]),
-                vec![button(mouse::Button::Left), right.clone()],
-                vec![button(mouse::Button::Left), enter.clone()],
-                vec![button(mouse::Button::Right), enter.clone()],
-            ] {
-                assert_answers_one(start, &events, OUTSIDE);
-            }
-            // On the heading of the menu, which stays open.
-            let step = headless::key_press(Named::ArrowDown);
-            let events = [step, button(mouse::Button::Left)];
-            assert_answers_one(start, &events, Some(Point::new(1160.0, 77.0)));
+        assert_pairs(on_a_choice, &presses());
+    }
+
+    #[test]
+    fn two_quick_presses_on_a_dialog_act_as_two_slow_ones_or_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_move = || {
+            let settings = Modal::Settings(super::SettingsState::new());
+            on_a_dialog(&dir, settings, "Settings(ConfirmCacheDir)")
+        };
+        assert_pairs(on_move, &presses());
+        let shortcuts = || {
+            let mut app = on_the_bars(&dir, 0);
+            app.state.modal = Some(Modal::Shortcuts);
+            app
+        };
+        // Beside the dialog, which it closes.
+        let beside = (button(mouse::Button::Left), ON_B);
+        assert_pairs(shortcuts, &[presses(), vec![beside]].concat());
+    }
+
+    #[test]
+    fn enter_and_space_on_its_button_close_a_menu() {
+        let dir = tempfile::tempdir().unwrap();
+        for key in [Named::Enter, Named::Space] {
+            let mut app = on_an_open_menu(&dir);
+            app.press(&[key]);
+            assert_eq!(app.state.popover, None, "{key:?}");
+            assert!(app.has_keys(), "{key:?} took the ring from the button");
         }
     }
 
-    /// A point on any dialog.
-    const INSIDE: Option<Point> = Some(Point::new(700.0, 400.0));
-
     #[test]
-    fn a_dialog_answers_one_press_of_those_that_arrive_together() {
+    fn only_a_left_press_takes_the_ring() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = || Modal::Settings(super::SettingsState::new());
-        let on_move = || on_a_dialog(&dir, settings(), "Settings(ConfirmCacheDir)");
-        let on_retry = || {
-            let name = "Destination(RetryFailedIngest)";
-            on_a_dialog(&dir, Modal::IngestFailures, name)
+        let on_a_choice = || {
+            let mut app = on_an_open_menu(&dir);
+            app.press(&[Named::ArrowDown]);
+            app
         };
-        let starts: [(&dyn Fn() -> Driven, _); 2] = [
-            (&on_move, "Settings(ConfirmCacheDir)"),
-            (&on_retry, "Destination(RetryFailedIngest)"),
-        ];
-        for (start, confirmed) in starts {
-            for events in [
-                together(&[Named::Escape, Named::Enter]),
-                together(&[Named::Escape, Named::ArrowRight]),
-                together(&[Named::Tab, Named::Enter]),
-                together(&[Named::ArrowDown, Named::Enter]),
-                vec![shift_tab(), headless::key_press(Named::Enter)],
-                vec![headless::key_press(Named::Tab), button(mouse::Button::Left)],
-            ] {
-                let sent = start().send_together(events.clone(), INSIDE);
-                assert!(!sent.iter().any(|sent| sent == confirmed), "{events:?}");
-                assert_answers_one(start, &events, INSIDE);
+        for other in [mouse::Button::Right, mouse::Button::Middle] {
+            let events = [headless::key_press(Named::Tab), button(other)];
+            for (mut app, at) in [(on_the_bars(&dir, 0), OUTSIDE), (on_a_choice(), HEADING)] {
+                app.send_together(&events, at);
+                assert!(app.has_keys(), "{other:?} with a Tab");
+                app.send(button(other), at);
+                assert!(app.has_keys(), "{other:?}");
             }
         }
+    }
 
-        let mut app = on_move();
-        app.send_together(together(&[Named::Tab, Named::Enter]), None);
-        assert_eq!(press_enter(&mut app), ["Settings(CancelCacheDir)"]);
+    #[test]
+    fn a_held_enter_does_not_keep_the_next_key_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Modal::Settings(super::SettingsState::new());
+        let mut app = on_a_dialog(&dir, settings, "Settings(ConfirmCacheDir)");
+        let held = headless::key_event(Key::Named(Named::Enter), Modifiers::NONE, true);
+        app.send_together(&[held, headless::key_press(Named::Escape)], None);
+        assert!(app.state.modal.is_none());
+    }
+
+    #[test]
+    fn a_click_does_not_overtake_the_key_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let click = button(mouse::Button::Left);
+        let orders: [&[&[Event]]; 2] = [
+            &[&[letter("3"), click.clone()]],
+            &[&[letter("3")], std::slice::from_ref(&click)],
+        ];
+        for batches in orders {
+            let mut app = on_the_bars(&dir, 0);
+            for events in batches {
+                app.turn(events, ON_B);
+            }
+            let ratings = [0, 1, 2].map(|idx| app.state.media.item(idx).rating);
+            assert_eq!(ratings, [3, 0, 0]);
+            assert_eq!(app.state.focused_index, Some(1));
+        }
+
+        // The preview the key opens covers the card.
+        let mut app = on_the_bars(&dir, 0);
+        app.turn(&[headless::key_press(Named::Space), click], ON_B);
+        assert_eq!(app.state.focused_index, Some(0));
     }
 
     /// Nothing is in play over the photographs, nor while the user types.
@@ -2072,21 +2105,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = on_the_bars(&dir, 0);
         let right = headless::key_press(Named::ArrowRight);
-        app.send_together(vec![letter("t"), right.clone(), right], None);
+        app.send_together(&[letter("t"), right.clone(), right], None);
         assert_eq!(app.state.selected, [0].into());
         assert_eq!(app.state.focused_index, Some(2));
 
         app.state.ingest_panel = Reveal::new(true, motion::PANEL);
-        let field = app.press_a_field();
-        let sent = app.send_together(vec![letter("t"), letter("3")], None);
+        app.press_a_field();
+        let sent = app.send_together(&[letter("t"), letter("3")], None);
         assert_eq!(sent.len(), 2, "{sent:?}");
         assert!(sent.iter().all(|sent| !sent.starts_with("KeyPressed")));
-
-        // A field pressed after a Tab has the keys alone.
-        let tab = headless::key_press(Named::Tab);
-        app.send_together(vec![tab, button(mouse::Button::Left)], Some(field));
-        let typed = app.send_together(vec![letter("t")], None);
-        assert!(!typed[0].starts_with("KeyPressed"), "{typed:?}");
     }
 
     #[test]
@@ -2094,7 +2121,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = on_the_bars(&dir, 6);
         let shift = headless::key_event(Key::Named(Named::Shift), Modifiers::SHIFT, false);
-        app.send_together(vec![shift, shift_tab()], None);
+        app.send_together(&[shift, shift_tab()], None);
         assert_eq!(app.window.keys(window::view(&app.state)).focused, Some(4));
     }
 
@@ -2107,7 +2134,7 @@ mod tests {
         let held = headless::key_event(Key::Named(Named::Enter), Modifiers::NONE, true);
         let update = |app: &mut Driven, event: Event| {
             let view = window::view(&app.state);
-            app.window.is_rebuilt_after(view, event, INSIDE)
+            app.window.is_rebuilt_after(view, event, OUTSIDE)
         };
         for event in [headless::key_press(Named::Escape), held] {
             assert!(

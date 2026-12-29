@@ -405,8 +405,6 @@ pub(crate) enum Message {
     TogglePanel(Panel),
     PopoverToggled(Popover),
     PopoverDismissed,
-    /// The pointer pressed after a key that may have given a control the keys.
-    ControlsReleased,
     /// A frame is about to be drawn while something moves.
     Frame,
     PanelResized(Panel, f32),

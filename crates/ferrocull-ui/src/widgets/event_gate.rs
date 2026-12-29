@@ -4,13 +4,14 @@
 //! to the wrapped widget, drop it (the child never sees it, and it stays
 //! uncaptured so subscriptions still receive it), publish a message and
 //! capture it, notify with a message and let the event travel on untouched, take
-//! the keyboard from what the child holds before the child sees the event, or
-//! let it act only as the first press on the view.
-//! A message, published or notified, answers only an uncaptured event, so two
+//! the keyboard from what the child holds before the child sees the event, offer a
+//! message for what the child leaves alone, or let the event act only as the first
+//! press on the view.
+//! A message, however sent, answers only an uncaptured event, so two
 //! gates over the same spot never both answer one notch; a dropped event is held
-//! back whether or not something else has already captured it. A notification reports the state the event leaves behind
-//! rather than acting on it, which is why it neither captures the event nor
-//! keeps it from the child.
+//! back whether or not something else has already captured it. A notification
+//! reports the state the event leaves behind rather than acting on it, which is
+//! why it neither captures the event nor keeps it from the child.
 
 use iced::{
     Element, Length, Point, Rectangle, Size, Vector,
@@ -22,7 +23,6 @@ use iced::{
     touch,
 };
 
-use super::tab_stop::is_modifier;
 use crate::{app::key_message, messages::Message};
 
 /// What an [`EventGate`] does with an event.
@@ -42,14 +42,13 @@ pub(crate) enum Verdict<Message> {
     /// then forward the event to it. A message would come after the event and
     /// also take them from the field the event gives them to.
     ReleaseKeys,
-    /// Forward the event, and if the controls are in play, by `in_play` or because
-    /// one of them had the keys, count it as the press the view answers. `message`
-    /// is what a key says that the wrapped widget leaves alone, and what a press of
-    /// the pointer says after the first. A key after the first is captured.
-    OnePress {
-        in_play: bool,
-        message: Option<Message>,
-    },
+    /// Forward the event, then publish `Message` and capture it if the wrapped
+    /// widget has left it alone.
+    Offer(Message),
+    /// Forward the event as the press the view answers, if the controls are in play:
+    /// by `in_play`, or because one of them had the keys. A press the view no longer
+    /// answers is captured and kept from the wrapped widget.
+    OnePress { in_play: bool },
 }
 
 /// The rule an [`EventGate`] applies to every event it sees.
@@ -102,8 +101,8 @@ pub(crate) fn wheel_area<'a, Message>(
 /// Keep key presses and releases away from `content`.
 ///
 /// The wrapped widget never sees them, so the application's own shortcuts stay
-/// in sole charge of the keyboard; the events pass on uncaptured, so the
-/// keyboard subscription still receives them. `ModifiersChanged` goes through
+/// in sole charge of the keyboard; the events pass on uncaptured, so
+/// [`offer_keys`] still sends them. `ModifiersChanged` goes through
 /// untouched, as widgets track the modifier state from it: a slider reads Shift
 /// from that state for its fine step.
 pub(crate) fn keyboard_shield<'a, Message>(
@@ -138,32 +137,43 @@ pub(crate) fn press_releases_keys<'a, Message>(
 /// `is_step`, which gives one the keys.
 ///
 /// iced hands out the events that arrive together before it handles the first, so
-/// a key after it would act on a control or a menu that is about to change. The
-/// pointer is never held back, but takes away the ring that a Tab before it gives.
-pub(crate) fn one_press<'a>(
+/// a press after it would act on a control or a menu that is about to change.
+pub(crate) fn one_press<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     is_open: bool,
     is_step: impl Fn(&Key, Modifiers) -> bool + 'a,
 ) -> EventGate<'a, Message> {
     EventGate::new(
         press_releases_keys(content),
-        move |event, _cursor, _bounds| {
-            let (in_play, message) = match event {
-                iced::Event::Keyboard(
-                    press @ keyboard::Event::KeyPressed { key, modifiers, .. },
-                ) if !is_modifier(key) => (
-                    is_open || is_step(key, *modifiers),
-                    key_message(press.clone()),
-                ),
-                iced::Event::Mouse(mouse::Event::ButtonPressed(_))
-                | iced::Event::Touch(touch::Event::FingerPressed { .. }) => {
-                    (is_open, Some(Message::ControlsReleased))
+        move |event, _cursor, _bounds| match event {
+            iced::Event::Keyboard(press @ keyboard::Event::KeyPressed { key, modifiers, .. })
+                if key_message(press.clone()).is_some() =>
+            {
+                Verdict::OnePress {
+                    in_play: is_open || is_step(key, *modifiers),
                 }
-                _ => return Verdict::Pass,
-            };
-            Verdict::OnePress { in_play, message }
+            }
+            iced::Event::Mouse(mouse::Event::ButtonPressed(_))
+            | iced::Event::Touch(touch::Event::FingerPressed { .. }) => {
+                Verdict::OnePress { in_play: is_open }
+            }
+            _ => Verdict::Pass,
         },
     )
+}
+
+/// Send the application every key that `content` leaves alone.
+///
+/// A subscription would bring them a turn later than what a press of the pointer
+/// publishes, so a click made after a key would act before it.
+pub(crate) fn offer_keys<'a>(content: impl Into<Element<'a, Message>>) -> EventGate<'a, Message> {
+    EventGate::new(content, |event, _cursor, _bounds| {
+        let message = match event {
+            iced::Event::Keyboard(event) => key_message(event.clone()),
+            _ => None,
+        };
+        message.map_or(Verdict::Pass, Verdict::Offer)
+    })
 }
 
 /// Let Tab and Shift+Tab take the keys from a text field in `content`, and travel
@@ -259,7 +269,7 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let is_key = matches!(event, iced::Event::Keyboard(_));
+        let mut offered = None;
         let mut press = None;
         match (self.gate)(event, cursor, layout.bounds()) {
             Verdict::Drop => return,
@@ -278,11 +288,12 @@ where
                 );
                 shell.request_redraw();
             }
-            Verdict::OnePress { .. } if self.answered && is_key => {
+            Verdict::OnePress { .. } if self.answered => {
                 shell.capture_event();
                 return;
             }
-            Verdict::OnePress { in_play, message } => press = Some((in_play, message)),
+            Verdict::OnePress { in_play } => press = Some(in_play),
+            Verdict::Offer(message) => offered = Some(message),
             Verdict::Publish(_) | Verdict::Notify(_) | Verdict::Pass => {}
         }
 
@@ -296,18 +307,12 @@ where
             shell,
             viewport,
         );
+        if let Some(message) = offered.filter(|_| !shell.is_event_captured()) {
+            shell.publish(message);
+            shell.capture_event();
+        }
         // A control that had the keys has invalidated the view.
-        if let Some((in_play, message)) = press
-            && (in_play || self.answered || shell.are_widgets_invalid())
-        {
-            let speaks = self.answered || is_key && !shell.is_event_captured();
-            if let Some(message) = message.filter(|_| speaks) {
-                shell.publish(message);
-            }
-            // A menu still has to see that the pointer pressed outside it.
-            if is_key {
-                shell.capture_event();
-            }
+        if press.is_some_and(|in_play| in_play || shell.are_widgets_invalid()) {
             self.answered = true;
             shell.invalidate_widgets();
         }

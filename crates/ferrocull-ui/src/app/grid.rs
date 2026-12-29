@@ -68,6 +68,9 @@ fn count_echo(tag: bool, n: usize) -> String {
 
 pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message> {
     match msg {
+        // A click that reached the card along with the key that opened the preview.
+        grid::Message::FileFocused(_) | grid::Message::RangeTagTo(_) if state.is_grid_covered() => {
+        }
         grid::Message::FileFocused(path) => {
             let idx = state
                 .media

@@ -99,7 +99,7 @@ impl Focusable for State {
 }
 
 /// A key that only changes what others do, or a lock.
-pub(super) fn is_modifier(key: &Key) -> bool {
+pub(crate) fn is_modifier(key: &Key) -> bool {
     matches!(
         key,
         Key::Named(
