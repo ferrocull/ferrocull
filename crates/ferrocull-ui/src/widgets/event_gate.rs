@@ -132,11 +132,11 @@ pub(crate) fn keyboard_shield<'a, Message>(
 }
 
 /// Let a left press or a touch take the keys from every control and text field in
-/// `content`, whatever it lands on, at once or by `ControlsReleased` if a control
-/// answered a press before it, and hold back the keys that arrive with a press
+/// `content`, whatever it lands on, and hold back the keys that arrive with a press
 /// the controls answered: any where a menu or a dialog `is_open`, elsewhere a key
 /// that finds one of them with the keys, or one that `is_step`, which gives one the
-/// keys. Where the `pointer_waits`, a press of it is held back too.
+/// keys. Where the `pointer_waits`, a press of it is held back too. After such a key
+/// a press takes no keys itself: `ControlsReleased` does it, but not on an open menu.
 ///
 /// The controls cannot let go themselves: a layer that captures the press keeps it
 /// from those beneath. iced hands out the events that arrive together before it
@@ -146,18 +146,21 @@ pub(crate) fn one_press<'a>(
     content: impl Into<Element<'a, Message>>,
     is_open: bool,
     pointer_waits: bool,
-    is_step: impl Fn(&Key, Modifiers) -> bool + 'a,
+    is_step: impl Fn(&Key, &Key, Modifiers) -> bool + 'a,
 ) -> EventGate<'a, Message> {
     EventGate::new(content, move |event, _cursor, _bounds| match event {
-        iced::Event::Keyboard(press @ keyboard::Event::KeyPressed { key, modifiers, .. })
-            if key_message(press.clone()).is_some() =>
-        {
-            Verdict::OnePress {
-                in_play: is_open || is_step(key, *modifiers),
-                waits: true,
-                late: None,
-            }
-        }
+        iced::Event::Keyboard(
+            press @ keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                modifiers,
+                ..
+            },
+        ) if key_message(press.clone()).is_some() => Verdict::OnePress {
+            in_play: is_open || is_step(key, modified_key, *modifiers),
+            waits: true,
+            late: None,
+        },
         iced::Event::Mouse(mouse::Event::ButtonPressed(_))
         | iced::Event::Touch(touch::Event::FingerPressed { .. }) => Verdict::OnePress {
             in_play: is_open,

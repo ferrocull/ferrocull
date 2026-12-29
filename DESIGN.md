@@ -293,7 +293,7 @@ The controls of the side panels, the thumbnail size, and the *Add Directory…* 
 - **Color label swatch:** a 14px square; the chosen one gets an ink ring.
 
 ### Toolbar
-One line, always. From the left: the Sources panel, the filters, then *View*, the settings and Ingest. *View* holds what is chosen once and left alone: the sort order, how bursts and RAW with JPEG are shown, and hiding rejects. When the line is too short, the filters move into a *Filter* menu that counts the ones in force, first the ratings and labels, then the file types. A test lays the toolbar out at every width from the narrowest one possible to 1400px and fails if a control is cut off.
+One line, always. From the left: the Sources panel, the filters, then *View*, the settings and Ingest. *View* holds what is chosen once and left alone: the sort order, how bursts and RAW with JPEG are shown, and hiding rejects. When the line is too short, the filters move into a *Filter* menu that counts the ones in force, first the ratings and labels, then the file types; an open one stays when the line gains room. A test lays the toolbar out at every width from the narrowest one possible to 1400px and fails if a control is cut off.
 
 A press outside an open menu only closes it: it never tags or focuses the photograph under it. It holds the keyboard as well: Tab and the arrows go through its controls alone, Escape or a press outside closes it and, where a key opened it, leaves the ring on the button that did, and no key reaches the photographs, since a mark must not land on one the menu hides.
 

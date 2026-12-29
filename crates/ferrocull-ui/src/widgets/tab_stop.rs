@@ -444,7 +444,7 @@ mod tests {
             let panel = opaque(column![field, Space::new().height(40)]);
             let above = container(panel).padding(iced::padding::left(100));
             let layers = stack![control, above].width(200).height(200);
-            one_press(layers, false, false, |_, _| false).into()
+            one_press(layers, false, false, |_, _, _| false).into()
         };
         let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
         for (at, has_keys) in [

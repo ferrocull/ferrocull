@@ -1108,7 +1108,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             ref modified_key,
             modifiers,
         } => {
-            if let Some(step) = state.step(key, modifiers) {
+            if let Some(step) = state.step(key, modified_key, modifiers) {
                 return state.step_control(step);
             }
             // Applied now rather than queued: iced handles every key that waits
@@ -1762,7 +1762,10 @@ mod tests {
                 assert_eq!(kept, None);
             } else {
                 // Not one of the fields, which come after the bars.
-                assert!(kept < Some(23), "{leave:?} gave {kept:?} the keys");
+                assert!(
+                    kept.is_some_and(|at| at < 23),
+                    "{leave:?} gave {kept:?} the keys"
+                );
                 assert!(app.send_together(&[letter("t")], None)[0].starts_with("KeyPressed"));
             }
         }
@@ -2201,7 +2204,9 @@ mod tests {
             .chain([letter("3")])
         {
             for at in [on_ingest, ON_B.unwrap()] {
-                for press in [click.to_vec(), tap(at)] {
+                let (click, tap) = (click.to_vec(), tap(at));
+                let twice = [&click, &tap].map(|press| [press.clone(), press.clone()].concat());
+                for press in [click, tap].into_iter().chain(twice) {
                     let mut app = on_an_open_menu(&dir);
                     let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
                     let events = [vec![key.clone(), moved], press].concat();

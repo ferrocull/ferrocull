@@ -35,9 +35,11 @@ const SYSTEM_HELP: Option<Modifiers> = if cfg!(target_os = "macos") {
 
 impl Ferrocull {
     /// The step a key asks for from control to control. On a menu or a dialog the
-    /// arrows step too, having no photograph to move to.
-    pub(super) fn step(&self, key: &Key, modifiers: Modifiers) -> Option<Step> {
-        let Key::Named(key) = key else { return None };
+    /// arrows step too, having no photograph to move to, but not a keypad digit.
+    pub(super) fn step(&self, key: &Key, modified_key: &Key, modifiers: Modifiers) -> Option<Step> {
+        let Key::Named(key) = keypad_digit(key, modified_key, modifiers).unwrap_or(key) else {
+            return None;
+        };
         let on_surface = self.modal.is_some() || self.popover.is_some();
         match (key, modifiers) {
             _ if !on_surface && !matches!(self.view_mode, ViewMode::Grid) => None,
@@ -497,7 +499,7 @@ mod tests {
 
     /// The messages a key press means, in order.
     fn press(state: &mut Ferrocull, press: &Press) -> Vec<String> {
-        if let Some(step) = state.step(&press.key, press.modifiers) {
+        if let Some(step) = state.step(&press.key, &press.modified_key, press.modifiers) {
             return vec![format!("ControlStepped({step:?})")];
         }
         state
@@ -1518,6 +1520,33 @@ mod tests {
         );
         assert_bound_only(&mut state, surface_keys());
         assert_eq!(state.focused_index, Some(1), "a key moved the focus");
+    }
+
+    #[test]
+    fn a_keypad_digit_steps_on_no_menu_or_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for (popover, modal) in [
+            (Some(Popover::View), None),
+            (None, Some(Modal::Settings(SettingsState::new()))),
+        ] {
+            (state.popover, state.modal) = (popover, modal);
+            for (arrow, digit, step) in [
+                (Named::ArrowDown, "2", NEXT),
+                (Named::ArrowLeft, "4", PREVIOUS),
+                (Named::ArrowRight, "6", NEXT),
+                (Named::ArrowUp, "8", PREVIOUS),
+            ] {
+                let arrow = Key::Named(arrow);
+                assert_presses(
+                    &mut state,
+                    [
+                        (keypad(arrow.clone(), digit), &[]),
+                        (keypad_without_num_lock(arrow), step),
+                    ],
+                );
+            }
+        }
     }
 
     #[test]

@@ -181,7 +181,7 @@ impl<'a> Toolbar<'a> {
                 .id(MENU_ID)
                 .width(MENU_WIDTH);
             let glass = kit::glass(Pane::Popover, content).shown(self.shown);
-            let glass = widgets::one_press(glass, true, false, |_, _| false);
+            let glass = widgets::one_press(glass, true, false, |_, _, _| false);
             widgets::offer_keys(glass, true).into()
         });
         let place = if is_open { Place::OpenMenu } else { Place::Bar };

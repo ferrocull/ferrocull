@@ -133,7 +133,7 @@ pub(super) fn view(state: &Ferrocull) -> Element<'_, Message> {
         root = root.push(overlay);
     }
     let in_dialog = state.modal.is_some();
-    let is_step = |key: &_, held| state.step(key, held).is_some();
+    let is_step = |key: &_, typed: &_, held| state.step(key, typed, held).is_some();
     let root = one_press(root, in_dialog, in_dialog, is_step);
     offer_keys(root, state.popover.is_some()).into()
 }
