@@ -472,13 +472,15 @@ pub(crate) fn label_mark(label: ColorLabel, ring: Color) -> container::Style {
 /// The distance from the outside of a frame's ring to its mount, which keeps
 /// the two corners concentric.
 pub(crate) const RING_GAP: f32 = 4.0;
+/// Width of the ring that shows the keyboard cursor.
+pub(crate) const RING_WIDTH: f32 = 2.0;
 
 /// An outline that keeps its room while it does not show.
 fn ring(t: &Tokens, is_shown: bool, radius: f32) -> container::Style {
     container::Style {
         border: Border {
             radius: radius.into(),
-            width: 2.0,
+            width: RING_WIDTH,
             color: if is_shown {
                 t.focus
             } else {

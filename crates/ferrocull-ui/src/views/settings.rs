@@ -37,14 +37,10 @@ pub(crate) fn settings(
         )
         .into()
     }));
-    let on_toggle = Some(Message::ReduceMotionToggled);
-    let motion = kit::stop(
-        kit::on_off(
-            text("Reduce motion").size(kit::TEXT),
-            reduce_motion,
-            on_toggle.clone(),
-        ),
-        on_toggle,
+    let motion = kit::on_off_stop(
+        text("Reduce motion").size(kit::TEXT),
+        reduce_motion,
+        Some(Message::ReduceMotionToggled),
         Place::Surface,
     );
 

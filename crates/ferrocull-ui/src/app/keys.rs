@@ -554,7 +554,6 @@ mod tests {
 
     const NEXT: &[&str] = &["ControlStepped(Next)"];
     const PREVIOUS: &[&str] = &["ControlStepped(Previous)"];
-    /// Tab where it goes from control to control.
     const TAB: Bound = &[(Modifiers::NONE, NEXT), (Modifiers::SHIFT, PREVIOUS)];
     /// The keys that go from control to control on a menu and a dialog.
     fn surface_keys() -> [(Press, Bound<'static>); 5] {

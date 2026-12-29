@@ -1015,7 +1015,7 @@ fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
     let covered = state.is_grid_covered();
     let task = dispatch(state, message);
     // Preview, compare and dialogs cover the toolbar, so nothing it opened stays.
-    if state.modal.is_some() || !matches!(state.view_mode, ViewMode::Grid) {
+    if state.is_grid_covered() {
         state.popover = None;
     }
     let now_floating = state.floating();

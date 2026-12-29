@@ -21,7 +21,7 @@ use iced::{
 
 use crate::{
     fonts, icons, styles,
-    theme::{Surface, height, radius, spacing, tokens, tokens_on},
+    theme::{Surface, colors, height, radius, spacing, tokens, tokens_on},
     widgets::{
         Place, TabStop,
         glass::{Glass, Pane},
@@ -206,6 +206,26 @@ pub(crate) fn choice_stop<'a, Message: Clone + 'a>(
     place: Place,
 ) -> TabStop<'a, Message> {
     stop(choice(content, selected), Some(on_press), place).radius(radius::INNER)
+}
+
+/// A [`primary`] button the keyboard reaches. Its ring takes the ink of the
+/// button, as the focus color does not read on amber.
+pub(crate) fn primary_stop<'a, Message: Clone + 'a>(
+    label: impl IntoFragment<'a>,
+    on_press: Option<Message>,
+    place: Place,
+) -> TabStop<'a, Message> {
+    stop(primary(label), on_press, place).ring(colors::ON_ACCENT)
+}
+
+/// An [`on_off`] button the keyboard reaches.
+pub(crate) fn on_off_stop<'a, Message: Clone + 'a>(
+    label: impl Into<Element<'a, Message>>,
+    is_on: bool,
+    on_toggle: Option<Message>,
+    place: Place,
+) -> TabStop<'a, Message> {
+    stop(on_off(label, is_on, on_toggle.clone()), on_toggle, place)
 }
 
 /// A button that opens a popover under it. It stays marked while the popover is

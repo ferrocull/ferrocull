@@ -25,7 +25,7 @@ use crate::{
         filters as filters_msg, grid as grid_msg, settings as settings_msg, sources as sources_msg,
     },
     styles,
-    theme::{Surface, colors, height, radius, spacing, tokens},
+    theme::{Surface, height, radius, spacing, tokens},
     views::{self, collapsible_section, thumbnails::Insets, toolbar::Toolbar},
     widgets::{
         Place, Slide, Splitter, glass::Pane, press_releases_keys, splitter::Side, tab_releases_keys,
@@ -343,12 +343,11 @@ fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
             .width(Fill),
     );
     let on_retry = Message::Destination(destination_msg::Message::RetryFailedIngest);
-    let retry = kit::stop(
-        kit::primary("Retry"),
+    let retry = kit::primary_stop(
+        "Retry",
         state.ingest_progress.is_none().then_some(on_retry),
         Place::Surface,
-    )
-    .ring(colors::ON_ACCENT);
+    );
 
     let failed = file_count(state.failures_to_retry().count());
     let card = column![

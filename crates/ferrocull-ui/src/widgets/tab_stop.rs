@@ -22,8 +22,7 @@ use iced::{
     widget::Button,
 };
 
-/// Width of the ring around the button that has the keys.
-const RING: f32 = 2.0;
+use crate::styles::RING_WIDTH;
 
 /// Where a stop stands, which decides what the keys it does not answer do to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +144,6 @@ impl<Message: Clone> TabStop<'_, Message> {
             key => {
                 state.has_keys = false;
                 shell.request_redraw();
-                // Escape has done its work, and the current photograph stays.
                 if matches!(key, Key::Named(Named::Escape)) {
                     shell.capture_event();
                 }
@@ -282,7 +280,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for TabStop<'_, Message> {
                 bounds: layout.bounds(),
                 border: Border {
                     color: self.ring,
-                    width: RING,
+                    width: RING_WIDTH,
                     radius: self.radius.into(),
                 },
                 ..Default::default()

@@ -19,7 +19,7 @@ use iced::{
 use crate::{
     icons, kit,
     messages::{Message, Panel, Popover, filters, settings},
-    theme::{Surface, colors, height, spacing, tokens},
+    theme::{Surface, height, spacing, tokens},
     widgets::{self, Place, TabStop, glass::Pane},
 };
 
@@ -147,19 +147,17 @@ impl<'a> Toolbar<'a> {
             "Settings",
             tooltip::Position::Bottom,
         );
-        let toggle = |button| {
-            let on_press = Some(Message::TogglePanel(Panel::Right));
-            kit::stop(button, on_press, Place::Bar)
-        };
+        let on_press = Some(Message::TogglePanel(Panel::Right));
         let (ingest, label): (TabStop<'a, Message>, _) = if self.ingest_shown {
             let button = kit::icon(icons::ingest_panel(), true);
-            (toggle(button), "Hide ingest")
+            (kit::stop(button, on_press, Place::Bar), "Hide ingest")
         } else if self.tagged > 0 {
-            let button = kit::primary(format!("Ingest {}\u{2026}", self.tagged));
-            (toggle(button).ring(colors::ON_ACCENT), "Show ingest")
+            let count = format!("Ingest {}\u{2026}", self.tagged);
+            let button = kit::primary_stop(count, on_press, Place::Bar);
+            (button, "Show ingest")
         } else {
             let button = kit::button("Ingest\u{2026}", Surface::Card);
-            (toggle(button), "Show ingest")
+            (kit::stop(button, on_press, Place::Bar), "Show ingest")
         };
         // Each form has the tooltip, so that the button keeps the keys from one
         // form to the next.
@@ -322,8 +320,7 @@ fn toggle(
     on_toggle: Option<filters::Message>,
     place: Place,
 ) -> Element<'static, filters::Message> {
-    let button = kit::on_off(text(label).size(kit::TEXT), is_on, on_toggle);
-    kit::stop(button, on_toggle, place).into()
+    kit::on_off_stop(text(label).size(kit::TEXT), is_on, on_toggle, place).into()
 }
 
 /// Composes with the file type rather than replacing it, so photos or RAW files
