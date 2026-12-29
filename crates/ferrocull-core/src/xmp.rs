@@ -14,8 +14,8 @@ use jiff::{Timestamp, civil, tz::TimeZone};
 use quick_xml::{
     XmlVersion,
     events::{BytesEnd, BytesPI, BytesStart, Event},
-    name::{LocalName, Namespace, ResolveResult},
-    reader::{NsReader, Reader},
+    name::{LocalName, Namespace, NamespaceResolver, ResolveResult},
+    reader::Reader,
     writer::Writer,
 };
 
@@ -161,8 +161,9 @@ fn parse_darktable_label(value: &str) -> Option<ColorLabel> {
 /// `rdf:Description`.
 #[must_use]
 pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
-    let mut reader = NsReader::from_str(std::str::from_utf8(content).ok()?);
+    let mut reader = Reader::from_str(std::str::from_utf8(content).ok()?);
     reader.config_mut().expand_empty_elements = true;
+    let mut resolver = NamespaceResolver::default();
 
     let mut found_description = false;
     let mut rating = 0;
@@ -172,10 +173,20 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
     let mut path = Vec::new();
     let mut text = String::new();
     loop {
-        let (namespace, event) = reader.read_resolved_event().ok()?;
-        match event {
+        match reader.read_event().ok()? {
             Event::Start(e) => {
-                path.push(XmpName::new(&namespace, e.local_name()));
+                // The resolver looks for repeats among all the attributes it is given.
+                // Giving it the declarations alone keeps the work in step with the size.
+                let mut attributes = e.attributes();
+                attributes.with_checks(false);
+                let declarations = attributes
+                    .flatten()
+                    .filter(|attr| attr.key.as_namespace_binding().is_some());
+                resolver
+                    .push(&BytesStart::new("").with_attributes(declarations))
+                    .ok()?;
+                let (namespace, local_name) = resolver.resolve_element(e.name());
+                path.push(XmpName::new(&namespace, local_name));
                 text.clear();
                 if !matches!(path[..], [.., XmpName::Rdf, XmpName::Description]) {
                     continue;
@@ -186,7 +197,7 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
                 let mut first_rating = None;
                 let mut first_label = None;
                 for attr in e.attributes().with_checks(false).flatten() {
-                    let (attr_namespace, name) = reader.resolver().resolve_attribute(attr.key);
+                    let (attr_namespace, name) = resolver.resolve_attribute(attr.key);
                     match XmpName::new(&attr_namespace, name) {
                         XmpName::Rating => {
                             first_rating.get_or_insert_with(|| parse_rating(&attr.value));
@@ -234,6 +245,7 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
                     _ => {}
                 }
                 path.pop();
+                resolver.pop();
                 text.clear();
             }
             Event::Eof => break,
@@ -768,6 +780,38 @@ mod tests {
             ),
             (0, None)
         );
+    }
+
+    /// Only declarations are looked through for repeats: given every attribute,
+    /// the resolver would take the second one here for a repeat and skip it.
+    #[test]
+    fn an_unreadable_declaration_does_not_count_as_a_repeat() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:xmp=unquoted
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>"#
+            ),
+            (4, None)
+        );
+    }
+
+    #[test]
+    fn a_forbidden_namespace_declaration_refuses_the_whole_sidecar() {
+        for declarations in [
+            r#"xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dc="http://purl.org/dc/elements/1.1/""#,
+            r#"xmlns="http://example.com/" xmlns="http://example.com/""#,
+            r#"xmlns:="http://example.com/""#,
+            r#"xmlns="http://www.w3.org/XML/1998/namespace""#,
+            r#"xmlns="http://www.w3.org/2000/xmlns/""#,
+        ] {
+            let content = format!(
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>
+  <rdf:Description {declarations}/>
+</rdf:RDF>"#
+            );
+            assert!(parse_xmp(content.as_bytes()).is_none(), "{declarations}");
+        }
     }
 
     #[test]
