@@ -62,9 +62,9 @@ fn run_single(hook: &Spec<'_>, ctx: &Context, file_list_path: &Path) -> Result<(
         ("sh", "-c")
     };
 
-    // An ingest with an empty video destination copies videos into the working
-    // directory, which the hook shares. A hook gets a path it can use as is:
-    // with an empty one, "$FERROCULL_VIDEOS_DEST_DIR/" would be the root.
+    // An ingest without videos may have no video destination. A hook gets a path
+    // it can use as is: with an empty one, "$FERROCULL_VIDEOS_DEST_DIR/" would
+    // be the root.
     let videos_dest_dir = if ctx.videos_dest_dir.as_os_str().is_empty() {
         Path::new(".")
     } else {

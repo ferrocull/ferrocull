@@ -210,6 +210,16 @@ fn cause(error: &std::io::Error) -> String {
         .to_owned()
 }
 
+/// The path a typed destination stands for, where a leading `~` is `home`. Any
+/// other text, or `~` without a known `home`, stays as typed.
+fn resolve_destination(typed: &str, home: Option<&Path>) -> PathBuf {
+    match (Path::new(typed).strip_prefix("~"), home) {
+        // Not joined: that would end the path of a bare `~` with a separator.
+        (Ok(rest), Some(home)) => home.components().chain(rest.components()).collect(),
+        _ => PathBuf::from(typed),
+    }
+}
+
 /// Render the item's destination with the pattern matching its media type,
 /// consuming the next per-run sequence number.
 fn render_destination(
@@ -332,6 +342,40 @@ impl Ferrocull {
         self.start_ingest_for(&files)
     }
 
+    /// Where photos and videos go.
+    fn destinations(&self, home: Option<&Path>) -> [PathBuf; 2] {
+        [&self.photos_dest, &self.videos_dest].map(|typed| resolve_destination(typed, home))
+    }
+
+    /// What to do before `items` can be ingested, when a destination they go to
+    /// is empty or relative: the copies would land in the folder the app was
+    /// started from.
+    pub(super) fn missing_destination(
+        &self,
+        mut items: impl Iterator<Item = usize>,
+    ) -> Option<String> {
+        let [photos, videos] = self.destinations(dirs::home_dir().as_deref());
+        items.find_map(|idx| {
+            let (name, dest) = if self.media.item(idx).media_type == FileCategory::Video {
+                ("Videos", &videos)
+            } else {
+                ("Photos", &photos)
+            };
+            (!dest.is_absolute()).then(|| format!("Enter the full path of the {name} destination"))
+        })
+    }
+
+    fn ingest_job(&self, files: Vec<MediaFile>, home: Option<&Path>) -> ingest::Job {
+        let [dest_base, videos_dest] = self.destinations(home);
+        ingest::Job {
+            files,
+            dest_base,
+            videos_dest,
+            backup_destinations: self.backup_destinations.clone(),
+            delete_after_ingest: self.delete_after_ingest,
+        }
+    }
+
     /// Ingest the given items: create sipper for progress tracking. Each item
     /// may carry a rendering from a previous run to reuse in place of the
     /// pattern, so a retry targets the destination the failed run used.
@@ -350,6 +394,10 @@ impl Ferrocull {
                 return Task::none();
             }
         };
+        if let Some(reason) = self.missing_destination(files.iter().map(|&(idx, _)| idx)) {
+            self.error(reason);
+            return Task::none();
+        }
         let sequence = Cell::new(0u32);
 
         let selected: Vec<MediaFile> = files
@@ -376,13 +424,7 @@ impl Ferrocull {
             .iter()
             .map(|&(idx, _)| self.media.item(idx).size)
             .sum();
-        let job = ingest::Job {
-            files: selected,
-            dest_base: PathBuf::from(&self.photos_dest),
-            videos_dest: PathBuf::from(&self.videos_dest),
-            backup_destinations: self.backup_destinations.clone(),
-            delete_after_ingest: self.delete_after_ingest,
-        };
+        let job = self.ingest_job(selected, dirs::home_dir().as_deref());
 
         let post_ingest = PostIngest {
             enabled_hooks: self.hooks.values().filter(|h| h.enabled).cloned().collect(),
@@ -534,14 +576,13 @@ mod tests {
         ingest::{Error, Failure, Success},
         media::{CaptureSettings, CaptureTime},
     };
-    #[cfg(unix)]
     use iced::futures::StreamExt;
     use jiff::Timestamp;
 
     use super::{
         super::{Modal, StatusMessage, dispatch, tests::app},
-        Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, PathBuf, Pattern,
-        failure_reason, item_to_media_file, results_to_ingest_result,
+        Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, Path, PathBuf, Pattern,
+        failure_reason, item_to_media_file, resolve_destination, results_to_ingest_result,
     };
     #[cfg(unix)]
     use crate::messages::profile;
@@ -662,7 +703,6 @@ mod tests {
         assert_eq!(backup_note(&state).as_deref(), two);
     }
 
-    #[cfg(unix)]
     async fn finish(state: &mut Ferrocull, first: iced::Task<Message>) {
         let mut tasks = vec![first];
         while let Some(task) = tasks.pop() {
@@ -864,6 +904,143 @@ mod tests {
     async fn a_hook_gets_the_video_destination_its_ingest_started_with() {
         let edited = destination::Message::VideosDestChanged(String::from("/edited"));
         check_folders_given_to_a_hook(&["clip.mp4"], vec![Message::Destination(edited)]).await;
+    }
+
+    /// A photo and a video that exist, with `kind` alone tagged and failed once.
+    fn tag_one_of_two(state: &mut Ferrocull, dir: &Path, kind: FileCategory) {
+        for (name, media_type) in [
+            ("photo.cr3", FileCategory::Raw),
+            ("clip.mp4", FileCategory::Video),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, name).unwrap();
+            let file = Item {
+                path: path.clone(),
+                media_type,
+                ..item(CaptureSettings::default())
+            };
+            let idx = state.media.insert(file, &state.config.params());
+            if media_type == kind {
+                state.selected.insert(idx);
+                state.last_ingest_failures = vec![FailureInfo {
+                    source: path,
+                    error: String::from("error"),
+                    rendered_dest: None,
+                }];
+            }
+        }
+    }
+
+    #[test]
+    fn an_ingest_does_not_start_without_the_full_path_of_its_destination() {
+        for (kind, name) in [
+            (FileCategory::Raw, "Photos"),
+            (FileCategory::Video, "Videos"),
+        ] {
+            for dest in ["", "Pictures", "~name/x"] {
+                for press in [
+                    destination::Message::StartIngest,
+                    destination::Message::RetryFailedIngest,
+                ] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let mut state = app(&dir);
+                    tag_one_of_two(&mut state, dir.path(), kind);
+                    let full = dir.path().display().to_string();
+                    (state.photos_dest, state.videos_dest) = if kind == FileCategory::Video {
+                        (full, dest.to_owned())
+                    } else {
+                        (dest.to_owned(), full)
+                    };
+
+                    let task = dispatch(&mut state, Message::Destination(press.clone()));
+
+                    let case = format!("{press:?} with {name} at {dest:?}");
+                    assert_eq!(task.units(), 0, "{case} started");
+                    assert!(state.ingest_progress.is_none(), "{case} started");
+                    assert_eq!(state.failures_to_retry().count(), 1, "{case}");
+                    let Some(StatusMessage::Error(reason)) = &state.status_message else {
+                        panic!("{case} said nothing");
+                    };
+                    assert!(reason.contains(name), "{case}: {reason}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_leading_tilde_is_the_home_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let full = home.join("full");
+        for (typed, expected) in [
+            ("~", home),
+            ("~/x", &home.join("x")),
+            ("~name/x", Path::new("~name/x")),
+            ("", Path::new("")),
+            ("x/~", Path::new("x/~")),
+            (full.to_str().unwrap(), &full),
+        ] {
+            assert_eq!(resolve_destination(typed, Some(home)), expected);
+        }
+        let unknown_home = resolve_destination("~/x", None);
+        assert!(!unknown_home.is_absolute(), "{}", unknown_home.display());
+    }
+
+    #[test]
+    fn an_ingest_copies_to_the_resolved_destinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.photos_dest = String::from("~/photos");
+        state.videos_dest = String::from("~/videos");
+
+        let job = state.ingest_job(Vec::new(), Some(dir.path()));
+
+        assert_eq!(job.dest_base, dir.path().join("photos"));
+        assert_eq!(job.videos_dest, dir.path().join("videos"));
+    }
+
+    #[test]
+    fn an_ingest_into_the_home_folder_starts() {
+        for kind in [FileCategory::Raw, FileCategory::Video] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            tag_one_of_two(&mut state, dir.path(), kind);
+            state.photos_dest = String::from("~/x");
+            state.videos_dest = String::from("~/x");
+
+            // Dropping the task copies nothing into the real home folder.
+            let start = Message::Destination(destination::Message::StartIngest);
+            drop(dispatch(&mut state, start));
+
+            assert!(state.ingest_progress.is_some(), "{kind:?} did not start");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ingest_needs_only_the_destination_its_files_go_to() {
+        for (kind, name) in [
+            (FileCategory::Raw, "photo.cr3"),
+            (FileCategory::Video, "clip.mp4"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            tag_one_of_two(&mut state, dir.path(), kind);
+            let new = dir.path().join("not").join("there yet");
+            let full = new.display().to_string();
+            (state.photos_dest, state.videos_dest) = if kind == FileCategory::Video {
+                (String::new(), full)
+            } else {
+                (full, String::new())
+            };
+            state.photo_pattern = String::from("{filename}.{ext}");
+            state.video_pattern = String::from("{filename}.{ext}");
+
+            let start = Message::Destination(destination::Message::StartIngest);
+            let running = dispatch(&mut state, start);
+            finish(&mut state, running).await;
+
+            assert!(new.join(name).exists(), "{name} was not ingested");
+        }
     }
 
     /// Two quick clicks both arrive before the view takes the button's press away.

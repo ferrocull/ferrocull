@@ -739,16 +739,23 @@ fn ingest_panel(state: &Ferrocull) -> Element<'_, Message> {
 fn ingest_footer(state: &Ferrocull) -> Element<'_, Message> {
     let tagged = state.selected.len();
     let is_running = state.ingest_progress.is_some();
-    let start = (tagged > 0 && !is_running)
+    let missing = state
+        .missing_destination(state.selected.iter().copied())
+        .filter(|_| !is_running);
+    let start = (tagged > 0 && !is_running && missing.is_none())
         .then_some(Message::Destination(destination_msg::Message::StartIngest));
     let backups = backup_note(state);
     column![
         backups.map(kit::note),
         views::delete::delete_panel(state.delete_after_ingest, is_running)
             .map(Message::Destination),
-        kit::primary(ingest_label(tagged, state.delete_after_ingest, is_running))
-            .width(Fill)
-            .on_press_maybe(start),
+        kit::primary(missing.unwrap_or_else(|| ingest_label(
+            tagged,
+            state.delete_after_ingest,
+            is_running
+        )))
+        .width(Fill)
+        .on_press_maybe(start),
     ]
     .spacing(spacing::SM)
     .into()
