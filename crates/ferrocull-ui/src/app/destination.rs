@@ -87,8 +87,8 @@ pub(super) fn update(state: &mut Ferrocull, msg: destination::Message) -> Task<M
                 Message::Destination(destination::Message::BackupDestPicked(opt))
             });
         }
-        destination::Message::RemoveBackup(idx) => {
-            state.backup_destinations.remove(idx);
+        destination::Message::RemoveBackup(path) => {
+            state.backup_destinations.retain(|backup| *backup != path);
             state.persist_settings();
         }
         destination::Message::BackupDestPicked(Some(path)) => state.handle_backup_picked(path),
@@ -477,7 +477,7 @@ impl Ferrocull {
                 .map(|s| s.destination.clone())
                 .collect(),
         };
-        let enabled_hooks: Vec<_> = self.hooks.iter().filter(|h| h.enabled).cloned().collect();
+        let enabled_hooks: Vec<_> = self.hooks.values().filter(|h| h.enabled).cloned().collect();
 
         Task::perform(
             tokio::task::spawn_blocking(move || {
@@ -518,6 +518,7 @@ mod tests {
         ingest::{Error, Failure, Success},
         media::{CaptureSettings, CaptureTime},
     };
+    use iced::Size;
     use jiff::Timestamp;
 
     use super::{
@@ -527,7 +528,9 @@ mod tests {
     };
     use crate::{
         app::window::backup_note,
-        messages::{destination, filters, grid},
+        headless,
+        messages::{destination, filters, grid, profile},
+        views::backup::backup_panel,
     };
 
     /// The reason names the side that failed: a pulled card and a full disk are
@@ -584,6 +587,58 @@ mod tests {
         assert_eq!(reason.lines().count(), 1, "{reason}");
     }
 
+    #[test]
+    fn two_clicks_on_one_remove_button_remove_one_backup() {
+        for clicked in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = app(&dir);
+            for name in ["/a", "/b", "/c"] {
+                let picked = destination::Message::BackupDestPicked(Some(PathBuf::from(name)));
+                drop(dispatch(&mut state, Message::Destination(picked)));
+            }
+            let button = backup_removes(&state).swap_remove(clicked);
+            let mut left = state.backup_destinations.clone();
+            left.remove(clicked);
+
+            drop(dispatch(&mut state, Message::Destination(button.clone())));
+            drop(dispatch(&mut state, Message::Destination(button)));
+
+            let saved = state.metadata.settings().ingest.backup_destinations;
+            assert_eq!(saved, left, "row {clicked}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_backup_leaves_those_of_a_profile_loaded_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let other = vec![PathBuf::from("/x"), PathBuf::from("/y")];
+        state.backup_destinations.clone_from(&other);
+        for message in [
+            profile::Message::NameChanged("other".to_owned()),
+            profile::Message::SaveRequested,
+        ] {
+            drop(dispatch(&mut state, Message::Profile(message)));
+        }
+        state.backup_destinations = vec![PathBuf::from("/a")];
+        let button = backup_removes(&state).swap_remove(0);
+
+        let loaded = profile::Message::ProfileSelected("other".to_owned());
+        drop(dispatch(&mut state, Message::Profile(loaded)));
+        drop(dispatch(&mut state, Message::Destination(button)));
+
+        assert_eq!(state.backup_destinations, other);
+    }
+
+    /// The remove buttons, as the panel shows them now.
+    fn backup_removes(state: &Ferrocull) -> Vec<destination::Message> {
+        let panel = || backup_panel(&state.backup_destinations);
+        let size = Size::new(300.0, 200.0);
+        let mut messages = headless::press_down(&headless::renderer(), panel, size, 270.0);
+        messages.retain(|message| matches!(message, destination::Message::RemoveBackup(_)));
+        messages
+    }
+
     /// An ingest keeps the backup list it started with, so an edit made while
     /// it runs is for the next one.
     #[test]
@@ -596,7 +651,10 @@ mod tests {
             let path = Some(dir.path().join(name));
             Message::Destination(destination::Message::BackupDestPicked(path))
         };
-        let removed = || Message::Destination(destination::Message::RemoveBackup(0));
+        let removed = || {
+            let path = dir.path().join("first");
+            Message::Destination(destination::Message::RemoveBackup(path))
+        };
         let start = || Message::Destination(destination::Message::StartIngest);
         let complete = || Message::IngestComplete(results_to_ingest_result(Vec::new()));
         let photo = Item {

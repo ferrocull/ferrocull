@@ -16,6 +16,10 @@ use crate::messages::{Message, sources};
 pub(super) fn update(state: &mut Ferrocull, msg: sources::Message) -> Task<Message> {
     match msg {
         sources::Message::SourceToggled(path) => {
+            // A card can go between the drawing of its row and a click on it.
+            if !state.sources.iter().any(|source| source.path() == path) {
+                return Task::none();
+            }
             let newly_selected = !state.config.selected_sources.contains(&path);
             let scan_path = path.clone();
             toggle_set(&mut state.config.selected_sources, path);
@@ -314,6 +318,7 @@ mod tests {
         media::{CullingState, Item},
         xmp::{self, Metadata},
     };
+    use ferrocull_devices::{Filesystem, Source, StorageDevice};
     use iced::futures::StreamExt;
 
     use super::super::{
@@ -380,6 +385,38 @@ mod tests {
         arrive(&mut state, frame, None);
 
         assert!(state.media.item(3).is_ingested);
+    }
+
+    #[tokio::test]
+    async fn a_click_on_a_source_that_has_gone_selects_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let mount_point = dir.path().join("card");
+        let device_path = PathBuf::from("/dev/card");
+        let card = StorageDevice {
+            name: "card".to_owned(),
+            device_path: device_path.clone(),
+            filesystem: Filesystem::Mounted(mount_point.clone()),
+            total_bytes: None,
+            used_bytes: None,
+            #[cfg(target_os = "linux")]
+            object_path: String::new(),
+        };
+        let click = Message::Sources(sources::Message::SourceToggled(mount_point.clone()));
+        let unmounted = Message::UnmountResult(device_path, Ok(()));
+        let pulled = Message::SourcesRefreshed(Ok(Vec::new()));
+
+        for gone in [unmounted, pulled] {
+            state.sources = vec![Source::Storage(card.clone())];
+            drop(update(&mut state, gone));
+            drop(update(&mut state, click.clone()));
+            assert!(!state.config.selected_sources.contains(&mount_point));
+            assert_eq!(state.scan_jobs_in_flight, 0, "a scan of no source");
+        }
+
+        state.sources = vec![Source::Storage(card)];
+        drop(update(&mut state, click));
+        assert_eq!(state.scan_jobs_in_flight, 1, "a source still there");
     }
 
     #[tokio::test]

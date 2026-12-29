@@ -15,12 +15,12 @@ pub(crate) fn backup_panel(destinations: &[PathBuf]) -> Element<'static, Message
     let list: Element<'static, Message> = if destinations.is_empty() {
         kit::note("No backup destinations configured").into()
     } else {
-        let rows = destinations.iter().enumerate().map(|(idx, path)| {
+        let rows = destinations.iter().map(|path| {
             row![
                 kit::body(path.display().to_string())
                     .width(Fill)
                     .wrapping(text::Wrapping::WordOrGlyph),
-                kit::remove(Message::RemoveBackup(idx)),
+                kit::remove(Message::RemoveBackup(path.clone())),
             ]
             .spacing(spacing::XS)
             .align_y(iced::Alignment::Center)

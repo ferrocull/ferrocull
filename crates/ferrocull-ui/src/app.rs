@@ -12,7 +12,7 @@ mod sources;
 mod window;
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -39,6 +39,7 @@ use crate::{
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
     messages::{
         Message, Panel, Popover, ScanEvent, Section, compare as compare_msg, grid as grid_msg,
+        profile::HookId,
     },
     motion::{self, Reveal},
     undo, views,
@@ -341,7 +342,9 @@ struct Ferrocull {
     profiles: Vec<NamedProfile>,
     current_profile: Option<String>,
     profile_name_input: String,
-    hooks: Vec<Hook>,
+    /// In the order they were added, which is the order they run in.
+    hooks: BTreeMap<HookId, Hook>,
+    next_hook_id: HookId,
     delete_after_ingest: bool,
     /// The seam for culling metadata (rating, color label) and ingest history.
     /// Sync reads and writes are acceptable: `SQLite` WAL writes are sub-ms for
@@ -533,7 +536,8 @@ impl Ferrocull {
             profiles,
             current_profile: None,
             profile_name_input: String::new(),
-            hooks: settings.post_ingest_hooks,
+            next_hook_id: HookId(settings.post_ingest_hooks.len()),
+            hooks: (0..).map(HookId).zip(settings.post_ingest_hooks).collect(),
             delete_after_ingest: settings.delete_after_ingest,
             metadata,
             sections: SectionState::with_defaults(),
@@ -746,7 +750,7 @@ impl Ferrocull {
                 video_pattern: self.video_pattern.clone(),
                 backup_destinations: self.backup_destinations.clone(),
             },
-            post_ingest_hooks: self.hooks.clone(),
+            post_ingest_hooks: self.hooks.values().cloned().collect(),
             delete_after_ingest: self.delete_after_ingest,
             preferences: Preferences {
                 theme: self.theme_preference,
