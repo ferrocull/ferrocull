@@ -479,7 +479,7 @@ mod tests {
         [ViewMode::Grid, preview(0), compare(compare::Pane::Select)]
     }
 
-    /// The messages a key press publishes, in order.
+    /// The messages a key press means, in order.
     fn press(state: &mut Ferrocull, press: &Press) -> Vec<String> {
         state
             .handle_key_press(&press.key, &press.modified_key, press.modifiers)
@@ -512,11 +512,11 @@ mod tests {
             .flat_map(move |held| either(Modifiers::LOGO).map(|m| held | m))
     }
 
-    /// The modifiers a key is bound with, and the messages each publishes.
+    /// The modifiers a key is bound with, and the messages each means.
     type Bound<'a> = &'a [(Modifiers, &'a [&'a str])];
 
-    /// Each key pressed with every set of modifiers: the listed ones publish
-    /// their messages, all others publish nothing.
+    /// Each key pressed with every set of modifiers: the listed ones mean
+    /// their messages, all others mean nothing.
     #[track_caller]
     fn assert_bound_only<const N: usize>(state: &mut Ferrocull, keys: [(Press, Bound); N]) {
         for (key, bound) in keys {
@@ -1366,6 +1366,49 @@ mod tests {
             let keys = [right(), mark(), undo(), redo()];
             assert_marks_together(ViewMode::Grid, &keys, &[expected]).await;
         }
+    }
+
+    /// What handling `key` alone leaves for iced to run.
+    async fn actions_of(state: &mut Ferrocull, key: &Press) -> Vec<iced_runtime::Action<Message>> {
+        match iced_runtime::task::into_stream(update(state, pressed(key))) {
+            Some(actions) => actions.collect().await,
+            None => Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_still_loads_the_preview_it_moves_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.view_mode = preview(0);
+        let moved_to = state.media.item(1).path.clone();
+        let actions = actions_of(&mut state, &named(Named::ArrowRight)).await;
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                iced_runtime::Action::Output(Message::PreviewLoaded(_, path, _))
+                    if *path == moved_to
+            )),
+            "no load of {moved_to:?} in {actions:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_still_scrolls_to_the_card_it_moves_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        // One column, and room for less than one card.
+        state.grid_area_width = Some(1.0);
+        state.grid_viewport_height = 1.0;
+        let actions = actions_of(&mut state, &named(Named::End)).await;
+        assert_eq!(state.focused_index, Some(2));
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, iced_runtime::Action::Widget(_))),
+            "no scroll in {actions:?}"
+        );
     }
 
     #[test]
