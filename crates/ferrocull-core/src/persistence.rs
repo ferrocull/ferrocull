@@ -82,6 +82,8 @@ impl std::fmt::Display for ThemePreference {
 #[serde(default)]
 pub struct Preferences {
     pub theme: ThemePreference,
+    /// Panels and dialogs appear at once instead of sliding or fading in.
+    pub reduce_motion: bool,
     /// Grid thumbnail resolution in pixels (longest edge).
     pub thumbnail_resolution: u32,
     /// Cache root holding the `thumbnails/` and `previews/` namespaces. `None`
@@ -96,6 +98,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: ThemePreference::default(),
+            reduce_motion: false,
             thumbnail_resolution: DEFAULT_THUMBNAIL_RESOLUTION,
             cache_dir: None,
         }

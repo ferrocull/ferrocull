@@ -1,57 +1,34 @@
 use std::path::PathBuf;
 
 use iced::{
-    Element, Fill, Length,
-    widget::{Space, button, column, container, row, scrollable, text},
+    Element, Fill,
+    widget::{column, row, text},
 };
 
-use crate::{messages::destination::Message, styles, theme::spacing};
+use crate::{
+    kit,
+    messages::destination::Message,
+    theme::{Surface, spacing},
+};
 
 pub(crate) fn backup_panel(destinations: &[PathBuf]) -> Element<'static, Message> {
-    let header = text("Backup Destinations").size(13);
-
-    let mut content = column![header].spacing(spacing::SM);
-
-    if destinations.is_empty() {
-        let palette = crate::theme::palette();
-        content = content.push(
-            text("No backup destinations configured")
-                .size(11)
-                .color(palette.background.strong.text),
-        );
+    let list: Element<'static, Message> = if destinations.is_empty() {
+        kit::note("No backup destinations configured").into()
     } else {
-        let items: Vec<Element<'static, Message>> = destinations
-            .iter()
-            .enumerate()
-            .map(|(idx, path)| {
-                row![
-                    text(path.display().to_string()).size(11).width(Fill),
-                    button(text("X").size(11))
-                        .on_press(Message::RemoveBackup(idx))
-                        .padding([2, 6])
-                        .style(button::danger),
-                ]
-                .spacing(spacing::XS)
-                .align_y(iced::Alignment::Center)
-                .into()
-            })
-            .collect();
+        let rows = destinations.iter().enumerate().map(|(idx, path)| {
+            row![
+                kit::body(path.display().to_string())
+                    .width(Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                kit::remove(Message::RemoveBackup(idx)),
+            ]
+            .spacing(spacing::XS)
+            .align_y(iced::Alignment::Center)
+            .into()
+        });
+        kit::capped_scroll(column(rows).spacing(spacing::XS), 120.0).into()
+    };
 
-        let list = column(items).spacing(spacing::XS);
-        let scroll = container(scrollable(list).height(Length::Shrink))
-            .max_height(120)
-            .width(Fill);
-
-        content = content.push(scroll);
-    }
-
-    content
-        .push(Space::new().height(spacing::XS))
-        .push(
-            button(text("Add Backup...").size(11))
-                .on_press(Message::AddBackupClicked)
-                .padding([4, 8])
-                .style(styles::primary_button),
-        )
-        .into()
+    let add = kit::button("Add Backup\u{2026}", Surface::Sheet).on_press(Message::AddBackupClicked);
+    kit::inset(column![list, add].spacing(spacing::SM)).into()
 }

@@ -8,13 +8,10 @@
 use std::path::PathBuf;
 
 use ferrocull_core::ColorLabel;
-use iced::{
-    Task,
-    keyboard::{Key, Modifiers, key::Named},
-};
+use iced::keyboard::{Key, Modifiers, key::Named};
 
 use super::{Ferrocull, Modal, ViewMode};
-use crate::messages::{Message, compare, grid, preview, settings};
+use crate::messages::{Message, Panel, compare, grid, preview, settings};
 
 const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.union(Modifiers::SHIFT);
 
@@ -42,7 +39,7 @@ impl Ferrocull {
         key: &Key,
         modified_key: &Key,
         modifiers: Modifiers,
-    ) -> Task<Message> {
+    ) -> Vec<Message> {
         // A modal swallows every global shortcut so grid/rating keys can't fire
         // behind the scrim. Esc dismisses any modal; the shortcut overlay also
         // closes on the keys that toggle it.
@@ -59,22 +56,32 @@ impl Ferrocull {
             if closes {
                 self.modal = None;
             }
-            return Task::none();
+            return Vec::new();
+        }
+
+        // An open menu holds the keyboard too: it covers cards, and a mark must
+        // not land on a frame it hides.
+        if self.popover.is_some() {
+            return if matches!(key, Key::Named(Named::Escape)) {
+                vec![Message::PopoverDismissed]
+            } else {
+                Vec::new()
+            };
         }
 
         if toggles_shortcuts(key, modified_key, modifiers, SYSTEM_HELP) {
-            return Task::done(Message::ToggleShortcuts);
+            return vec![Message::ToggleShortcuts];
         }
 
         let key = keypad_digit(key, modified_key, modifiers).unwrap_or(key);
         match key {
             Key::Named(named) => self.handle_named_key(*named, modifiers),
             Key::Character(c) => self.handle_character_key(key, c, modified_key, modifiers),
-            Key::Unidentified => Task::none(),
+            Key::Unidentified => Vec::new(),
         }
     }
 
-    fn handle_named_key(&mut self, key: Named, modifiers: Modifiers) -> Task<Message> {
+    fn handle_named_key(&mut self, key: Named, modifiers: Modifiers) -> Vec<Message> {
         let message = match (&self.view_mode, modifiers, key) {
             (ViewMode::Grid, Modifiers::SHIFT, Named::ArrowRight) => {
                 Message::Grid(grid::Message::ExtendFocus(grid::Direction::Right))
@@ -113,13 +120,13 @@ impl Ferrocull {
             (ViewMode::Grid, Modifiers::NONE | Modifiers::SHIFT, Named::Space)
             | (ViewMode::Grid, Modifiers::NONE, Named::Enter) => {
                 let Some(idx) = self.focused_index else {
-                    return Task::none();
+                    return Vec::new();
                 };
                 Message::Grid(grid::Message::OpenPreview(idx))
             }
             (ViewMode::Grid, _, Named::Escape) => {
                 self.focused_index = None;
-                return Task::none();
+                return Vec::new();
             }
 
             (ViewMode::Preview(_), Modifiers::NONE, Named::ArrowRight | Named::ArrowDown) => {
@@ -147,9 +154,9 @@ impl Ferrocull {
             }
             (ViewMode::Compare(_), _, Named::Escape) => Message::Compare(compare::Message::Exit),
 
-            _ => return Task::none(),
+            _ => return Vec::new(),
         };
-        Task::done(message)
+        vec![message]
     }
 
     fn handle_character_key(
@@ -158,9 +165,9 @@ impl Ferrocull {
         c: &str,
         modified_key: &Key,
         modifiers: Modifiers,
-    ) -> Task<Message> {
+    ) -> Vec<Message> {
         let Some(letter) = c.chars().next().map(|ch| ch.to_ascii_lowercase()) else {
-            return Task::none();
+            return Vec::new();
         };
         let typed = match modified_key {
             Key::Character(m) => m.chars().next(),
@@ -219,15 +226,20 @@ impl Ferrocull {
         let types_its_letter = cfg!(target_os = "macos")
             || typed.and_then(|ch| ch.to_lowercase().next()) == Some(letter);
         if !types_its_letter {
-            return Task::none();
+            return Vec::new();
         }
         match modifiers {
             Modifiers::NONE => self.handle_unmodified_char(letter),
+            // Photo Mechanic's Ingest. The full-screen views cover the panel.
+            Modifiers::COMMAND if letter == 'g' => match self.view_mode {
+                ViewMode::Grid => vec![Message::TogglePanel(Panel::Right)],
+                ViewMode::Compare(_) | ViewMode::Preview(_) => Vec::new(),
+            },
             _ => handle_command_chord(letter, modifiers),
         }
     }
 
-    fn handle_unmodified_char(&self, letter: char) -> Task<Message> {
+    fn handle_unmodified_char(&self, letter: char) -> Vec<Message> {
         let message = match (&self.view_mode, letter) {
             // T: tag toggle (selection toggle, Photo Mechanic convention)
             (_, 't') => return self.action_on_target(grid::Message::FileTagToggled, false),
@@ -242,7 +254,7 @@ impl Ferrocull {
             }
             (ViewMode::Compare(_), 'o') => Message::Compare(compare::Message::Exit),
             (ViewMode::Compare(_), 'g') => Message::Compare(compare::Message::Promote),
-            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleLockScroll),
+            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleSyncZoom),
             (ViewMode::Compare(_), 'z') => Message::Compare(compare::Message::ResetZoom),
             (ViewMode::Preview(_), 'z') => Message::Preview(preview::Message::ResetZoom),
             // I: Photo Mechanic's Info binding, here the info strip.
@@ -253,9 +265,9 @@ impl Ferrocull {
             (ViewMode::Preview(_), 'b') => Message::Preview(preview::Message::ToggleBurst),
             (ViewMode::Grid, 'b') => Message::Grid(grid::Message::ToggleFocusedBurst),
 
-            _ => return Task::none(),
+            _ => return Vec::new(),
         };
-        Task::done(message)
+        vec![message]
     }
 
     /// The frame rating, labelling, tagging and rejecting act on: the one a
@@ -276,11 +288,11 @@ impl Ferrocull {
         &self,
         make_msg: impl FnOnce(PathBuf) -> grid::Message,
         advance: bool,
-    ) -> Task<Message> {
+    ) -> Vec<Message> {
         let Some(idx) = self.target_index() else {
-            return Task::none();
+            return Vec::new();
         };
-        let action = Task::done(Message::Grid(make_msg(self.media.item(idx).path.clone())));
+        let action = Message::Grid(make_msg(self.media.item(idx).path.clone()));
 
         if advance && let Some(next_idx) = self.adjacent_index(idx, true) {
             let advance_msg = match self.view_mode {
@@ -290,9 +302,9 @@ impl Ferrocull {
                 ViewMode::Preview(_) => Message::Preview(preview::Message::NavigateTo(next_idx)),
                 ViewMode::Grid => Message::Grid(grid::Message::FocusOn(next_idx)),
             };
-            Task::batch([action, Task::done(advance_msg)])
+            vec![action, advance_msg]
         } else {
-            action
+            vec![action]
         }
     }
 }
@@ -359,30 +371,35 @@ fn chord_beyond_typing(
 }
 
 /// Cmd (Mac) / Ctrl (Win/Linux) chords, the same in every view mode.
-fn handle_command_chord(letter: char, modifiers: Modifiers) -> Task<Message> {
+fn handle_command_chord(letter: char, modifiers: Modifiers) -> Vec<Message> {
     let message = match (modifiers, letter) {
         (Modifiers::COMMAND, 'a') => Message::Grid(grid::Message::TagAll),
         (Modifiers::COMMAND, 'd') => Message::Grid(grid::Message::UntagAll),
         (Modifiers::COMMAND, 'z') => Message::Grid(grid::Message::Undo),
         (COMMAND_SHIFT, 'z') | (Modifiers::COMMAND, 'y') => Message::Grid(grid::Message::Redo),
         (Modifiers::COMMAND, ',') => Message::Settings(settings::Message::Open),
-        _ => return Task::none(),
+        _ => return Vec::new(),
     };
-    Task::done(message)
+    vec![message]
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use iced::{
-        futures::{StreamExt, executor::block_on},
+        futures::StreamExt,
         keyboard::{Key, Modifiers, key::Named},
     };
 
     use super::super::{
-        CompareState, Ferrocull, Modal, PreviewState, SettingsState, ViewMode, tests::app,
+        CompareState, Ferrocull, Modal, PreviewState, SettingsState, ViewMode, tests::app, update,
     };
     use super::{chord_beyond_typing, toggles_shortcuts};
-    use crate::{messages::compare, widgets::ViewState};
+    use crate::{
+        messages::{Message, Popover, compare},
+        widgets::ViewState,
+    };
 
     /// A key as iced reports it: the key without modifiers, the key the
     /// modifiers turned it into, and the modifiers held.
@@ -451,7 +468,7 @@ mod tests {
             select_index: 0,
             candidate_index: 1,
             active_pane,
-            lock_scroll: true,
+            sync_zoom: true,
             select_view_state: ViewState::new(),
             candidate_view_state: ViewState::new(),
             layout: compare::Layout::Horizontal,
@@ -462,20 +479,13 @@ mod tests {
         [ViewMode::Grid, preview(0), compare(compare::Pane::Select)]
     }
 
-    /// The messages a key press publishes, in order.
+    /// The messages a key press means, in order.
     fn press(state: &mut Ferrocull, press: &Press) -> Vec<String> {
-        let task = state.handle_key_press(&press.key, &press.modified_key, press.modifiers);
-        let Some(stream) = iced_runtime::task::into_stream(task) else {
-            return Vec::new();
-        };
-        block_on(
-            stream
-                .map(|action| match action {
-                    iced_runtime::Action::Output(message) => format!("{message:?}"),
-                    other => panic!("key press ran {other:?}"),
-                })
-                .collect(),
-        )
+        state
+            .handle_key_press(&press.key, &press.modified_key, press.modifiers)
+            .iter()
+            .map(|message| format!("{message:?}"))
+            .collect()
     }
 
     #[track_caller]
@@ -502,11 +512,11 @@ mod tests {
             .flat_map(move |held| either(Modifiers::LOGO).map(|m| held | m))
     }
 
-    /// The modifiers a key is bound with, and the messages each publishes.
+    /// The modifiers a key is bound with, and the messages each means.
     type Bound<'a> = &'a [(Modifiers, &'a [&'a str])];
 
-    /// Each key pressed with every set of modifiers: the listed ones publish
-    /// their messages, all others publish nothing.
+    /// Each key pressed with every set of modifiers: the listed ones mean
+    /// their messages, all others mean nothing.
     #[track_caller]
     fn assert_bound_only<const N: usize>(state: &mut Ferrocull, keys: [(Press, Bound); N]) {
         for (key, bound) in keys {
@@ -639,6 +649,16 @@ mod tests {
             &mut state,
             [(named(Named::Tab), &["Compare(ActivePaneChanged(Select))"])],
         );
+    }
+
+    #[test]
+    fn the_ingest_key_opens_its_panel_in_the_grid_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let ingest = || character("g").holding(Modifiers::COMMAND);
+        assert_presses(&mut state, [(ingest(), &["TogglePanel(Right)"])]);
+        state.view_mode = preview(0);
+        assert_presses(&mut state, [(ingest(), &[])]);
     }
 
     #[test]
@@ -1017,7 +1037,10 @@ mod tests {
         for view_mode in every_view() {
             state.view_mode = view_mode;
             for letter in ["t", "x", "h", "v", "b", "i", "o", "g", "l"] {
-                for held in all_modifiers().filter(|held| *held != Modifiers::NONE) {
+                // Ctrl+G is a shortcut of its own: Photo Mechanic's Ingest.
+                let is_bound =
+                    |held| held == Modifiers::NONE || (letter == "g" && held == Modifiers::COMMAND);
+                for held in all_modifiers().filter(|held| !is_bound(*held)) {
                     assert_presses(&mut state, [(character(letter).holding(held), &[])]);
                 }
             }
@@ -1210,6 +1233,184 @@ mod tests {
         }
     }
 
+    fn pressed(key: &Press) -> Message {
+        Message::KeyPressed {
+            key: key.key.clone(),
+            modified_key: key.modified_key.clone(),
+            modifiers: key.modifiers,
+        }
+    }
+
+    /// Handles `messages` as iced does when they arrive together: all of them
+    /// first, then those they queued.
+    async fn handle_together(state: &mut Ferrocull, messages: Vec<Message>) {
+        let mut handle = |message| iced_runtime::task::into_stream(update(state, message));
+        let mut queued: VecDeque<_> = messages.into_iter().filter_map(&mut handle).collect();
+        while let Some(mut actions) = queued.pop_front() {
+            while let Some(action) = actions.next().await {
+                if let iced_runtime::Action::Output(message) = action {
+                    queued.extend(handle(message));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_scan_does_not_undo_a_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let right = pressed(&named(Named::ArrowRight));
+        let tag = pressed(&character("t"));
+        handle_together(&mut state, vec![Message::ThumbnailsComplete, right, tag]).await;
+        assert_eq!(state.focused_index, Some(1));
+        assert_eq!(marks(&state), ["b tagged"]);
+    }
+
+    fn marks(state: &Ferrocull) -> Vec<String> {
+        (0..3)
+            .flat_map(|idx| {
+                let item = state.media.item(idx);
+                let tag = state.selected.contains(&idx).then(|| "tagged".to_owned());
+                let rating = (item.rating != 0).then(|| item.rating.to_string());
+                let label = item.color_label.map(|label| format!("{label:?}"));
+                let name = state.display_name(idx);
+                [tag, rating, label]
+                    .into_iter()
+                    .flatten()
+                    .map(move |mark| format!("{name} {mark}"))
+            })
+            .collect()
+    }
+
+    async fn assert_marks_together(view_mode: ViewMode, keys: &[Press], expected: &[&str]) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        state.view_mode = view_mode;
+        handle_together(&mut state, keys.iter().map(pressed).collect()).await;
+        let names: Vec<_> = keys.iter().map(|key| &key.key).collect();
+        assert_eq!(marks(&state), expected, "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn keys_pressed_together_mark_the_photograph_moved_to() {
+        let right = || named(Named::ArrowRight);
+        let tag = || character("t");
+        let label = || character("1").holding(Modifiers::COMMAND);
+        for view_mode in [|| ViewMode::Grid, || preview(0)] {
+            let check = async |keys: &[Press], expected: &[&str]| {
+                assert_marks_together(view_mode(), keys, expected).await;
+            };
+            check(&[right(), tag()], &["b tagged"]).await;
+            check(&[right(), character("+")], &["b tagged"]).await;
+            check(&[right(), character("3")], &["b 3"]).await;
+            check(&[right(), label()], &["b Red"]).await;
+            check(&[right(), character("x")], &["b -1"]).await;
+            check(&[right(), right(), tag()], &["c tagged"]).await;
+            check(&[tag(), right(), tag()], &["a tagged", "b tagged"]).await;
+            // A rating and a reject advance on their own.
+            check(&[character("3"), tag()], &["a 3", "b tagged"]).await;
+            check(&[character("x"), character("4")], &["a -1", "b 4"]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn keys_pressed_together_mark_the_compare_pane_moved_to() {
+        let right = || named(Named::ArrowRight);
+        let tab = || named(Named::Tab);
+        let tag = || character("t");
+        let label = || character("1").holding(Modifiers::COMMAND);
+        let candidate = async |keys: &[Press], expected: &[&str]| {
+            assert_marks_together(compare(compare::Pane::Candidate), keys, expected).await;
+        };
+        candidate(&[right(), tag()], &["c tagged"]).await;
+        candidate(&[right(), character("3")], &["c 3"]).await;
+        candidate(&[right(), label()], &["c Red"]).await;
+        candidate(&[right(), character("x")], &["c -1"]).await;
+        candidate(&[tag(), right(), tag()], &["b tagged", "c tagged"]).await;
+        candidate(&[character("3"), tag()], &["b 3", "c tagged"]).await;
+        candidate(&[tab(), tag()], &["a tagged"]).await;
+
+        let select = compare(compare::Pane::Select);
+        assert_marks_together(select, &[tab(), right(), tag()], &["c tagged"]).await;
+    }
+
+    #[tokio::test]
+    async fn keys_pressed_together_follow_a_change_of_view() {
+        let right = || named(Named::ArrowRight);
+        let space = || named(Named::Space);
+        let escape = || named(Named::Escape);
+        let tag = || character("t");
+        let settings = || character(",").holding(Modifiers::COMMAND);
+        let grid = async |keys: &[Press], expected: &[&str]| {
+            assert_marks_together(ViewMode::Grid, keys, expected).await;
+        };
+        grid(&[space(), right(), tag()], &["b tagged"]).await;
+        grid(&[right(), space(), tag()], &["b tagged"]).await;
+        grid(&[character("h"), named(Named::Tab), tag()], &["b tagged"]).await;
+        // Settings hold the keyboard until they close.
+        grid(&[settings(), tag()], &[]).await;
+        grid(&[settings(), escape(), right(), tag()], &["b tagged"]).await;
+
+        assert_marks_together(preview(0), &[right(), escape(), tag()], &["b tagged"]).await;
+    }
+
+    #[tokio::test]
+    async fn undo_and_redo_act_on_the_photograph_a_mark_landed_on() {
+        let right = || named(Named::ArrowRight);
+        let undo = || character("z").holding(Modifiers::COMMAND);
+        let redo = || character("y").holding(Modifiers::COMMAND);
+        for (mark, expected) in [("t", "b tagged"), ("3", "b 3"), ("x", "b -1")] {
+            let mark = || character(mark);
+            assert_marks_together(ViewMode::Grid, &[right(), mark(), undo()], &[]).await;
+            let keys = [right(), mark(), undo(), redo()];
+            assert_marks_together(ViewMode::Grid, &keys, &[expected]).await;
+        }
+    }
+
+    /// What handling `key` alone leaves for iced to run.
+    async fn actions_of(state: &mut Ferrocull, key: &Press) -> Vec<iced_runtime::Action<Message>> {
+        match iced_runtime::task::into_stream(update(state, pressed(key))) {
+            Some(actions) => actions.collect().await,
+            None => Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_still_loads_the_preview_it_moves_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.view_mode = preview(0);
+        let moved_to = state.media.item(1).path.clone();
+        let actions = actions_of(&mut state, &named(Named::ArrowRight)).await;
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                iced_runtime::Action::Output(Message::PreviewLoaded(_, path, _))
+                    if *path == moved_to
+            )),
+            "no load of {moved_to:?} in {actions:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_still_scrolls_to_the_card_it_moves_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(0);
+        // One column, and room for less than one card.
+        state.grid_area_width = Some(1.0);
+        state.grid_viewport_height = 1.0;
+        let actions = actions_of(&mut state, &named(Named::End)).await;
+        assert_eq!(state.focused_index, Some(2));
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, iced_runtime::Action::Widget(_))),
+            "no scroll in {actions:?}"
+        );
+    }
+
     #[test]
     fn letters_follow_the_view_mode() {
         let dir = tempfile::tempdir().unwrap();
@@ -1253,12 +1454,34 @@ mod tests {
                 (character("v"), &["Compare(EnterVertical)"]),
                 (character("o"), &["Compare(Exit)"]),
                 (character("g"), &["Compare(Promote)"]),
-                (character("l"), &["Compare(ToggleLockScroll)"]),
+                (character("l"), &["Compare(ToggleSyncZoom)"]),
                 (character("z"), &["Compare(ResetZoom)"]),
                 (character("i"), &["ToggleInfoStrip"]),
                 (character("b"), &[]),
             ],
         );
+    }
+
+    #[test]
+    fn an_open_menu_swallows_every_key_but_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.focused_index = Some(1);
+        state.popover = Some(Popover::View);
+        assert_presses(
+            &mut state,
+            [
+                (character("3"), &[]),
+                (character("t"), &[]),
+                (character("x"), &[]),
+                (character("z").holding(Modifiers::COMMAND), &[]),
+                (named(Named::ArrowRight), &[]),
+                (named(Named::Enter), &[]),
+                (named(Named::F1), &[]),
+                (named(Named::Escape), &["PopoverDismissed"]),
+            ],
+        );
+        assert_eq!(state.focused_index, Some(1), "a key moved the focus");
     }
 
     #[test]

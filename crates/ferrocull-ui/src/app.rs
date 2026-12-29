@@ -7,14 +7,16 @@ mod keys;
 mod preview;
 mod profile;
 mod settings;
+mod shortcuts;
 mod sources;
+mod window;
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ferrocull_core::{
@@ -28,36 +30,26 @@ use ferrocull_core::{
 };
 use ferrocull_devices::{ScannedFile, Source};
 use iced::{
-    Color, Element, Fill, Function, Length, Subscription, Task, Theme,
+    Subscription, Task, Theme,
     keyboard::{self, Event as KeyboardEvent, Modifiers},
     task::sipper,
-    widget::{
-        Row, Space, button, center, column, container, mouse_area, opaque, progress_bar,
-        responsive, row, scrollable, stack, text, tooltip,
-    },
 };
 
 use crate::{
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
-    messages::{
-        Message, Panel, ScanEvent, Section, compare as compare_msg, destination as destination_msg,
-        filters as filters_msg, grid as grid_msg, settings as settings_msg,
-    },
-    styles,
-    theme::spacing,
-    undo,
-    views::{self, collapsible_section},
-    widgets::{Splitter, splitter},
+    messages::{Message, Panel, Popover, ScanEvent, Section, compare as compare_msg},
+    motion::{self, Reveal},
+    undo, views,
 };
 
-/// Transient status-bar message. Errors render in the danger color; action
+/// Transient status-bar message. Errors render in the error ink; action
 /// echoes (rating/label/tag/undo feedback) render in the normal text color.
 enum StatusMessage {
     Error(String),
     Echo(String),
 }
 
-/// Tracks which config panel sections are expanded (present = expanded).
+/// Tracks which ingest panel sections are expanded (present = expanded).
 #[derive(Debug, Clone)]
 struct SectionState(HashSet<Section>);
 
@@ -73,7 +65,11 @@ impl SectionState {
     }
 
     fn with_defaults() -> Self {
-        Self(HashSet::from([Section::Destination, Section::Rename]))
+        Self(HashSet::from([
+            Section::Destination,
+            Section::Rename,
+            Section::JobCode,
+        ]))
     }
 }
 
@@ -126,6 +122,11 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// `n` with its unit, as the status bar and the date headers word it.
+pub(crate) fn file_count(n: usize) -> String {
+    format!("{n} file{}", plural(n))
+}
+
 /// Max scan events drained into one [`Message::ScanBatch`]. The pipeline emits
 /// two events per file, so this caps a batch at ~128 files — large enough to
 /// collapse the per-event rebuild storm, small enough to keep progress
@@ -143,6 +144,9 @@ struct IngestProgress {
     /// Primary media bytes only; extras and XMP writes advance the file count.
     total_bytes: u64,
     bytes_copied: u64,
+    /// How many backup destinations the ingest started with. The list can be
+    /// edited while it runs.
+    backups: usize,
 }
 
 /// State for full-screen preview mode. Created on enter, dropped on exit.
@@ -160,7 +164,7 @@ struct CompareState {
     /// Right/bottom pane -- the "challenger".
     candidate_index: usize,
     active_pane: compare_msg::Pane,
-    lock_scroll: bool,
+    sync_zoom: bool,
     select_view_state: crate::widgets::ViewState,
     candidate_view_state: crate::widgets::ViewState,
     layout: compare_msg::Layout,
@@ -176,7 +180,6 @@ enum ViewMode {
 /// Committed values live on [`Ferrocull`]; this holds only transient UI state
 /// and the destructive changes staged for confirmation.
 pub(crate) struct SettingsState {
-    pub(crate) category: settings_msg::Category,
     /// Thumbnail resolution staged awaiting confirmation (destructive: clears
     /// and regenerates the thumbnail cache). `None` when nothing is staged.
     pub(crate) pending_thumbnail_resolution: Option<u32>,
@@ -190,7 +193,6 @@ pub(crate) struct SettingsState {
 impl SettingsState {
     fn new() -> Self {
         Self {
-            category: settings_msg::Category::default(),
             pending_thumbnail_resolution: None,
             pending_cache_dir: None,
             cache_move_in_flight: false,
@@ -366,8 +368,15 @@ struct Ferrocull {
     hovered_star: Option<i8>,
     focused_index: Option<usize>,
     modifiers: Modifiers,
-    left_panel_visible: bool,
-    right_panel_visible: bool,
+    sources_panel: Reveal,
+    ingest_panel: Reveal,
+    popover: Option<Popover>,
+    /// How far the open popover or dialog has faded in.
+    float: Reveal,
+    reduce_motion: bool,
+    /// When the frame being drawn was asked for, which places what moves.
+    now: Instant,
+    window_size: iced::Size,
     panel_widths: PanelWidths,
     /// Whether compare mode and the preview show the info strip beneath the
     /// photo. One flag for both views, persisted, so a photographer who culls
@@ -537,8 +546,13 @@ impl Ferrocull {
             hovered_star: None,
             focused_index: None,
             modifiers: Modifiers::default(),
-            left_panel_visible: true,
-            right_panel_visible: true,
+            sources_panel: Reveal::new(true, motion::PANEL),
+            ingest_panel: Reveal::new(false, motion::PANEL),
+            popover: None,
+            float: Reveal::new(false, motion::FLOAT),
+            reduce_motion: settings.preferences.reduce_motion,
+            now: Instant::now(),
+            window_size: iced::window::Settings::default().size,
             panel_widths: settings.panel_widths,
             info_strip_open: settings.info_strip_open,
             preview_cache: HashMap::new(),
@@ -573,6 +587,57 @@ fn toggle_set<T: Ord>(set: &mut BTreeSet<T>, item: T) {
 }
 
 impl Ferrocull {
+    fn panel(&self, panel: Panel) -> &Reveal {
+        match panel {
+            Panel::Left => &self.sources_panel,
+            Panel::Right => &self.ingest_panel,
+        }
+    }
+
+    /// Which popover or dialog is open, to notice when another one opens.
+    fn floating(&self) -> (Option<Popover>, Option<std::mem::Discriminant<Modal>>) {
+        (
+            self.popover,
+            self.modal.as_ref().map(std::mem::discriminant),
+        )
+    }
+
+    /// Drag the edge of `panel` to `width`, as far as the grid's room allows.
+    fn resize_panel(&mut self, panel: Panel, width: f32) {
+        // In a narrow window the panels show narrower than they were set to be.
+        // The drag starts from what shows, or the edge would leave the pointer.
+        let (left, right) = window::open_panel_widths(self);
+        if self.sources_panel.is_shown() {
+            self.panel_widths.left = left;
+        }
+        if self.ingest_panel.is_shown() {
+            self.panel_widths.right = right;
+        }
+        let (shown, beside) = match panel {
+            Panel::Left => (left, right),
+            Panel::Right => (right, left),
+        };
+        let room = window::panel_room(self.window_size.width, beside);
+        // A panel squeezed below its least width stays there until there is room.
+        let narrowest = PANEL_MIN_WIDTH.min(shown);
+        let widest = room.clamp(narrowest, PANEL_MAX_WIDTH);
+        let dragged = width.clamp(narrowest, widest);
+        match panel {
+            Panel::Left => self.panel_widths.left = dragged,
+            Panel::Right => self.panel_widths.right = dragged,
+        }
+    }
+
+    fn float_shown(&self) -> f32 {
+        self.float.amount(self.now)
+    }
+
+    fn is_moving(&self) -> bool {
+        [&self.sources_panel, &self.ingest_panel, &self.float]
+            .iter()
+            .any(|reveal| reveal.is_moving(self.now))
+    }
+
     fn first_index(&self) -> Option<usize> {
         self.media.first_index(self.config.view.ascending)
     }
@@ -596,7 +661,7 @@ impl Ferrocull {
     }
 
     /// How an item's burst membership reads to the photographer, for the views
-    /// that badge it.
+    /// that mark it.
     fn burst_status(&self, item_idx: usize) -> Option<BurstStatus> {
         self.media.burst_status(
             item_idx,
@@ -639,6 +704,14 @@ impl Ferrocull {
         )
     }
 
+    /// How many files a grid cell stands for: a folded burst's frames, and the
+    /// JPEG hidden behind a RAW.
+    fn files_behind(&self, idx: usize) -> usize {
+        let view = &self.config.view;
+        self.media
+            .files_behind(idx, view.group_bursts, view.group_raw_jpeg)
+    }
+
     /// Show an action echo (rating/label/tag/undo feedback) in the status bar.
     fn echo(&mut self, message: String) {
         self.status_message = Some(StatusMessage::Echo(message));
@@ -675,6 +748,7 @@ impl Ferrocull {
             delete_after_ingest: self.delete_after_ingest,
             preferences: Preferences {
                 theme: self.theme_preference,
+                reduce_motion: self.reduce_motion,
                 thumbnail_resolution: self.thumbnail_resolution,
                 cache_dir: self.cache_dir.clone(),
             },
@@ -832,23 +906,22 @@ const APP_ID: &str = "io.github.ferrocull.Ferrocull";
 /// # Errors
 /// Returns an error if the iced application fails to initialize or run.
 pub fn run() -> iced::Result {
-    iced::application(boot, update, view)
+    let app = iced::application(boot, update, window::view)
         .title("Ferrocull")
         .window(window_settings())
         .theme(theme)
         .subscription(subscription)
-        .font(crate::fonts::SANS_REGULAR_BYTES)
-        .font(crate::fonts::SANS_SEMIBOLD_BYTES)
-        .font(crate::fonts::MONO_REGULAR_BYTES)
-        .font(crate::fonts::MONO_SEMIBOLD_BYTES)
-        .font(iced_fonts::BOOTSTRAP_FONT_BYTES)
-        .default_font(crate::fonts::SANS)
+        .default_font(crate::fonts::SANS);
+    crate::fonts::ALL
+        .into_iter()
+        .fold(app, iced::Application::font)
         .run()
 }
 
 #[cfg(target_os = "linux")]
 fn window_settings() -> iced::window::Settings {
     iced::window::Settings {
+        min_size: Some(window::MIN_SIZE),
         platform_specific: iced::window::settings::PlatformSpecific {
             application_id: APP_ID.to_owned(),
             ..Default::default()
@@ -859,10 +932,13 @@ fn window_settings() -> iced::window::Settings {
 
 #[cfg(not(target_os = "linux"))]
 fn window_settings() -> iced::window::Settings {
-    iced::window::Settings::default()
+    iced::window::Settings {
+        min_size: Some(window::MIN_SIZE),
+        ..Default::default()
+    }
 }
 
-fn subscription(_state: &Ferrocull) -> Subscription<Message> {
+fn subscription(state: &Ferrocull) -> Subscription<Message> {
     let keys = keyboard::listen().filter_map(|event| match event {
         KeyboardEvent::KeyPressed {
             key,
@@ -880,15 +956,32 @@ fn subscription(_state: &Ferrocull) -> Subscription<Message> {
     let tick = iced::time::every(Duration::from_mins(1)).map(|_| Message::Tick);
     let devices = Subscription::run(devices::device_events);
     let window = iced::window::events().filter_map(|(id, event)| match event {
-        iced::window::Event::Opened { .. } => Some(Message::WindowOpened(id)),
+        iced::window::Event::Opened { size, .. } => Some(Message::WindowOpened(id, size)),
+        iced::window::Event::Resized(size) => Some(Message::WindowResized(size)),
         iced::window::Event::Rescaled(scale) => Some(Message::WindowScaleChanged(scale)),
         _ => None,
     });
-    Subscription::batch([keys, tick, devices, window])
+    let frames = if state.is_moving() {
+        iced::window::frames().map(|_| Message::Frame)
+    } else {
+        Subscription::none()
+    };
+    Subscription::batch([keys, tick, devices, window, frames])
 }
 
 fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
+    state.now = Instant::now();
+    let floating = state.floating();
     let task = dispatch(state, message);
+    // Preview, compare and dialogs cover the toolbar, so nothing it opened stays.
+    if state.modal.is_some() || !matches!(state.view_mode, ViewMode::Grid) {
+        state.popover = None;
+    }
+    let now_floating = state.floating();
+    if now_floating != floating && now_floating != (None, None) {
+        state.float = Reveal::new(false, motion::FLOAT);
+        state.float.set(true, state.now, state.reduce_motion);
+    }
     // Any message may be the one that ends the scan, so the arrivals window
     // closes here rather than at a single scan-completion site.
     if !state.scan_in_flight() {
@@ -935,18 +1028,24 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::TogglePanel(panel) => {
-            match panel {
-                Panel::Left => state.left_panel_visible = !state.left_panel_visible,
-                Panel::Right => state.right_panel_visible = !state.right_panel_visible,
-            }
+            let (now, reduced) = (state.now, state.reduce_motion);
+            let reveal = match panel {
+                Panel::Left => &mut state.sources_panel,
+                Panel::Right => &mut state.ingest_panel,
+            };
+            reveal.set(!reveal.is_shown(), now, reduced);
+            Task::none()
+        }
+        Message::PopoverToggled(popover) => {
+            state.popover = (state.popover != Some(popover)).then_some(popover);
+            Task::none()
+        }
+        Message::PopoverDismissed => {
+            state.popover = None;
             Task::none()
         }
         Message::PanelResized(panel, width) => {
-            let clamped = width.clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH);
-            match panel {
-                Panel::Left => state.panel_widths.left = clamped,
-                Panel::Right => state.panel_widths.right = clamped,
-            }
+            state.resize_panel(panel, width);
             Task::none()
         }
         Message::PanelResizeEnd => {
@@ -957,7 +1056,13 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             ref key,
             ref modified_key,
             modifiers,
-        } => state.handle_key_press(key, modified_key, modifiers),
+        } => {
+            // Applied now rather than queued: iced handles every key that waits
+            // before anything a task publishes, so the next one would still read
+            // the Focus and the view from before this press.
+            let messages = state.handle_key_press(key, modified_key, modifiers);
+            Task::batch(messages.into_iter().map(|meant| dispatch(state, meant)))
+        }
         Message::ModifiersChanged(modifiers) => {
             state.modifiers = modifiers;
             Task::none()
@@ -1001,10 +1106,8 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             state.rebuild_view();
             // Seed focus onto the first card once a scan settles so the first
             // arrow press moves rather than being swallowed to seed focus.
-            if state.focused_index.is_none()
-                && let Some(first) = state.first_index()
-            {
-                return Task::done(Message::Grid(grid_msg::Message::FocusOn(first)));
+            if state.focused_index.is_none() {
+                state.focused_index = state.first_index();
             }
             Task::none()
         }
@@ -1015,7 +1118,9 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::IngestComplete(result) => state.handle_ingest_complete(&result),
+        Message::IngestComplete(result, post_ingest) => {
+            state.handle_ingest_complete(&result, post_ingest)
+        }
         Message::PreviewLoaded(generation, path, result) => {
             // Generation mismatch means we navigated away; discard stale result.
             if generation != state.preview_generation {
@@ -1068,7 +1173,8 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             crate::theme::set_os_is_dark(is_dark);
             Task::none()
         }
-        Message::WindowOpened(id) => {
+        Message::WindowOpened(id, size) => {
+            state.window_size = size;
             iced::window::scale_factor(id).map(Message::WindowScaleChanged)
         }
         Message::WindowScaleChanged(scale) => {
@@ -1085,7 +1191,13 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                 }
             }
         }
-        Message::HooksComplete | Message::Noop => Task::none(),
+        Message::WindowResized(size) => {
+            state.window_size = size;
+            // The toolbar may no longer have the button this opened from.
+            state.popover = None;
+            Task::none()
+        }
+        Message::HooksComplete | Message::Frame | Message::Noop => Task::none(),
         Message::SourcesRefreshed(storage_devices) => {
             state.handle_sources_refreshed(storage_devices);
             Task::none()
@@ -1101,1000 +1213,6 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
     }
 }
 
-fn view(state: &Ferrocull) -> Element<'_, Message> {
-    let mut main_row = row![].height(Fill);
-
-    if state.left_panel_visible {
-        main_row =
-            main_row
-                .push(sources_panel(state))
-                .push(panel_edge_handle(state, Panel::Left, true));
-    } else {
-        main_row = main_row.push(panel_edge_handle(state, Panel::Left, false));
-    }
-
-    main_row = main_row.push(thumbnails_panel(state));
-
-    if state.right_panel_visible {
-        main_row = main_row
-            .push(panel_edge_handle(state, Panel::Right, true))
-            .push(config_panel(state));
-    } else {
-        main_row = main_row.push(panel_edge_handle(state, Panel::Right, false));
-    }
-
-    let main_content = column![main_row, status_bar(state)];
-
-    // Always root the tree in a stack! so the root widget type stays consistent
-    // across all modes. Without this, switching between stack![main, overlay]
-    // and bare main_content changes the root widget type, which makes iced
-    // discard the entire widget state tree — including the grid's scroll
-    // position.
-    let mut root = stack![main_content];
-    match state.view_mode {
-        // Both overlays cover the whole window and own every pointer event over
-        // them, so `opaque` keeps presses and wheels off the layer beneath.
-        ViewMode::Compare(ref cmp) => root = root.push(opaque(compare_overlay(state, cmp))),
-        ViewMode::Preview(ref p) => root = root.push(opaque(preview_overlay(state, p))),
-        ViewMode::Grid => {}
-    }
-    if let Some(ref modal) = state.modal {
-        let overlay = match modal {
-            Modal::Settings(s) => settings_overlay(state, s),
-            Modal::IngestFailures => ingest_failures_overlay(state),
-            Modal::Shortcuts => shortcuts_overlay(),
-        };
-        root = root.push(overlay);
-    }
-    root.into()
-}
-
-/// Wrap a modal's centered content in the dimmed, click-to-dismiss scrim shared
-/// by every overlay. The outer `opaque` blocks pointer events from reaching the
-/// grid; `on_dismiss` fires when the scrim (but not the card) is clicked.
-fn modal_scrim<'a>(
-    content: impl Into<Element<'a, Message>>,
-    on_dismiss: Message,
-) -> Element<'a, Message> {
-    opaque(
-        mouse_area(
-            container(content.into())
-                .width(Fill)
-                .height(Fill)
-                .style(styles::scrim),
-        )
-        .on_press(on_dismiss),
-    )
-}
-
-/// Details popup for the last ingest's failures: per-file error text plus a
-/// retry for exactly those files.
-fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
-    use crate::theme::colors;
-    let palette = crate::theme::palette();
-
-    let rows = state.last_ingest_failures.iter().map(|failure| {
-        let name = failure
-            .source
-            .file_name()
-            .expect("item path has no filename")
-            .to_string_lossy();
-        column![
-            text(name).size(12).color(palette.background.base.text),
-            text(&failure.error).size(11).color(colors::DANGER),
-        ]
-        .spacing(2)
-        .into()
-    });
-
-    let list = scrollable(column(rows).spacing(spacing::SM)).height(Fill);
-
-    let retry_btn = button(text("Retry failed").size(12))
-        .padding([6, 16])
-        .style(styles::primary_button);
-    let retry_btn = if state.ingest_progress.is_none() {
-        retry_btn.on_press(Message::Destination(
-            destination_msg::Message::RetryFailedIngest,
-        ))
-    } else {
-        retry_btn
-    };
-    let close_btn = button(text("Close").size(12))
-        .padding([6, 16])
-        .style(styles::secondary_button)
-        .on_press(Message::Destination(
-            destination_msg::Message::ToggleIngestFailures,
-        ));
-
-    let n = state.last_ingest_failures.len();
-    let interior = column![
-        text(format!("{n} file{} failed to ingest", plural(n)))
-            .size(16)
-            .color(palette.background.base.text),
-        list,
-        row![retry_btn, close_btn].spacing(spacing::SM),
-    ]
-    .spacing(spacing::LG);
-
-    let card = container(interior)
-        .width(Length::Fixed(520.0))
-        .height(Length::Fixed(440.0))
-        .padding(spacing::LG)
-        .style(styles::settings_card);
-
-    modal_scrim(
-        center(opaque(card)),
-        Message::Destination(destination_msg::Message::ToggleIngestFailures),
-    )
-}
-
-/// A key-cap pill carrying mono key text for the shortcut overlay.
-fn keycap(label: &'static str) -> Element<'static, Message> {
-    container(text(label).size(11).font(crate::fonts::MONO))
-        .padding([1, 5])
-        .style(styles::keycap)
-        .into()
-}
-
-/// One shortcut line: a fixed-width run of key caps followed by its description.
-fn shortcut_row(keys: &[&'static str], desc: &'static str) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
-    let caps = row(keys.iter().map(|k| keycap(k))).spacing(spacing::XS);
-    row![
-        container(caps).width(Length::Fixed(120.0)),
-        text(desc).size(12).color(palette.background.base.text),
-    ]
-    .spacing(spacing::SM)
-    .align_y(iced::Alignment::Center)
-    .into()
-}
-
-/// A titled group of shortcut lines for one column of the overlay.
-fn shortcut_group(
-    title: &'static str,
-    rows: Vec<Element<'static, Message>>,
-) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
-    let mut items: Vec<Element<'static, Message>> = Vec::with_capacity(rows.len() + 1);
-    items.push(
-        text(title)
-            .size(11)
-            .color(palette.background.weak.text)
-            .into(),
-    );
-    items.extend(rows);
-    column(items).spacing(spacing::XS).into()
-}
-
-/// Keyboard-shortcut reference overlay (`?` / F1). Documents the real current
-/// bindings — every key here is verified against the handlers in `keys`, and
-/// the wheel rows against `handle_grid_wheel`/`handle_thumbnail_size_wheel`.
-fn shortcuts_overlay() -> Element<'static, Message> {
-    let palette = crate::theme::palette();
-
-    let navigate = shortcut_group(
-        "NAVIGATE",
-        vec![
-            shortcut_row(
-                &["\u{2190}", "\u{2192}", "\u{2191}", "\u{2193}"],
-                "Move focus",
-            ),
-            shortcut_row(&["PgUp", "PgDn"], "Move focus a page"),
-            shortcut_row(&["Home", "End"], "First / last item"),
-            shortcut_row(&["Wheel"], "Scroll the grid"),
-            shortcut_row(&["Ctrl", "Wheel"], "Thumbnail size"),
-            shortcut_row(&["Space", "Enter"], "Open preview"),
-        ],
-    );
-
-    let rate = shortcut_group(
-        "RATE & LABEL",
-        vec![
-            shortcut_row(&["0", "\u{2013}", "5"], "Set star rating"),
-            shortcut_row(&["X"], "Reject / un-reject"),
-            shortcut_row(&["Ctrl", "0", "\u{2013}", "7"], "Set color label"),
-            text(
-                "digits rate — in Photo Mechanic they set color class; \
-                 Ctrl+0–7 set color labels here",
-            )
-            .size(11)
-            .color(palette.background.weak.text)
-            .into(),
-        ],
-    );
-
-    let tag = shortcut_group(
-        "TAG",
-        vec![
-            shortcut_row(&["T"], "Toggle tag"),
-            shortcut_row(&["+", "\u{2212}"], "Tag / untag"),
-            shortcut_row(&["Shift", "Click"], "Range-tag to here"),
-            shortcut_row(&["Shift", "\u{2190}\u{2192}\u{2191}\u{2193}"], "Extend tag"),
-            shortcut_row(&["Ctrl", "A", "/", "D"], "Tag all / untag all"),
-            shortcut_row(&["Ctrl", "Click"], "Toggle one tag"),
-        ],
-    );
-
-    let bursts = shortcut_group(
-        "BURSTS",
-        vec![shortcut_row(&["B"], "Collapse / expand burst")],
-    );
-
-    let compare = shortcut_group(
-        "COMPARE & PREVIEW",
-        vec![
-            shortcut_row(&["H", "V"], "Compare side-by-side / stacked"),
-            shortcut_row(&["G"], "Promote candidate"),
-            shortcut_row(&["O"], "Exit compare"),
-            shortcut_row(&["L"], "Lock synced zoom/pan"),
-            shortcut_row(&["Z"], "Reset zoom"),
-            shortcut_row(&["I"], "Show / hide the info strip"),
-            shortcut_row(&["Tab"], "Switch active pane"),
-        ],
-    );
-
-    let general = shortcut_group(
-        "GENERAL",
-        vec![
-            shortcut_row(&["Ctrl", "Z"], "Undo"),
-            shortcut_row(&["Ctrl", "Shift", "Z"], "Redo"),
-            shortcut_row(&["Ctrl", ","], "Settings"),
-            shortcut_row(&["?", "F1"], "This help"),
-            shortcut_row(&["Esc"], "Close / clear focus"),
-        ],
-    );
-
-    let left = column![navigate, rate, tag].spacing(spacing::LG);
-    let right = column![bursts, compare, general].spacing(spacing::LG);
-    let columns =
-        row![container(left).width(Fill), container(right).width(Fill),].spacing(spacing::LG);
-
-    let close_btn = button(text("Close").size(12))
-        .padding([6, 16])
-        .style(styles::secondary_button)
-        .on_press(Message::ToggleShortcuts);
-
-    let interior = column![
-        text("Keyboard Shortcuts")
-            .size(16)
-            .color(palette.background.base.text),
-        scrollable(columns).height(Fill),
-        row![Space::new().width(Fill), close_btn],
-    ]
-    .spacing(spacing::LG);
-
-    let card = container(interior)
-        .width(Length::Fixed(720.0))
-        .height(Length::Fixed(560.0))
-        .padding(spacing::LG)
-        .style(styles::settings_card);
-
-    modal_scrim(center(opaque(card)), Message::ToggleShortcuts)
-}
-
-/// Map a rating/color/reject item event to the corresponding grid message.
-fn map_item_event(path: PathBuf, event: views::rating::ItemEvent) -> Message {
-    match event {
-        views::rating::ItemEvent::RatingToggled(rating) => {
-            Message::Grid(grid_msg::Message::RatingToggled(path, rating))
-        }
-        views::rating::ItemEvent::ColorLabelToggled(label) => {
-            Message::Grid(grid_msg::Message::ColorLabelToggled(path, label))
-        }
-        views::rating::ItemEvent::RejectToggled => {
-            Message::Grid(grid_msg::Message::RejectFile(path))
-        }
-        views::rating::ItemEvent::StarHover(star) => {
-            Message::Grid(grid_msg::Message::StarHover(star))
-        }
-    }
-}
-
-fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Message> {
-    let select_item = state.media.item(cmp.select_index);
-    let candidate_item = state.media.item(cmp.candidate_index);
-    let active_pane = cmp.active_pane;
-    let (active_index, active_item) = match active_pane {
-        compare_msg::Pane::Select => (cmp.select_index, select_item),
-        compare_msg::Pane::Candidate => (cmp.candidate_index, candidate_item),
-    };
-    let active_path = active_item.path.clone();
-
-    let item_ctrl = views::rating::item_controls(
-        active_item.rating,
-        active_item.color_label,
-        state.hovered_star,
-        state.group_has_rating(active_index, -1),
-    )
-    .map(map_item_event.with(active_path));
-
-    let top = views::compare::top_bar(
-        select_item,
-        candidate_item,
-        state.ordinal_position(cmp.select_index),
-        state.media.visible_len(),
-        active_pane,
-        cmp.lock_scroll,
-    );
-    // Both readouts are rendered together so each pane can emphasize exactly
-    // the fields that differ from the other frame.
-    let (select_info, candidate_info) = if state.info_strip_open {
-        let select = views::info::readout(&select_item.capture_settings, select_item.capture_time);
-        let candidate = views::info::readout(
-            &candidate_item.capture_settings,
-            candidate_item.capture_time,
-        );
-        let differing = views::info::differing(&select, &candidate);
-        (
-            Some(views::info::strip(&select, differing, None)),
-            Some(views::info::strip(&candidate, differing, None)),
-        )
-    } else {
-        (None, None)
-    };
-
-    let select_pane = views::compare::image_pane(
-        state
-            .preview_cache
-            .get(&select_item.path)
-            .map(iced::widget::image::Allocation::handle),
-        active_pane == compare_msg::Pane::Select,
-        cmp.select_view_state,
-        "SELECT",
-        select_item,
-        state.selected.contains(&cmp.select_index),
-        select_info,
-    );
-    let candidate_pane = views::compare::image_pane(
-        state
-            .preview_cache
-            .get(&candidate_item.path)
-            .map(iced::widget::image::Allocation::handle),
-        active_pane == compare_msg::Pane::Candidate,
-        cmp.candidate_view_state,
-        "CANDIDATE",
-        candidate_item,
-        state.selected.contains(&cmp.candidate_index),
-        candidate_info,
-    );
-    let bottom = views::compare::bottom_bar(cmp.layout, item_ctrl);
-
-    views::compare::compose(cmp.layout, top, select_pane, candidate_pane, bottom)
-}
-
-fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Message> {
-    let item = state.media.item(p.index);
-    let item_path = item.path.clone();
-
-    let item_ctrl = views::rating::item_controls(
-        item.rating,
-        item.color_label,
-        state.hovered_star,
-        state.group_has_rating(p.index, -1),
-    )
-    .map(map_item_event.with(item_path));
-
-    let top = views::preview::top_bar(
-        item,
-        state.ordinal_position(p.index),
-        state.media.visible_len(),
-    );
-    let image = views::preview::image_area(
-        state
-            .preview_cache
-            .get(&item.path)
-            .map(iced::widget::image::Allocation::handle),
-        p.view_state,
-        item,
-        state.selected.contains(&p.index),
-    );
-    // Emphasis means "differs from the other frame", so with only one frame on
-    // screen every field stays in the muted tone.
-    let info = state.info_strip_open.then(|| {
-        let values = views::info::readout(&item.capture_settings, item.capture_time);
-        let badge = state.burst_status(p.index).map(views::preview::burst_badge);
-        views::info::strip(&values, [false; views::info::FIELD_COUNT], badge)
-    });
-    let bottom = views::preview::bottom_bar(item_ctrl);
-
-    views::preview::compose(top, image, info, bottom)
-}
-
-/// The Settings popup: a centered card (category rail + pane) over a dimmed
-/// scrim. Click-outside or `Esc` dismiss it; the card is `opaque` so clicks on
-/// it don't fall through to the scrim.
-///
-/// The card sizes as a ratio of the window, clamped to a min/max — big enough to
-/// breathe on large monitors without sprawling, and shrinking to fit small
-/// windows rather than overflowing.
-fn settings_overlay<'a>(state: &'a Ferrocull, s: &'a SettingsState) -> Element<'a, Message> {
-    use settings_msg::Category;
-
-    let card = responsive(move |size| {
-        let width = (size.width * 0.6).clamp(560.0, 900.0);
-        let height = (size.height * 0.78).clamp(440.0, 680.0);
-
-        let palette = crate::theme::palette();
-
-        let pane = match s.category {
-            Category::Appearance => views::settings::appearance_pane(state.theme_preference),
-            Category::Storage => views::settings::storage_pane(
-                s,
-                state.thumbnail_resolution,
-                state
-                    .cache_root()
-                    .expect("cache root unresolved")
-                    .display()
-                    .to_string(),
-                state.scan_in_flight(),
-            ),
-        };
-
-        let rail_divider = container(Space::new().width(1))
-            .width(1)
-            .height(Fill)
-            .style(|theme: &Theme| container::Style {
-                background: Some(theme.extended_palette().background.weaker.color.into()),
-                ..Default::default()
-            });
-
-        let body = row![
-            views::settings::rail(s.category),
-            rail_divider,
-            container(pane).width(Fill),
-        ]
-        .spacing(spacing::LG)
-        .height(Fill);
-
-        let interior = column![
-            text("Settings")
-                .size(16)
-                .color(palette.background.base.text),
-            body,
-        ]
-        .spacing(spacing::LG);
-
-        let card = container(interior)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .padding(spacing::LG)
-            .style(styles::settings_card);
-
-        center(opaque(Element::from(card).map(Message::Settings))).into()
-    });
-
-    modal_scrim(card, Message::Settings(settings_msg::Message::Close))
-}
-
-/// Clickable edge handle for collapsing/expanding panels.
-fn panel_edge_handle(state: &Ferrocull, panel: Panel, expanded: bool) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-
-    let icon = match (panel, expanded) {
-        (Panel::Left, true) | (Panel::Right, false) => "«",
-        (Panel::Left, false) | (Panel::Right, true) => "»",
-    };
-
-    let width = if expanded { 8.0 } else { 14.0 };
-
-    let label = match (panel, expanded) {
-        (Panel::Left, true) => "Hide sources",
-        (Panel::Left, false) => "Show sources",
-        (Panel::Right, true) => "Hide config",
-        (Panel::Right, false) => "Show config",
-    };
-
-    let content = container(text(icon).size(9).color(palette.background.strong.text))
-        .width(width)
-        .height(Fill)
-        .center_x(width)
-        .center_y(Fill);
-
-    let handle: Element<'_, Message> = if expanded {
-        let (panel_width, side) = match panel {
-            Panel::Left => (state.panel_widths.left, splitter::Side::Left),
-            Panel::Right => (state.panel_widths.right, splitter::Side::Right),
-        };
-
-        Splitter::new(
-            content.style(styles::panel_handle_expanded),
-            panel_width,
-            side,
-        )
-        .on_resize(move |w| Message::PanelResized(panel, w))
-        .on_resize_end(Message::PanelResizeEnd)
-        .on_click(Message::TogglePanel(panel))
-        .into()
-    } else {
-        button(content)
-            .padding(0)
-            .style(styles::panel_handle_collapsed)
-            .on_press(Message::TogglePanel(panel))
-            .into()
-    };
-
-    tooltip(handle, text(label).size(11), tooltip::Position::Right)
-        .gap(4)
-        .snap_within_viewport(true)
-        .into()
-}
-
-fn sources_panel(state: &Ferrocull) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-
-    let header = container(text("SOURCES").size(11).color(palette.background.weak.text))
-        .padding([spacing::SM, spacing::MD])
-        .width(Fill);
-
-    let sources_view =
-        views::sources::sources_panel(&state.sources, &state.config.selected_sources)
-            .map(Message::Sources);
-
-    let dates = views::date_tree::date_tree(
-        state.media.items(),
-        state.media.version(),
-        state.config.selected_dates,
-        &state.expanded_years,
-        &state.expanded_months,
-        state.config.view.date_tree_ascending,
-    )
-    .map(Message::Filters);
-
-    let content = column![
-        header,
-        scrollable(
-            column![sources_view, Space::new().height(spacing::MD), dates]
-                .padding([0.0, spacing::SM])
-        )
-        .height(Fill),
-    ];
-
-    container(content)
-        .width(state.panel_widths.left)
-        .height(Fill)
-        .style(styles::panel)
-        .into()
-}
-
-fn thumbnails_panel(state: &Ferrocull) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-
-    let filters_view = views::filters::filter_bar(
-        views::filters::sort_controls(state.config.view.sort_order, state.config.view.ascending),
-        views::filters::filter_mode_controls(state.config.view.filter_mode),
-        views::filters::new_toggle(state.config.view.new_only),
-        views::filters::grouping_controls(
-            state.config.view.group_raw_jpeg,
-            state.config.view.group_bursts,
-            state.config.view.expand_bursts,
-            state.config.view.hide_rejected,
-        ),
-        views::filters::rating_filter(&state.config.selected_ratings),
-        views::filters::color_label_filter(&state.config.selected_color_labels),
-    )
-    .map(Message::Filters);
-
-    let settings_btn = button(crate::icons::settings().size(16))
-        .padding(spacing::XS)
-        .style(styles::icon_button)
-        .on_press(Message::Settings(settings_msg::Message::Open));
-    let settings_with_tip = tooltip(
-        settings_btn,
-        text("Settings").size(11),
-        tooltip::Position::Bottom,
-    )
-    .gap(4)
-    .snap_within_viewport(true);
-
-    let header = container(
-        row![settings_with_tip, container(filters_view).width(Fill)]
-            .spacing(spacing::SM)
-            .align_y(iced::Alignment::Center),
-    )
-    .padding(iced::Padding::from([spacing::SM, spacing::MD]).left(spacing::XS))
-    .width(Fill);
-
-    let grid = thumbnail_grid(state);
-
-    let content: Element<'_, Message> = if state.media.is_view_empty()
-        && !state.media.is_empty()
-        && state.config.has_active_filters()
-    {
-        let empty_state = column![
-            text("No photos match current filters")
-                .size(14)
-                .color(palette.background.strong.text),
-            button(text("Clear Filters").size(12))
-                .padding([6, 16])
-                .style(styles::secondary_button)
-                .on_press(Message::Filters(filters_msg::Message::ClearAll)),
-        ]
-        .spacing(spacing::MD)
-        .align_x(iced::Alignment::Center);
-
-        container(empty_state)
-            .width(Fill)
-            .height(Fill)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(styles::grid_background)
-            .into()
-    } else {
-        container(grid)
-            .width(Fill)
-            .height(Fill)
-            .style(styles::grid_background)
-            .into()
-    };
-
-    container(column![header, content])
-        .width(Fill)
-        .height(Fill)
-        .style(styles::panel)
-        .into()
-}
-
-/// Thumbnail grid element with all context and cache keys.
-/// Click always emits `CellClicked(path)` — modifier-dependent behavior is applied here.
-fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
-    let command_held = state.modifiers.command();
-    let shift_held = state.modifiers.shift();
-
-    views::thumbnail_grid(
-        state.media.items(),
-        state.media.sorted_view(),
-        |idx| state.tag_state(idx),
-        |idx| {
-            state.media.burst_status(
-                idx,
-                state.config.view.ascending,
-                state.config.view.sort_order,
-            )
-        },
-        &state.loaded_thumbs,
-        state.today,
-        state.config.view.thumbnail_size,
-        state.window_scale,
-        state.config.view.sort_order,
-        state.config.view.ascending,
-        state.config.view.group_raw_jpeg,
-        state.hovered_thumbnail,
-        state.hovered_star,
-        state.focused_index,
-        state.grid_scroll_y,
-        state.grid_viewport_height,
-    )
-    .map(move |event| match event {
-        views::thumbnails::Event::CellClicked(path) => {
-            if shift_held {
-                Message::Grid(grid_msg::Message::RangeTagTo(path))
-            } else if command_held {
-                Message::Grid(grid_msg::Message::FileTagToggled(path))
-            } else {
-                Message::Grid(grid_msg::Message::FileFocused(path))
-            }
-        }
-        views::thumbnails::Event::CellDoubleClicked(idx) => {
-            Message::Grid(grid_msg::Message::OpenPreview(idx))
-        }
-        views::thumbnails::Event::Hover(idx) => {
-            Message::Grid(grid_msg::Message::ThumbnailHover(idx))
-        }
-        views::thumbnails::Event::RatingToggled(path, rating) => {
-            Message::Grid(grid_msg::Message::RatingToggled(path, rating))
-        }
-        views::thumbnails::Event::StarHover(star) => {
-            Message::Grid(grid_msg::Message::StarHover(star))
-        }
-        views::thumbnails::Event::BurstToggle(key) => {
-            Message::Grid(grid_msg::Message::BurstToggled(key))
-        }
-        views::thumbnails::Event::Wheel(delta) => Message::Grid(grid_msg::Message::Wheel(delta)),
-        views::thumbnails::Event::Scrolled {
-            offset,
-            viewport_height,
-            content_height,
-        } => Message::Grid(grid_msg::Message::Scrolled {
-            offset,
-            viewport_height,
-            content_height,
-        }),
-        views::thumbnails::Event::Resized(width) => {
-            Message::Grid(grid_msg::Message::Resized(width))
-        }
-    })
-}
-
-fn config_panel(state: &Ferrocull) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-
-    let destination_content =
-        views::destination::destination_panel(&state.photos_dest, &state.videos_dest)
-            .map(Message::Destination);
-    let rename_content = views::rename::rename_panel(
-        &state.photo_pattern,
-        &state.video_pattern,
-        &state.saved_patterns,
-        state.today,
-    )
-    .map(Message::Destination);
-    let backup_content =
-        views::backup::backup_panel(&state.backup_destinations).map(Message::Destination);
-    let hooks_content = views::hooks::hooks_panel(&state.hooks).map(Message::Profile);
-
-    let profiles_content = views::profiles::profiles_panel(
-        &state.profiles,
-        state.current_profile.as_deref(),
-        &state.profile_name_input,
-    )
-    .map(Message::Profile);
-
-    let jobcode_content =
-        views::jobcode::jobcode_panel(&state.job_code, state.job_code_history.codes())
-            .map(Message::Destination);
-
-    let delete_content =
-        views::delete::delete_panel(state.delete_after_ingest).map(Message::Destination);
-
-    let scrollable_content = column![
-        profiles_content,
-        Space::new().height(spacing::LG),
-        collapsible_section(
-            "Destination",
-            state.sections.is_expanded(Section::Destination),
-            Message::ToggleSection(Section::Destination),
-            destination_content,
-        ),
-        Space::new().height(spacing::SM),
-        collapsible_section(
-            "Rename",
-            state.sections.is_expanded(Section::Rename),
-            Message::ToggleSection(Section::Rename),
-            rename_content,
-        ),
-        Space::new().height(spacing::SM),
-        jobcode_content,
-        Space::new().height(spacing::SM),
-        collapsible_section(
-            "Backup",
-            state.sections.is_expanded(Section::Backup),
-            Message::ToggleSection(Section::Backup),
-            backup_content,
-        ),
-        Space::new().height(spacing::SM),
-        collapsible_section(
-            "Hooks",
-            state.sections.is_expanded(Section::Hooks),
-            Message::ToggleSection(Section::Hooks),
-            hooks_content,
-        ),
-        Space::new().height(spacing::LG),
-        delete_content,
-    ]
-    .padding([0.0, spacing::MD])
-    .spacing(spacing::XS);
-
-    let header = container(text("CONFIG").size(11).color(palette.background.weak.text))
-        .padding([spacing::SM, spacing::MD])
-        .width(Fill);
-
-    let content = column![header, scrollable(scrollable_content).height(Fill)];
-
-    container(content)
-        .width(state.panel_widths.right)
-        .height(Fill)
-        .style(styles::panel)
-        .into()
-}
-
-/// Renders a labeled progress bar for the status bar.
-/// `fraction` drives the bar fill independently of the `completed`/`total`
-/// counts in the label, so byte-accurate progress can back a file-count label.
-fn progress_indicator<'a>(
-    label: Option<&str>,
-    completed: usize,
-    total: usize,
-    fraction: f32,
-) -> Element<'a, Message> {
-    let label_text = label.map_or_else(
-        || format!("{completed}/{total}"),
-        |l| format!("{l}: {completed}/{total}"),
-    );
-    row![
-        text(label_text).size(11),
-        container(progress_bar(0.0..=1.0, fraction).style(styles::storage_progress))
-            .width(Length::Fixed(120.0)),
-    ]
-    .spacing(spacing::SM)
-    .align_y(iced::Alignment::Center)
-    .into()
-}
-
-/// An icon and its count, at the status bar's label scale.
-fn tally_pair(icon: iced::widget::Text<'_>, count: usize, ink: Color) -> Row<'_, Message> {
-    row![
-        icon.size(10).color(ink),
-        text(count.to_string()).size(12).color(ink),
-    ]
-    // Tighter than the layout scale: the glyph and its number read as one mark.
-    .spacing(3)
-    .align_y(iced::Alignment::Center)
-}
-
-/// The status bar's left readout: how much of the scan is on screen, the
-/// always-on session tally of rated and rejected, and the undo depth while
-/// there is something to undo. The tally counts come from the counters
-/// `MediaView` maintains at every rating mutation.
-fn status_readout(state: &Ferrocull) -> Element<'_, Message> {
-    let palette = crate::theme::palette();
-    let ink = palette.background.base.text;
-
-    let selected_count = state.selected.len();
-    let visible_count = state.media.visible_len();
-    let total_count = state.media.len();
-
-    let headline = if total_count == 0 {
-        text("No files scanned")
-            .size(12)
-            .color(palette.background.strong.text)
-    } else if visible_count < total_count {
-        text(format!(
-            "Showing {visible_count} of {total_count} — Tagged: {selected_count}"
-        ))
-        .size(12)
-        .color(ink)
-    } else {
-        text(format!("Tagged: {selected_count} of {total_count}"))
-            .size(12)
-            .color(ink)
-    };
-
-    let mut readout = row![headline]
-        .spacing(spacing::SM)
-        .align_y(iced::Alignment::Center);
-
-    if total_count > 0 {
-        readout = readout
-            .push(text("\u{b7}").size(12).color(ink))
-            .push(tally_pair(
-                crate::icons::star_filled(),
-                state.media.rated_count(),
-                ink,
-            ))
-            .push(text("\u{b7}").size(12).color(ink))
-            .push(tally_pair(
-                crate::icons::reject(),
-                state.media.rejected_count(),
-                ink,
-            ));
-    }
-
-    let undo_depth = state.undo_stack.undo_len();
-    if undo_depth > 0 {
-        readout = readout.push(tally_pair(crate::icons::undo(), undo_depth, ink));
-    }
-
-    readout.into()
-}
-
-fn status_bar(state: &Ferrocull) -> Element<'_, Message> {
-    use crate::theme::colors;
-    let palette = crate::theme::palette();
-
-    let selected_count = state.selected.len();
-    let left = status_readout(state);
-
-    let mut progress_items: Vec<Element<'_, Message>> = Vec::new();
-
-    if state.scanning {
-        progress_items.push(
-            text("Scanning...")
-                .size(11)
-                .color(palette.background.weak.text)
-                .into(),
-        );
-    }
-
-    #[expect(clippy::cast_precision_loss, reason = "progress fraction needs float")]
-    if let Some(ref thumb) = state.thumbnail_progress {
-        progress_items.push(progress_indicator(
-            None,
-            thumb.completed,
-            thumb.total,
-            thumb.completed as f32 / thumb.total as f32,
-        ));
-    }
-
-    #[expect(clippy::cast_precision_loss, reason = "progress fraction needs float")]
-    if let Some(ref ingest) = state.ingest_progress {
-        // Zero total bytes means every selected item scanned with no size;
-        // fall back to the file count so the bar still moves.
-        let fraction = if ingest.total_bytes == 0 {
-            ingest.files_completed as f32 / ingest.total_files as f32
-        } else {
-            ingest.bytes_copied as f32 / ingest.total_bytes as f32
-        };
-        progress_items.push(progress_indicator(
-            Some("Ingest"),
-            ingest.files_completed,
-            ingest.total_files,
-            fraction,
-        ));
-    }
-
-    if !state.last_ingest_failures.is_empty() && state.ingest_progress.is_none() {
-        let n = state.last_ingest_failures.len();
-        let label = format!("{n} file{} failed to ingest — details", plural(n));
-        progress_items.push(
-            button(text(label).size(11).color(colors::DANGER))
-                .padding(0)
-                .style(styles::icon_button)
-                .on_press(Message::Destination(
-                    destination_msg::Message::ToggleIngestFailures,
-                ))
-                .into(),
-        );
-    }
-
-    // Transient status message: errors in danger, action echoes in normal ink.
-    if let Some(ref msg) = state.status_message {
-        let (content, color) = match msg {
-            StatusMessage::Error(m) => (m, colors::DANGER),
-            StatusMessage::Echo(m) => (m, palette.background.base.text),
-        };
-        progress_items.push(text(content.as_str()).size(11).color(color).into());
-    }
-
-    let center: Element<'_, Message> = if progress_items.is_empty() {
-        Space::new().width(0).into()
-    } else {
-        column(progress_items).spacing(2).into()
-    };
-
-    let ingest_btn = button(text("Ingest").size(12))
-        .padding([6, 20])
-        .style(styles::primary_button);
-    let ingest_btn = if selected_count > 0 && state.ingest_progress.is_none() {
-        ingest_btn.on_press(Message::Destination(destination_msg::Message::StartIngest))
-    } else {
-        ingest_btn
-    };
-    let ingest_tip = text(format!("Ingest {selected_count} tagged photos")).size(11);
-    let ingest_with_tip = tooltip(ingest_btn, ingest_tip, tooltip::Position::Top)
-        .gap(4)
-        .snap_within_viewport(true);
-
-    let size_control = views::thumbnail_size::control(
-        state.config.view.thumbnail_size,
-        state.grid_area_width,
-        state.window_scale,
-    )
-    .map(Message::Filters);
-
-    container(
-        row![
-            container(left).width(Fill),
-            center,
-            container(
-                row![
-                    size_control,
-                    Space::new().width(spacing::LG),
-                    ingest_with_tip
-                ]
-                .align_y(iced::Alignment::Center)
-            )
-            .width(Fill)
-            .align_x(iced::alignment::Horizontal::Right),
-        ]
-        .align_y(iced::Alignment::Center),
-    )
-    .width(Fill)
-    .height(Length::Fixed(52.0))
-    .padding([spacing::MD, spacing::LG])
-    .style(styles::status_bar)
-    .into()
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -2108,8 +1226,8 @@ mod tests {
     };
     use ferrocull_devices::ScannedFile;
 
-    use super::{ArrivalsWindow, Ferrocull, dispatch};
-    use crate::messages::{Message, ScanEvent};
+    use super::{ArrivalsWindow, Ferrocull, dispatch, update};
+    use crate::messages::{Message, Popover, ScanEvent, grid, settings};
 
     /// An app holding the frames `a`, `b` and `c`, in that order, with its
     /// database and caches in `dir`.
@@ -2163,6 +1281,53 @@ mod tests {
             xmp,
         };
         drop(dispatch(state, Message::ScanBatch(vec![event])));
+    }
+
+    #[test]
+    fn a_cell_counts_every_file_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        assert_eq!(state.files_behind(2), 1);
+
+        // Two frames within moments of `c` fold into a burst with it, and one
+        // of them hides a JPEG.
+        let c = state.media.item(2).clone();
+        for (name, jpeg_pair) in [("d", None), ("e", Some(PathBuf::from("/src/e.jpg")))] {
+            let mut item = c.clone();
+            item.path.set_file_name(name);
+            item.jpeg_pair = jpeg_pair;
+            state.media.insert(item, &state.config.params());
+        }
+        let mut jpeg = c;
+        jpeg.path.set_file_name("e.jpg");
+        jpeg.media_type = FileCategory::Photo;
+        state.media.insert(jpeg, &state.config.params());
+        assert_eq!(state.files_behind(2), 4);
+
+        state.config.view.group_bursts = false;
+        state.rebuild_view();
+        assert_eq!(state.files_behind(2), 1);
+        assert_eq!(state.files_behind(4), 2, "a RAW and its JPEG");
+    }
+
+    /// Whatever covers the toolbar, or may take the button away, closes what it
+    /// opened.
+    #[tokio::test]
+    async fn a_popover_never_outlives_the_toolbar() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for leaving in [
+            Message::Grid(grid::Message::OpenPreview(0)),
+            Message::Settings(settings::Message::Open),
+            Message::WindowResized(iced::Size::new(1600.0, 900.0)),
+        ] {
+            drop(update(&mut state, Message::PopoverToggled(Popover::Filter)));
+            assert_eq!(state.popover, Some(Popover::Filter));
+            drop(update(&mut state, leaving.clone()));
+            assert_eq!(state.popover, None, "after {leaving:?}");
+            state.modal = None;
+            state.view_mode = super::ViewMode::Grid;
+        }
     }
 
     #[test]

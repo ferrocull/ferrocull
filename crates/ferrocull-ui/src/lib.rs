@@ -5,9 +5,13 @@
 
 mod app;
 pub(crate) mod fonts;
+#[cfg(test)]
+pub(crate) mod headless;
 pub(crate) mod icons;
+pub(crate) mod kit;
 pub(crate) mod media_view;
 pub(crate) mod messages;
+pub(crate) mod motion;
 pub(crate) mod styles;
 pub(crate) mod theme;
 pub(crate) mod undo;

@@ -58,7 +58,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: preview::Message) -> Task<Messa
                 return Task::none();
             };
             let index = p.index;
-            // A frame outside any burst has nothing to fold: `B` and the badge
+            // A frame outside any burst has nothing to fold: `B` and the control
             // are both no-ops there.
             if let Some(status) = state.burst_status(index) {
                 return state.toggle_burst(status.key(), index);

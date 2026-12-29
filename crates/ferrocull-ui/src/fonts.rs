@@ -15,11 +15,16 @@ pub(crate) const SANS_SEMIBOLD: Font = Font {
 };
 pub(crate) const MONO: Font = Font::with_name("IBM Plex Mono");
 
-pub(crate) const SANS_REGULAR_BYTES: &[u8] =
-    include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
-pub(crate) const SANS_SEMIBOLD_BYTES: &[u8] =
-    include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf");
-pub(crate) const MONO_REGULAR_BYTES: &[u8] =
-    include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
-pub(crate) const MONO_SEMIBOLD_BYTES: &[u8] =
-    include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf");
+const SANS_REGULAR_BYTES: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
+const SANS_SEMIBOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf");
+const MONO_REGULAR_BYTES: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
+const MONO_SEMIBOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf");
+
+/// Everything the app loads at boot, icons included.
+pub(crate) const ALL: [&[u8]; 5] = [
+    SANS_REGULAR_BYTES,
+    SANS_SEMIBOLD_BYTES,
+    MONO_REGULAR_BYTES,
+    MONO_SEMIBOLD_BYTES,
+    iced_fonts::BOOTSTRAP_FONT_BYTES,
+];

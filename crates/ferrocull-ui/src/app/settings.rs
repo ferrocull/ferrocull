@@ -21,10 +21,9 @@ pub(super) fn update(state: &mut Ferrocull, msg: settings::Message) -> Task<Mess
         settings::Message::Close => {
             state.modal = None;
         }
-        settings::Message::SelectCategory(category) => {
-            if let Some(s) = state.settings_mut() {
-                s.category = category;
-            }
+        settings::Message::ReduceMotionToggled => {
+            state.reduce_motion = !state.reduce_motion;
+            state.persist_settings();
         }
         settings::Message::ThemeChanged(preference) => {
             // Theme applies live: `set_preference` reseeds the render-time cache,

@@ -1,175 +1,184 @@
 //! Full-screen preview mode for culling workflow.
+//!
+//! The photograph has the whole window. It is fitted between the bars, which
+//! float over it on glass, and runs on beneath them once zoomed in.
 
 use ferrocull_core::media::Item;
 use iced::{
-    Alignment, Element, Fill,
-    widget::{Space, button, center, column, container, row, text},
+    Center, Element, Fill, Padding,
+    alignment::Horizontal,
+    widget::{Space, column, container, image, opaque, row, stack},
 };
-use iced_aw::Spinner;
 
 use crate::{
+    icons, kit,
     media_view::BurstStatus,
     messages::{Message, preview},
     styles,
-    theme::spacing,
-    views::{self, status},
-    widgets::{ViewState, Viewer},
+    theme::{height, spacing, tokens},
+    views::{self, info, status},
+    widgets::{ViewState, glass::Pane},
 };
 
-/// Renders the top bar with filename, position, and close button.
+/// Height of the pieces of the top bar.
+const PIECE: f32 = 36.0;
+/// Room held on either side of the capture settings, for the burst control on
+/// the left. Equal on both sides, so the settings stay centred without one.
+const BURST: f32 = 130.0;
+
+/// Where the frame stands, its file name with its marks, and the way out: three
+/// pieces of glass, so the photograph shows between them.
 pub(crate) fn top_bar(
     item: &Item,
+    is_tagged: bool,
     position: Option<usize>,
     total: usize,
 ) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
-    let filename = item
-        .path
-        .file_name()
-        .expect("item path has no filename")
-        .to_string_lossy()
-        .into_owned();
-
-    // The item may not be in the filtered view (e.g. it was just rejected with
-    // "hide rejected" on); show "–" rather than a misleading position.
-    let position_label = position.map_or_else(|| "–".to_owned(), |p| (p + 1).to_string());
-    let position_text = text(format!("{position_label} / {total}"))
-        .size(13)
-        .color(palette.background.weak.text);
-
-    let filename_text = text(filename).size(13).color(palette.background.base.text);
-
-    let close_btn = button(
-        crate::icons::close()
-            .size(14)
-            .color(palette.background.base.text),
-    )
-    .padding([6, 12])
-    .style(styles::ghost_button)
-    .on_press(Message::Preview(preview::Message::Close));
-
-    container(
-        row![
-            position_text,
-            Space::new().width(Fill),
-            filename_text,
-            Space::new().width(Fill),
-            close_btn,
-        ]
-        .align_y(Alignment::Center)
-        .padding([spacing::SM, spacing::LG]),
-    )
-    .style(styles::preview_bar)
-    .width(Fill)
-    .into()
-}
-
-/// Renders the image viewer area with the frame's status marks overlaid.
-pub(crate) fn image_area(
-    preview_image: Option<&iced::widget::image::Handle>,
-    view_state: ViewState,
-    item: &Item,
-    is_tagged: bool,
-) -> Element<'static, Message> {
-    let content: Element<'static, Message> = preview_image.map_or_else(
-        || {
-            center(Spinner::new().width(40.0).height(40.0).circle_radius(3.0))
-                .width(Fill)
-                .height(Fill)
-                .into()
-        },
-        |handle| {
-            Viewer::new(handle.clone(), view_state, |e| {
-                Message::Preview(preview::Message::ViewStateChanged(e))
-            })
-            .min_scale(0.25)
-            .max_scale(8.0)
-            .scale_step(0.25)
-            .width(Fill)
-            .height(Fill)
+    let close =
+        kit::icon(icons::close(), false).on_press(Message::Preview(preview::Message::Close));
+    let piece = |pane, content| {
+        opaque(kit::glass(
+            pane,
+            container(content)
+                .padding([0.0, spacing::XS])
+                .center_y(PIECE),
+        ))
+    };
+    row![
+        container(piece(
+            Pane::PreviewPosition,
+            views::position(position, total)
+        ))
+        .width(Fill),
+        piece(
+            Pane::PreviewName,
+            status::chip(item, is_tagged, tokens().ink)
+        ),
+        container(piece(
+            Pane::PreviewClose,
+            kit::tip(
+                close,
+                "Close (Esc)",
+                iced::widget::tooltip::Position::Bottom
+            )
             .into()
-        },
-    );
-
-    // The horizontal inset matches the top bar's padding so the row's left
-    // edge lines up with the position text directly above it; the vertical one
-    // is larger so the row clears the bar rather than hugging it.
-    status::marked(content, item, is_tagged, [spacing::LG, spacing::LG])
-}
-
-/// The info strip's burst badge: the grid's pill, worded for the one frame on
-/// screen, folding the same burst when pressed.
-pub(crate) fn burst_badge(status: BurstStatus) -> Element<'static, Message> {
-    views::burst::badge(
-        views::burst::strip_label(status),
-        views::burst::Size::Strip,
-        Message::Preview(preview::Message::ToggleBurst),
-    )
-}
-
-/// Renders the bottom bar with navigation and pre-mapped item controls.
-pub(crate) fn bottom_bar(item_controls: Element<'static, Message>) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
-
-    let nav_prev = button(
-        crate::icons::nav_previous()
-            .size(14)
-            .color(palette.background.base.text),
-    )
-    .padding([10, 20])
-    .style(styles::ghost_button)
-    .on_press(Message::Preview(preview::Message::Prev));
-
-    let nav_next = button(
-        crate::icons::nav_next()
-            .size(14)
-            .color(palette.background.base.text),
-    )
-    .padding([10, 20])
-    .style(styles::ghost_button)
-    .on_press(Message::Preview(preview::Message::Next));
-
-    container(
-        row![
-            nav_prev,
-            Space::new().width(spacing::LG),
-            item_controls,
-            Space::new().width(Fill),
-            nav_next,
-        ]
-        .align_y(Alignment::Center)
-        .padding([spacing::SM, spacing::LG]),
-    )
-    .style(styles::preview_bar)
-    .width(Fill)
+        ))
+        .align_right(Fill),
+    ]
+    .spacing(spacing::SM)
     .into()
 }
 
-/// Assembles the full preview overlay from pre-built sub-elements.
-///
-/// `info` is the info-strip readout when the strip is open. It sits between the
-/// image and the bottom bar, so it never covers image pixels and the bottom bar
-/// keeps its single job of carrying the item controls.
+/// The info strip's burst control, folding the same burst the grid's does.
+pub(crate) fn burst_control(status: BurstStatus) -> Element<'static, Message> {
+    views::burst::strip_control(status, Message::Preview(preview::Message::ToggleBurst))
+}
+
+/// The capture settings of the frame, fronted by the control of its burst.
+pub(crate) fn info(
+    values: &[String; info::FIELD_COUNT],
+    burst: Option<Element<'static, Message>>,
+) -> Element<'static, Message> {
+    let t = tokens();
+    row![
+        container(burst).width(BURST).align_x(Horizontal::Right),
+        info::strip(values, [false; info::FIELD_COUNT], t.ink, t.ink_secondary),
+        Space::new().width(BURST),
+    ]
+    .spacing(spacing::MD)
+    .align_y(Center)
+    .height(info::HEIGHT)
+    .into()
+}
+
+/// What the bars leave free, where the photograph is fitted.
+fn safe_area(has_info: bool) -> Padding {
+    let info = if has_info { info::HEIGHT } else { 0.0 };
+    Padding {
+        top: PIECE + 2.0 * spacing::SM,
+        right: spacing::SM,
+        bottom: height::BAR + info + 2.0 * spacing::SM,
+        left: spacing::SM,
+    }
+}
+
+/// The whole view: the photograph, or a spinner until it is decoded, under the
+/// `top` bar and the bar of `item_controls`, with the capture settings in `info`
+/// above those while they are open.
 pub(crate) fn compose(
     top: Element<'static, Message>,
-    image: Element<'static, Message>,
+    photograph: Option<&image::Handle>,
+    view_state: ViewState,
     info: Option<Element<'static, Message>>,
-    bottom: Element<'static, Message>,
+    item_controls: Element<'static, Message>,
 ) -> Element<'static, Message> {
-    let content = column![
-        top,
-        container(image)
-            .width(Fill)
-            .height(Fill)
-            .center_x(Fill)
-            .center_y(Fill),
-    ]
-    .extend(info)
-    .push(bottom);
+    let photograph = container(views::photograph(
+        photograph,
+        view_state,
+        safe_area(info.is_some()),
+        |event| Message::Preview(preview::Message::ViewStateChanged(event)),
+    ))
+    .width(Fill)
+    .height(Fill)
+    .style(|_| styles::table(tokens()));
 
-    container(content)
-        .width(Fill)
-        .height(Fill)
-        .style(styles::preview_background)
-        .into()
+    let controls = row![
+        views::previous(Message::Preview(preview::Message::Prev)),
+        item_controls,
+        views::next(Message::Preview(preview::Message::Next)),
+    ]
+    .spacing(spacing::LG)
+    .align_y(Center)
+    .height(height::BAR);
+    let bottom = opaque(kit::glass(
+        Pane::PreviewControls,
+        container(column![info, controls].align_x(Center)).padding([0.0, spacing::SM]),
+    ));
+    let bars = column![
+        top,
+        Space::new().height(Fill),
+        container(bottom).center_x(Fill)
+    ]
+    .padding(spacing::SM);
+
+    stack![photograph, bars].into()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::Size;
+
+    use super::{PIECE, top_bar};
+    use crate::{headless, views::status::tests::item};
+
+    /// Tagging and rejecting while looking at a frame must not shift the
+    /// photograph under the bar.
+    #[test]
+    fn the_top_bar_keeps_its_height_whatever_the_marks() {
+        let renderer = headless::renderer();
+        let bar = |rating, is_ingested, is_tagged| {
+            let node = headless::lay_out(
+                &renderer,
+                top_bar(&item(rating, is_ingested), is_tagged, Some(0), 12),
+                Size::new(1000.0, 700.0),
+            );
+            let chip = node.children()[1].bounds();
+            (node.size().height, chip.y, chip.height, chip.width)
+        };
+        let clean = bar(0, false, false);
+        assert_eq!(clean.0, PIECE);
+        for (mark, marked) in [
+            ("tagged", bar(0, false, true)),
+            ("rejected", bar(-1, false, false)),
+            ("ingested", bar(0, true, false)),
+            ("all three", bar(-1, true, true)),
+        ] {
+            assert_eq!(
+                (clean.0, clean.1, clean.2),
+                (marked.0, marked.1, marked.2),
+                "{mark}"
+            );
+            assert!(marked.3 > clean.3, "the chip shows {mark}");
+        }
+    }
 }

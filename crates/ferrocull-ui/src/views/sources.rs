@@ -1,93 +1,68 @@
-//! Source panel with storage indicators.
+//! The list of sources, with storage indicators.
 
 use std::{collections::BTreeSet, path::PathBuf};
 
 use ferrocull_devices::{Filesystem, Source};
 use iced::{
-    Center, Element, Fill, Length,
-    widget::{Space, button, checkbox, column, container, progress_bar, row, text},
+    Center, Element, Fill,
+    widget::{column, row, text},
 };
 
-use crate::{icons, messages::sources::Message, styles, theme::spacing};
+use crate::{
+    icons, kit,
+    messages::sources::Message,
+    styles,
+    theme::{Surface, spacing},
+};
 
-pub(crate) fn sources_panel(
+pub(crate) fn source_list(
     sources: &[Source],
     selected: &BTreeSet<PathBuf>,
 ) -> Element<'static, Message> {
-    let palette = crate::theme::palette();
-    let source_list: Element<'static, Message> = if sources.is_empty() {
-        container(
-            text("No sources detected")
-                .size(12)
-                .color(palette.background.strong.text),
-        )
-        .padding([spacing::LG, 0.0])
-        .into()
-    } else {
-        column(sources.iter().map(|source| {
-            let path = source.path();
-            let (toggle_msg, action) = match source {
-                Source::Storage(s) if s.filesystem == Filesystem::Unmounted => (
-                    None,
-                    Some(Action {
-                        label: "Mount",
-                        message: Message::MountStorage(s.device_path.clone()),
-                        style: styles::primary_button,
-                    }),
-                ),
-                // Media the OS cannot read offers nothing to scan and cannot be
-                // mounted, so unmounting it is the only action left.
-                Source::Storage(s) if s.filesystem == Filesystem::Unreadable => (
-                    None,
-                    Some(Action {
-                        label: "Unmount",
-                        message: Message::UnmountStorage(s.device_path.clone()),
-                        style: styles::secondary_button,
-                    }),
-                ),
-                Source::Storage(s) => (
-                    Some(Message::SourceToggled(path.to_path_buf())),
-                    Some(Action {
-                        label: "Unmount",
-                        message: Message::UnmountStorage(s.device_path.clone()),
-                        style: styles::secondary_button,
-                    }),
-                ),
-                _ => (Some(Message::SourceToggled(path.to_path_buf())), None),
-            };
-            let is_selected = toggle_msg.is_some() && selected.contains(path);
-            source_row(source, is_selected, toggle_msg, action, &palette)
-        }))
-        .spacing(spacing::SM)
-        .into()
-    };
-
-    let actions = row![
-        button(
-            text("Add Directory...")
-                .size(11)
-                .color(palette.background.base.text)
-        )
-        .on_press(Message::AddDirectoryClicked)
-        .padding([spacing::XS, spacing::SM])
-        .style(styles::secondary_button),
-        Space::new().width(Fill),
-        button(text("Refresh").size(11).color(palette.background.weak.text))
-            .on_press(Message::RefreshSources)
-            .padding([spacing::XS, spacing::SM])
-            .style(styles::ghost_button),
-    ]
-    .spacing(spacing::SM);
-
-    column![source_list, Space::new().height(spacing::SM), actions,]
-        .spacing(spacing::XS)
-        .into()
+    if sources.is_empty() {
+        return kit::inset(kit::note(
+            "Memory cards and cameras appear here when you connect them.",
+        ))
+        .into();
+    }
+    column(sources.iter().map(|source| {
+        let path = source.path();
+        let (toggle_msg, action) = match source {
+            Source::Storage(s) if s.filesystem == Filesystem::Unmounted => (
+                None,
+                Some(Action {
+                    label: "Mount",
+                    message: Message::MountStorage(s.device_path.clone()),
+                }),
+            ),
+            // Media the OS cannot read offers nothing to scan and cannot be
+            // mounted, so unmounting it is the only action left.
+            Source::Storage(s) if s.filesystem == Filesystem::Unreadable => (
+                None,
+                Some(Action {
+                    label: "Unmount",
+                    message: Message::UnmountStorage(s.device_path.clone()),
+                }),
+            ),
+            Source::Storage(s) => (
+                Some(Message::SourceToggled(path.to_path_buf())),
+                Some(Action {
+                    label: "Unmount",
+                    message: Message::UnmountStorage(s.device_path.clone()),
+                }),
+            ),
+            _ => (Some(Message::SourceToggled(path.to_path_buf())), None),
+        };
+        let is_selected = toggle_msg.is_some() && selected.contains(path);
+        source_row(source, is_selected, toggle_msg, action)
+    }))
+    .spacing(spacing::SM)
+    .into()
 }
 
 struct Action {
     label: &'static str,
     message: Message,
-    style: fn(&iced::Theme, button::Status) -> button::Style,
 }
 
 fn source_row(
@@ -95,7 +70,6 @@ fn source_row(
     is_selected: bool,
     on_toggle: Option<Message>,
     action: Option<Action>,
-    palette: &iced::theme::palette::Extended,
 ) -> Element<'static, Message> {
     let (icon, name, subtitle, storage) = match source {
         Source::Storage(s) => (
@@ -119,57 +93,53 @@ fn source_row(
         ),
     };
 
-    let mut header = row![].spacing(spacing::SM).align_y(Center);
+    let label = row![
+        icon.size(14),
+        text(name).size(kit::TEXT).wrapping(text::Wrapping::None)
+    ]
+    .spacing(spacing::SM)
+    .align_y(Center);
+    // The check box of an on/off control starts where the panel's text does.
+    // A source with nothing to scan keeps its name there instead.
+    let title: Element<'static, Message> = match on_toggle {
+        Some(on_toggle) => kit::on_off(label, is_selected, Some(on_toggle))
+            .width(Fill)
+            .clip(true)
+            .into(),
+        None => kit::inset(label).width(Fill).clip(true).into(),
+    };
+    let action =
+        action.map(|action| kit::button(action.label, Surface::Sheet).on_press(action.message));
+    let header = row![title, action]
+        .align_y(Center)
+        .padding(iced::padding::right(spacing::SM));
 
-    if let Some(toggle_msg) = on_toggle {
-        header = header.push(checkbox(is_selected).on_toggle(move |_| toggle_msg.clone()));
-    }
-
-    header = header
-        .push(icon.size(14))
-        .push(text(name).size(12).color(palette.background.base.text))
-        .push(Space::new().width(Fill));
-
-    if let Some(act) = action {
-        header = header.push(
-            button(text(act.label).size(11).color(palette.background.base.text))
-                .on_press(act.message)
-                .padding([spacing::XS, spacing::SM])
-                .style(act.style),
-        );
-    }
-
-    // Details sit outside the header row so they span the card's full width
-    // instead of being boxed into the column right of the checkbox and icon.
-    let mut path_row = row![
-        text(subtitle)
-            .size(11)
-            .color(palette.background.strong.text),
+    // Details sit outside the header row so they span the panel's full width
+    // instead of being boxed into the column right of the check box and icon.
+    let (size, meter) = storage.map_or((None, None), |(total, used)| {
+        (
+            Some(kit::note(format_storage(used, total)).wrapping(text::Wrapping::None)),
+            Some(kit::progress(
+                storage_ratio(used, total),
+                styles::Progress::Neutral,
+            )),
+        )
+    });
+    let path = row![
+        kit::note(subtitle)
+            .width(Fill)
+            .wrapping(text::Wrapping::WordOrGlyph),
+        size,
     ]
     .spacing(spacing::SM)
     .align_y(Center);
 
-    if let Some((total, used)) = storage {
-        path_row = path_row.push(Space::new().width(Fill)).push(
-            text(format_storage(used, total))
-                .size(11)
-                .color(palette.background.strong.text),
-        );
-    }
-
-    let mut details = column![path_row].spacing(spacing::XS);
-
-    if let Some((total, used)) = storage {
-        details = details.push(
-            container(
-                progress_bar(0.0..=1.0, storage_ratio(used, total)).style(styles::storage_progress),
-            )
-            .width(Fill)
-            .height(Length::Fixed(3.0)),
-        );
-    }
-
-    column![header, details].spacing(spacing::SM).into()
+    column![
+        header,
+        kit::inset(column![path, meter].spacing(spacing::XS))
+    ]
+    .spacing(2)
+    .into()
 }
 
 #[expect(

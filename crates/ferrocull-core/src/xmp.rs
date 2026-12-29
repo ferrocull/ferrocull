@@ -14,8 +14,8 @@ use jiff::{Timestamp, civil, tz::TimeZone};
 use quick_xml::{
     XmlVersion,
     events::{BytesEnd, BytesPI, BytesStart, Event},
-    name::{LocalName, Namespace, ResolveResult},
-    reader::{NsReader, Reader},
+    name::{LocalName, Namespace, NamespaceResolver, ResolveResult},
+    reader::Reader,
     writer::Writer,
 };
 
@@ -38,7 +38,7 @@ pub struct Metadata {
 /// Panics if the XML writer fails on an in-memory `Vec` (should never happen).
 #[must_use]
 pub fn generate_xmp(metadata: &Metadata) -> Vec<u8> {
-    let mut writer = Writer::new_with_indent(io::Cursor::new(Vec::new()), b' ', 1);
+    let mut writer = Writer::new_with_indent(io::Cursor::new(Vec::new()), ' ', 1);
 
     writer
         .write_event(Event::PI(BytesPI::new(
@@ -161,8 +161,9 @@ fn parse_darktable_label(value: &str) -> Option<ColorLabel> {
 /// `rdf:Description`.
 #[must_use]
 pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
-    let mut reader = NsReader::from_str(std::str::from_utf8(content).ok()?);
+    let mut reader = Reader::from_str(std::str::from_utf8(content).ok()?);
     reader.config_mut().expand_empty_elements = true;
+    let mut resolver = NamespaceResolver::default();
 
     let mut found_description = false;
     let mut rating = 0;
@@ -172,10 +173,19 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
     let mut path = Vec::new();
     let mut text = String::new();
     loop {
-        let (namespace, event) = reader.read_resolved_event().ok()?;
-        match event {
+        match reader.read_event().ok()? {
             Event::Start(e) => {
-                path.push(XmpName::new(&namespace, e.local_name()));
+                // `push` looks for repeats among all the attributes it is given. Adding
+                // the declarations one by one keeps the work in step with the size, and
+                // the last of a repeated declaration counts.
+                resolver.push(&BytesStart::new("")).ok()?;
+                for attr in e.attributes().with_checks(false).flatten() {
+                    if let Some(prefix) = attr.key.as_namespace_binding() {
+                        resolver.add(prefix, Namespace(&attr.value)).ok()?;
+                    }
+                }
+                let (namespace, local_name) = resolver.resolve_element(e.name());
+                path.push(XmpName::new(&namespace, local_name));
                 text.clear();
                 if !matches!(path[..], [.., XmpName::Rdf, XmpName::Description]) {
                     continue;
@@ -186,7 +196,7 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
                 let mut first_rating = None;
                 let mut first_label = None;
                 for attr in e.attributes().with_checks(false).flatten() {
-                    let (attr_namespace, name) = reader.resolver().resolve_attribute(attr.key);
+                    let (attr_namespace, name) = resolver.resolve_attribute(attr.key);
                     match XmpName::new(&attr_namespace, name) {
                         XmpName::Rating => {
                             first_rating.get_or_insert_with(|| parse_rating(&attr.value));
@@ -234,6 +244,7 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
                     _ => {}
                 }
                 path.pop();
+                resolver.pop();
                 text.clear();
             }
             Event::Eof => break,
@@ -397,6 +408,24 @@ mod tests {
             let content = generate_xmp(&metadata);
             assert!(is_generated(&content), "{}", content.escape_ascii());
         }
+    }
+
+    /// Ingest replaces only sidecars it can write again byte for byte, so one
+    /// from an earlier version stays Ferrocull's only while the output holds.
+    #[test]
+    fn a_sidecar_from_an_earlier_version_is_recognized() {
+        let earlier = "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">
+ <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">
+  <rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" \
+             xmp:Rating=\"-1\" xmp:Label=\"Yellow\" \
+             xmp:Nickname=\"A&amp;B &lt;1&gt; &quot;é&quot; &apos;x&apos;&#9;&#10;海辺.CR2\" \
+             xmp:CreateDate=\"2024-05-01\"/>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end=\"w\"?>
+";
+        assert!(is_generated(earlier.as_bytes()));
     }
 
     #[test]
@@ -750,6 +779,59 @@ mod tests {
             ),
             (0, None)
         );
+    }
+
+    #[test]
+    fn a_nested_declaration_ends_with_its_element() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <q xmlns:xmp="http://example.com/"/>
+   <xmp:Rating>4</xmp:Rating>
+  </rdf:Description>"#
+            ),
+            (4, None)
+        );
+    }
+
+    #[test]
+    fn the_last_of_repeated_declarations_counts() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:xmp="http://example.com/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>"#
+            ),
+            (4, None)
+        );
+    }
+
+    #[test]
+    fn a_declaration_after_an_unreadable_attribute_counts() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:xmp=unquoted
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>"#
+            ),
+            (4, None)
+        );
+    }
+
+    #[test]
+    fn a_forbidden_namespace_declaration_refuses_the_whole_sidecar() {
+        for declaration in [
+            r#"xmlns:="http://example.com/""#,
+            r#"xmlns="http://www.w3.org/XML/1998/namespace""#,
+            r#"xmlns="http://www.w3.org/2000/xmlns/""#,
+            r#"dc:source=unquoted xmlns:dc="http://www.w3.org/2000/xmlns/""#,
+        ] {
+            let content = format!(
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>
+  <rdf:Description {declaration}/>
+</rdf:RDF>"#
+            );
+            assert!(parse_xmp(content.as_bytes()).is_none(), "{declaration}");
+        }
     }
 
     #[test]

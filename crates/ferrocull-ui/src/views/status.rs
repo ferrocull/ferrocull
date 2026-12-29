@@ -1,21 +1,22 @@
 //! Shared status-mark vocabulary: which marks apply to a frame, and how they
 //! draw. The grid, preview, and compare views all render from here so the same
-//! glyph, colour, and corner mean the same thing everywhere.
+//! glyph and colour mean the same thing everywhere.
 
 use ferrocull_core::media::Item;
 use iced::{
-    Element, Fill,
-    widget::{Stack, container},
+    Color, Element,
+    widget::{Text, container, row, text},
 };
 
 use crate::{
+    fonts, icons,
     media_view::TagState,
     styles,
-    theme::{colors, spacing},
+    theme::{Tokens, radius, tokens},
 };
 
 /// A status mark applicable to a frame, in the order marks are laid out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Mark {
     Rejected,
     Tagged,
@@ -47,110 +48,99 @@ pub(crate) fn marks(item: &Item, tag: TagState) -> Vec<Mark> {
     marks
 }
 
-/// Badge row for a frame's status marks, anchored top-left of whatever it is
-/// stacked over. `None` when no mark applies, so a clean frame draws no chrome
-/// at all.
-///
-/// `size` is the glyph size; pill padding scales with it. The grid draws at
-/// 10, the full-screen views at 12 — a mark sized for a 200px tile is lost on
-/// a screen. `inset` is the gap to the corner, which each view sets to line
-/// the row up with its own chrome.
-#[must_use]
-pub(crate) fn badge_row<Message: 'static>(
-    item: &Item,
-    tag: TagState,
-    size: f32,
-    inset: impl Into<iced::Padding>,
-) -> Option<Element<'static, Message>> {
-    let marks = marks(item, tag);
-    if marks.is_empty() {
-        return None;
-    }
-
-    let row = marks.into_iter().fold(
-        iced::widget::Row::new().spacing(spacing::XS),
-        |row, mark| row.push(pill(mark, size)),
-    );
-
-    Some(
-        container(row)
-            .width(Fill)
-            .height(Fill)
-            .align_x(iced::alignment::Horizontal::Left)
-            .align_y(iced::alignment::Vertical::Top)
-            .padding(inset)
-            .into(),
-    )
+/// How a surface carrying a frame's marks is painted: a caption under a grid
+/// photograph, or the file name chip of preview and compare.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Paint {
+    pub fill: Option<Color>,
+    pub ink: Color,
+    /// Ink of the reject cross.
+    pub cross: Color,
+    /// Ink of the tag check.
+    pub check: Color,
+    pub outline: Option<Color>,
 }
 
-/// Glyph size for the full-screen views. A mark sized for a 200px grid tile
-/// is lost on a whole screen — this reads at a glance from a normal viewing
-/// distance without competing with the photograph.
-const FULLSCREEN_SIZE: f32 = 18.0;
-
-/// `content` with the frame's status marks stacked over it, for the
-/// full-screen views. Overlaying here rather than inside the zoom/pan viewer
-/// anchors the marks to the viewport, so they stay put under zoom and pan;
-/// stacking over whatever `content` is means they draw over the loading
-/// spinner too, and state is legible before the pixels arrive.
+/// The paint for `marks`. `plain` is the ink of a surface no mark fills, which
+/// depends on what lies behind it.
 ///
-/// The tag state is the frame's own — a full-screen view judges the photo in
-/// front of you, never a hidden group — so no partial mark can appear here.
-#[must_use]
-pub(crate) fn marked<Message: 'static>(
-    content: Element<'static, Message>,
+/// The fill says one thing, that the frame will be ingested, so a rejected frame
+/// that is still tagged keeps it beside its cross. A group tagged only in part
+/// never takes the fill, which would claim the whole of it. Rejection steps the
+/// name back.
+pub(crate) fn paint(t: &Tokens, marks: &[Mark], plain: Color) -> Paint {
+    let is_tagged = marks.contains(&Mark::Tagged);
+    let is_partial = marks.contains(&Mark::PartiallyTagged);
+    let ink = if is_tagged {
+        t.ink
+    } else if marks.contains(&Mark::Rejected) {
+        t.ink_secondary_on_table
+    } else {
+        plain
+    };
+    Paint {
+        fill: is_tagged.then_some(t.tagged),
+        ink,
+        cross: t.error,
+        check: t.amber_ink,
+        outline: is_partial.then_some(t.amber_ink),
+    }
+}
+
+/// The glyph of `mark` in its ink. The caller sets the size.
+pub(crate) fn icon(mark: Mark, paint: Paint) -> Text<'static> {
+    match mark {
+        Mark::Rejected => icons::reject().color(paint.cross),
+        Mark::Tagged | Mark::PartiallyTagged => icons::tag_check().color(paint.check),
+        Mark::Ingested => icons::ingested().color(paint.ink),
+    }
+}
+
+/// The file name with its marks, for a view that shows one frame large. The name
+/// is always there, so nothing around it moves when a state changes.
+///
+/// The tag state is the frame's own: these views judge the photograph in front of
+/// you, never a hidden group, so no partial mark can appear. `plain` is the ink
+/// of an unmarked name on whatever the chip lies on.
+pub(crate) fn chip<Message: 'static>(
     item: &Item,
     is_tagged: bool,
-    inset: impl Into<iced::Padding>,
+    plain: Color,
 ) -> Element<'static, Message> {
-    match badge_row(item, TagState::of_frame(is_tagged), FULLSCREEN_SIZE, inset) {
-        Some(badges) => Stack::new()
-            .width(Fill)
-            .height(Fill)
-            .push(content)
-            .push(badges)
-            .into(),
-        None => content,
-    }
-}
+    const TEXT: f32 = 12.0;
+    const HEIGHT: f32 = 24.0;
 
-/// One mark as a pill. Rejected is a filled red badge; tagged and ingested are
-/// ink on the shared warm-black badge fill, differing only in hue.
-fn pill<Message: 'static>(mark: Mark, size: f32) -> Element<'static, Message> {
-    let pad_y = size * 0.2;
-    match mark {
-        // The same reject mark the "Hide" filter toggle carries.
-        Mark::Rejected => container(crate::icons::reject().size(size))
-            .padding([pad_y, size * 0.6])
-            .style(styles::rounded_badge(colors::BADGE_REJECTED))
-            .into(),
-        Mark::Tagged => container(crate::icons::tag_check().size(size).color(colors::ACCENT))
-            .padding([pad_y, size * 0.5])
-            .style(styles::overlay_badge)
-            .into(),
-        // Same check, outlined instead of solid: the amber ring says "some of
-        // this is tagged" without the solid badge's claim over the whole group.
-        // The card also withholds the tagged wash, which is the cue that reads
-        // first at thumbnail size.
-        Mark::PartiallyTagged => {
-            container(crate::icons::tag_check().size(size).color(colors::ACCENT))
-                .padding([pad_y, size * 0.5])
-                .style(styles::outlined_badge(colors::ACCENT))
-                .into()
-        }
-        Mark::Ingested => container(
-            crate::icons::ingested()
-                .size(size)
-                .color(colors::BADGE_INGESTED),
+    let marks = marks(item, TagState::of_frame(is_tagged));
+    let paint = paint(tokens(), &marks, plain);
+    let name = item
+        .path
+        .file_name()
+        .expect("item path has no filename")
+        .to_string_lossy()
+        .into_owned();
+    let icons = marks
+        .into_iter()
+        .map(|mark| icon(mark, paint).size(TEXT).into());
+    let content = row(icons)
+        .push(
+            text(name)
+                .size(TEXT)
+                .font(fonts::MONO)
+                .color(paint.ink)
+                .wrapping(text::Wrapping::None),
         )
-        .padding([pad_y, size * 0.5])
-        .style(styles::overlay_badge)
-        .into(),
-    }
+        .spacing(6)
+        .align_y(iced::Alignment::Center);
+    container(content)
+        .padding([0.0, 6.0])
+        .center_y(HEIGHT)
+        .clip(true)
+        .style(move |_| styles::state_fill(paint, radius::CONTROL.into()))
+        .into()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use ferrocull_core::{
@@ -159,9 +149,10 @@ mod tests {
     };
     use jiff::Timestamp;
 
-    use super::{Mark, TagState, marks};
+    use super::{Mark, Paint, TagState, marks, paint};
+    use crate::theme::themes;
 
-    fn item(rating: i8, is_ingested: bool) -> Item {
+    pub(crate) fn item(rating: i8, is_ingested: bool) -> Item {
         let second = "2024-01-01T12:00:00Z".parse::<Timestamp>().unwrap();
         Item {
             path: PathBuf::from("/cards/A/DSC_0001.NEF"),
@@ -245,5 +236,46 @@ mod tests {
             marks(&item(-1, true), TagState::Tagged),
             vec![Mark::Rejected, Mark::Tagged, Mark::Ingested]
         );
+    }
+
+    /// The rows of the design's caption table, in both themes.
+    #[test]
+    fn the_fill_says_tagged_and_a_partial_tag_only_outlines() {
+        for (theme, t) in themes() {
+            let plain = t.ink_on_table;
+            let painted =
+                |rating: i8, tag: TagState| paint(t, &marks(&item(rating, false), tag), plain);
+            let unfilled = Paint {
+                fill: None,
+                ink: plain,
+                cross: t.error,
+                check: t.amber_ink,
+                outline: None,
+            };
+            let rejected = Paint {
+                ink: t.ink_secondary_on_table,
+                ..unfilled
+            };
+            let tagged = Paint {
+                fill: Some(t.tagged),
+                ink: t.ink,
+                ..unfilled
+            };
+            let outlined = |paint: Paint| Paint {
+                outline: Some(t.amber_ink),
+                ..paint
+            };
+            let table = [
+                (0, TagState::Untagged, unfilled),
+                (0, TagState::Tagged, tagged),
+                (0, TagState::Partial, outlined(unfilled)),
+                (-1, TagState::Untagged, rejected),
+                (-1, TagState::Tagged, tagged),
+                (-1, TagState::Partial, outlined(rejected)),
+            ];
+            for (rating, tag, expected) in table {
+                assert_eq!(painted(rating, tag), expected, "{theme}: {rating} {tag:?}");
+            }
+        }
     }
 }

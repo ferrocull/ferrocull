@@ -33,7 +33,7 @@ pub(crate) mod compare {
         /// Promote candidate to select, find new candidate (G key)
         Promote,
         /// Toggle synchronized zoom/pan (L key)
-        ToggleLockScroll,
+        ToggleSyncZoom,
         /// Active pane changed (for ratings/actions)
         ActivePaneChanged(Pane),
         /// Navigate candidate to next image (arrows)
@@ -66,6 +66,9 @@ pub(crate) mod grid {
     /// Messages for grid and media item interactions.
     #[derive(Debug, Clone)]
     pub(crate) enum Message {
+        /// A click aimed at the card of this item. The card can have left the
+        /// grid since it was drawn, and the click then does nothing.
+        OnCard(usize, Box<Self>),
         /// Click on thumbnail: sets focus to this item.
         FileFocused(PathBuf),
         /// `T` key or Cmd/Ctrl+Click on thumbnail: tags the whole group, or
@@ -91,7 +94,8 @@ pub(crate) mod grid {
         UntagAll,
         /// `X` key or reject button: toggles like [`Self::RatingToggled`].
         RejectFile(PathBuf),
-        BurstToggled(Timestamp),
+        /// Click on the burst badge of this item's card.
+        BurstToggled(usize, Timestamp),
         /// Item the cursor sits over in the grid, `None` over no card.
         ThumbnailHover(Option<usize>),
         StarHover(Option<i8>),
@@ -190,7 +194,9 @@ pub(crate) mod filters {
     #[derive(Debug, Clone, Copy)]
     pub(crate) enum Message {
         SortChanged(SortOrder),
-        AscendingToggled,
+        DirectionChanged {
+            ascending: bool,
+        },
         FilterChanged(FilterMode),
         NewOnlyToggled,
         GroupRawJpegToggled,
@@ -232,7 +238,7 @@ pub(crate) mod preview {
         Next,
         NavigateTo(usize),
         /// Collapse/expand the burst the previewed frame belongs to (`B` key or
-        /// a click on the info strip's burst badge).
+        /// a click on the info strip's burst control).
         ToggleBurst,
         /// View state changed (zoom/pan from `Viewer`)
         ViewStateChanged(widgets::Event),
@@ -261,33 +267,14 @@ pub(crate) mod settings {
 
     use ferrocull_core::{ThemePreference, cache};
 
-    /// Settings popup category, shown as the left rail.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub(crate) enum Category {
-        #[default]
-        Appearance,
-        Storage,
-    }
-
-    impl Category {
-        pub(crate) const ALL: [Self; 2] = [Self::Appearance, Self::Storage];
-
-        pub(crate) fn label(self) -> &'static str {
-            match self {
-                Self::Appearance => "Appearance",
-                Self::Storage => "Storage",
-            }
-        }
-    }
-
     /// Messages for the Settings popup.
     #[derive(Debug, Clone)]
     pub(crate) enum Message {
         Open,
         Close,
-        SelectCategory(Category),
         /// Theme applies live (no confirmation).
         ThemeChanged(ThemePreference),
+        ReduceMotionToggled,
         /// Stage a new thumbnail resolution awaiting confirmation (destructive:
         /// clears and regenerates the thumbnail cache).
         ThumbnailResolutionSelected(u32),
@@ -309,6 +296,7 @@ pub(crate) mod settings {
 use std::path::PathBuf;
 
 use ferrocull_core::{
+    Hook,
     media::{CaptureSettings, CaptureTime},
     xmp::Metadata,
 };
@@ -343,6 +331,14 @@ pub(crate) struct IngestResult {
     pub failures: Vec<FailureInfo>,
 }
 
+/// What an ingest runs once its files are copied, as set when it started: an
+/// edit made while it runs is for the next one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PostIngest {
+    pub enabled_hooks: Vec<Hook>,
+    pub dest_dir: PathBuf,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SuccessInfo {
     pub source: PathBuf,
@@ -368,13 +364,17 @@ pub(crate) struct FailureInfo {
     pub rendered_dest: Option<String>,
 }
 
-/// Config panel section identifiers.
+/// Ingest panel section identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Section {
+    Profiles,
     Destination,
     Rename,
+    /// The variables a rename pattern understands, folded inside its section.
+    Variables,
     Backup,
     Hooks,
+    JobCode,
 }
 
 /// Panel identifiers for collapse/expand.
@@ -382,6 +382,13 @@ pub(crate) enum Section {
 pub(crate) enum Panel {
     Left,
     Right,
+}
+
+/// The surfaces the toolbar opens. One is open at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Popover {
+    Filter,
+    View,
 }
 
 #[derive(Debug, Clone)]
@@ -402,6 +409,10 @@ pub(crate) enum Message {
     /// so the readout is on or off everywhere at once.
     ToggleInfoStrip,
     TogglePanel(Panel),
+    PopoverToggled(Popover),
+    PopoverDismissed,
+    /// A frame is about to be drawn while something moves.
+    Frame,
     PanelResized(Panel, f32),
     PanelResizeEnd,
     /// Carries both the base key (layout key without modifiers, for
@@ -421,7 +432,7 @@ pub(crate) enum Message {
     ThumbnailsComplete,
     ThumbnailLoaded(PathBuf, iced::widget::image::Handle),
     IngestProgressUpdate(IngestSnapshot),
-    IngestComplete(IngestResult),
+    IngestComplete(IngestResult, PostIngest),
     PreviewLoaded(u64, PathBuf, Result<Vec<u8>, String>),
     PreviewAllocated(
         u64,
@@ -435,7 +446,8 @@ pub(crate) enum Message {
     Tick,
     OsThemeDetected(bool),
     /// Main window opened — kicks off the initial scale-factor fetch.
-    WindowOpened(iced::window::Id),
+    WindowOpened(iced::window::Id, iced::Size),
+    WindowResized(iced::Size),
     /// Window scale factor (initial fetch or monitor change) — grid cell
     /// widths are floored to whole physical pixels with it.
     WindowScaleChanged(f32),
