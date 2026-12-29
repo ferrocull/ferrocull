@@ -337,20 +337,17 @@ impl Ferrocull {
     /// started from.
     pub(super) fn missing_destination(
         &self,
-        items: &(impl Iterator<Item = usize> + Clone),
+        mut items: impl Iterator<Item = usize>,
     ) -> Option<String> {
-        [
-            ("Photos", &self.photos_dest, false),
-            ("Videos", &self.videos_dest, true),
-        ]
-        .into_iter()
-        .find(|&(_, dest, videos)| {
-            !Path::new(dest).is_absolute()
-                && items
-                    .clone()
-                    .any(|idx| (self.media.item(idx).media_type == FileCategory::Video) == videos)
+        items.find_map(|idx| {
+            let (name, dest) = if self.media.item(idx).media_type == FileCategory::Video {
+                ("Videos", &self.videos_dest)
+            } else {
+                ("Photos", &self.photos_dest)
+            };
+            (!Path::new(dest).is_absolute())
+                .then(|| format!("Enter the full path of the {name} destination"))
         })
-        .map(|(name, ..)| format!("Enter the full path of the {name} destination"))
     }
 
     /// Ingest the given items: create sipper for progress tracking. Each item
@@ -371,7 +368,7 @@ impl Ferrocull {
                 return Task::none();
             }
         };
-        if let Some(reason) = self.missing_destination(&files.iter().map(|&(idx, _)| idx)) {
+        if let Some(reason) = self.missing_destination(files.iter().map(|&(idx, _)| idx)) {
             self.error(reason);
             return Task::none();
         }
@@ -559,7 +556,6 @@ mod tests {
         ingest::{Error, Failure, Success},
         media::{CaptureSettings, CaptureTime},
     };
-    #[cfg(unix)]
     use iced::futures::StreamExt;
     use jiff::Timestamp;
 

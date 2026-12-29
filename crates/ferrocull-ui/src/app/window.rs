@@ -740,7 +740,7 @@ fn ingest_footer(state: &Ferrocull) -> Element<'_, Message> {
     let tagged = state.selected.len();
     let is_running = state.ingest_progress.is_some();
     let missing = state
-        .missing_destination(&state.selected.iter().copied())
+        .missing_destination(state.selected.iter().copied())
         .filter(|_| !is_running);
     let start = (tagged > 0 && !is_running && missing.is_none())
         .then_some(Message::Destination(destination_msg::Message::StartIngest));
