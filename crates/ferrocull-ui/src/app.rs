@@ -146,6 +146,9 @@ struct IngestProgress {
     /// Primary media bytes only; extras and XMP writes advance the file count.
     total_bytes: u64,
     bytes_copied: u64,
+    /// How many backup destinations the ingest started with. The list can be
+    /// edited while it runs.
+    backups: usize,
 }
 
 /// State for full-screen preview mode. Created on enter, dropped on exit.

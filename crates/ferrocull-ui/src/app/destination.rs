@@ -386,6 +386,7 @@ impl Ferrocull {
             files_completed: 0,
             total_bytes,
             bytes_copied: 0,
+            backups: job.backup_destinations.len(),
         });
 
         let ingest_sipper = sipper(async move |mut sender| {
@@ -524,7 +525,10 @@ mod tests {
         Cell, FailureInfo, Ferrocull, FileCategory, Item, Message, PathBuf, Pattern,
         failure_reason, item_to_media_file, results_to_ingest_result,
     };
-    use crate::messages::{destination, filters, grid};
+    use crate::{
+        app::window::backup_note,
+        messages::{destination, filters, grid},
+    };
 
     /// The reason names the side that failed: a pulled card and a full disk are
     /// fixed in different places.
@@ -578,6 +582,46 @@ mod tests {
         );
         assert!(!reason.to_lowercase().contains("backup"), "{reason}");
         assert_eq!(reason.lines().count(), 1, "{reason}");
+    }
+
+    /// An ingest keeps the backup list it started with, so an edit made while
+    /// it runs is for the next one.
+    #[test]
+    fn the_backup_note_describes_the_running_ingest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let one = Some("Also copied to 1 backup directory.");
+        let two = Some("Also copied to 2 backup directories.");
+        let picked = |name: &str| {
+            let path = Some(dir.path().join(name));
+            Message::Destination(destination::Message::BackupDestPicked(path))
+        };
+        let removed = || Message::Destination(destination::Message::RemoveBackup(0));
+        let start = || Message::Destination(destination::Message::StartIngest);
+        let complete = || Message::IngestComplete(results_to_ingest_result(Vec::new()));
+        let photo = Item {
+            path: PathBuf::from("/src/d.CR3"),
+            ..item(CaptureSettings::default())
+        };
+        let tagged = state.media.insert(photo, &state.config.params());
+        state.selected.insert(tagged);
+
+        // Dropping the task leaves the ingest running without copying anything.
+        drop(dispatch(&mut state, start()));
+        assert!(state.ingest_progress.is_some(), "the ingest did not start");
+        drop(dispatch(&mut state, picked("first")));
+        assert_eq!(backup_note(&state), None, "a backup nobody makes");
+        drop(dispatch(&mut state, complete()));
+        assert_eq!(backup_note(&state).as_deref(), one);
+
+        drop(dispatch(&mut state, start()));
+        drop(dispatch(&mut state, removed()));
+        assert_eq!(backup_note(&state).as_deref(), one, "a hidden backup");
+        drop(dispatch(&mut state, picked("second")));
+        drop(dispatch(&mut state, picked("third")));
+        assert_eq!(backup_note(&state).as_deref(), one);
+        drop(dispatch(&mut state, complete()));
+        assert_eq!(backup_note(&state).as_deref(), two);
     }
 
     /// `d` and `e` failed, and so did `gone`, which is no longer loaded.
