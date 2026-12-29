@@ -175,16 +175,15 @@ pub fn parse_xmp(content: &[u8]) -> Option<Metadata> {
     loop {
         match reader.read_event().ok()? {
             Event::Start(e) => {
-                // The resolver looks for repeats among all the attributes it is given.
-                // Giving it the declarations alone keeps the work in step with the size.
-                let mut attributes = e.attributes();
-                attributes.with_checks(false);
-                let declarations = attributes
-                    .flatten()
-                    .filter(|attr| attr.key.as_namespace_binding().is_some());
-                resolver
-                    .push(&BytesStart::new("").with_attributes(declarations))
-                    .ok()?;
+                // `push` looks for repeats among all the attributes it is given. Adding
+                // the declarations one by one keeps the work in step with the size, and
+                // the last of a repeated declaration counts.
+                resolver.push(&BytesStart::new("")).ok()?;
+                for attr in e.attributes().with_checks(false).flatten() {
+                    if let Some(prefix) = attr.key.as_namespace_binding() {
+                        resolver.add(prefix, Namespace(&attr.value)).ok()?;
+                    }
+                }
                 let (namespace, local_name) = resolver.resolve_element(e.name());
                 path.push(XmpName::new(&namespace, local_name));
                 text.clear();
@@ -782,10 +781,32 @@ mod tests {
         );
     }
 
-    /// Only declarations are looked through for repeats: given every attribute,
-    /// the resolver would take the second one here for a repeat and skip it.
     #[test]
-    fn an_unreadable_declaration_does_not_count_as_a_repeat() {
+    fn a_nested_declaration_ends_with_its_element() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <q xmlns:xmp="http://example.com/"/>
+   <xmp:Rating>4</xmp:Rating>
+  </rdf:Description>"#
+            ),
+            (4, None)
+        );
+    }
+
+    #[test]
+    fn the_last_of_repeated_declarations_counts() {
+        assert_eq!(
+            parse(
+                r#"<rdf:Description xmlns:xmp="http://example.com/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>"#
+            ),
+            (4, None)
+        );
+    }
+
+    #[test]
+    fn a_declaration_after_an_unreadable_attribute_counts() {
         assert_eq!(
             parse(
                 r#"<rdf:Description xmlns:xmp=unquoted
@@ -797,20 +818,19 @@ mod tests {
 
     #[test]
     fn a_forbidden_namespace_declaration_refuses_the_whole_sidecar() {
-        for declarations in [
-            r#"xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dc="http://purl.org/dc/elements/1.1/""#,
-            r#"xmlns="http://example.com/" xmlns="http://example.com/""#,
+        for declaration in [
             r#"xmlns:="http://example.com/""#,
             r#"xmlns="http://www.w3.org/XML/1998/namespace""#,
             r#"xmlns="http://www.w3.org/2000/xmlns/""#,
+            r#"dc:source=unquoted xmlns:dc="http://www.w3.org/2000/xmlns/""#,
         ] {
             let content = format!(
                 r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>
-  <rdf:Description {declarations}/>
+  <rdf:Description {declaration}/>
 </rdf:RDF>"#
             );
-            assert!(parse_xmp(content.as_bytes()).is_none(), "{declarations}");
+            assert!(parse_xmp(content.as_bytes()).is_none(), "{declaration}");
         }
     }
 
