@@ -9,7 +9,7 @@ use std::{
 };
 
 use ferrocull_core::{
-    FileCategory, MediaFile,
+    CopyError, FileCategory, MediaFile,
     ingest::{self, Job, Tracker, execute_ingest},
 };
 use jiff::Timestamp;
@@ -378,10 +378,8 @@ fn an_existing_file_that_differs_only_at_its_end_is_no_copy() {
             assert_eq!(failure.destination, existing);
         } else {
             let success = result.expect("ingest failed");
-            if at_backup {
-                let failed: Vec<_> = success.backup_failures.iter().map(|(p, _)| p).collect();
-                assert_eq!(failed, [&existing], "{context}");
-            }
+            let failed: Vec<_> = success.backup_failures.iter().map(|(p, _)| p).collect();
+            assert_eq!(failed, [&existing], "{context}");
             assert!(!success.source_deleted, "{context}");
         }
         assert!(fx.source().exists() && paired.exists(), "{context}");
@@ -597,6 +595,53 @@ fn a_paired_file_that_cannot_be_copied_is_reported_without_backups() {
     };
     assert_eq!(*path, fx.dest.join("2024/IMG_0001.JPG"));
     assert!(!path.exists());
+}
+
+#[test]
+fn an_extra_that_meets_another_file_is_reported_until_that_file_is_gone() {
+    for (name, is_sidecar) in [("IMG_0001.JPG", false), ("IMG_0001.WAV", true)] {
+        let fx = Fixture::new();
+        let extra = fx.card.join(name);
+        let existing = fx.dest.join("2024").join(name);
+        let backup = fx.backup.join("2024").join(name);
+        fs::create_dir(fx.dest.join("2024")).expect("failed to create dir");
+        fs::write(&extra, b"from the card").expect("failed to write extra");
+        fs::write(&existing, b"another file").expect("failed to pre-fill");
+        let mut job = fx.job(true);
+        if is_sidecar {
+            job.files[0].sidecars.push(extra.clone());
+        } else {
+            job.files[0].paired_files.push(extra.clone());
+        }
+
+        // The second run finds the photo and the backups already copied.
+        for attempt in ["first run", "retry"] {
+            let success = single_success(run(&job));
+
+            let [(path, ingest::Error::Copy(CopyError::DestinationExists { path: named }))] =
+                success.backup_failures.as_slice()
+            else {
+                panic!("{name}, {attempt}: {:?}", success.backup_failures);
+            };
+            assert_eq!([path, named], [&existing, &existing], "{name}, {attempt}");
+            assert!(!success.source_deleted, "{name}, {attempt}");
+            assert!(fx.source().exists(), "{name}, {attempt}");
+            for (file, contents) in [
+                (&extra, b"from the card".as_slice()),
+                (&existing, b"another file"),
+                (&backup, b"from the card"),
+            ] {
+                assert_eq!(fs::read(file).expect("file missing"), contents, "{attempt}");
+            }
+        }
+
+        fs::remove_file(&existing).expect("failed to remove the other file");
+        let success = single_success(run(&job));
+
+        assert!(success.backup_failures.is_empty(), "{name}");
+        assert!(success.source_deleted && !extra.exists(), "{name}");
+        assert_eq!(fs::read(&existing).expect("no copy"), b"from the card");
+    }
 }
 
 const FOREIGN_XMP: &[u8] = b"<x:xmpmeta><rdf:RDF><rdf:Description xmp:Rating=\"3\" \

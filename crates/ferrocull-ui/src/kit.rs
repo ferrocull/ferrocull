@@ -353,7 +353,7 @@ pub(crate) fn choice<'a, Message: 'a>(
 
 /// An on/off control: a check box and its label in one button, because iced's
 /// own checkbox cannot show that it is pressed. `on_toggle` of `None` disables
-/// it, for a setting that means nothing while another one is off.
+/// it, for a setting that means nothing or cannot change for now.
 pub(crate) fn on_off<'a, Message: Clone + 'a>(
     label: impl Into<Element<'a, Message>>,
     is_on: bool,

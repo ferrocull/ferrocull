@@ -753,15 +753,11 @@ fn ingest_footer(state: &Ferrocull) -> Element<'_, Message> {
     let is_running = state.ingest_progress.is_some();
     let start = (tagged > 0 && !is_running)
         .then_some(Message::Destination(destination_msg::Message::StartIngest));
-    // The backup section is folded most of the time.
-    let backups = match state.backup_destinations.len() {
-        0 => None,
-        1 => Some(String::from("Also copied to 1 backup directory.")),
-        n => Some(format!("Also copied to {n} backup directories.")),
-    };
+    let backups = backup_note(state);
     column![
         backups.map(kit::note),
-        views::delete::delete_panel(state.delete_after_ingest).map(Message::Destination),
+        views::delete::delete_panel(state.delete_after_ingest, is_running)
+            .map(Message::Destination),
         kit::primary(ingest_label(tagged, state.delete_after_ingest, is_running))
             .width(Fill)
             .on_press_maybe(start),
@@ -770,10 +766,25 @@ fn ingest_footer(state: &Ferrocull) -> Element<'_, Message> {
     .into()
 }
 
+/// Says how many backups an ingest makes, as the section that lists them is
+/// folded most of the time.
+pub(super) fn backup_note(state: &Ferrocull) -> Option<String> {
+    let backups = state
+        .ingest_progress
+        .as_ref()
+        .map_or(state.backup_destinations.len(), |ingest| ingest.backups);
+    match backups {
+        0 => None,
+        1 => Some(String::from("Also copied to 1 backup directory.")),
+        n => Some(format!("Also copied to {n} backup directories.")),
+    }
+}
+
 /// The button that starts an ingest says what it will do, the deleting included.
 fn ingest_label(tagged: usize, deletes: bool, is_running: bool) -> String {
     match (tagged, deletes) {
-        _ if is_running => String::from("Ingesting\u{2026}"),
+        (_, false) if is_running => String::from("Ingesting\u{2026}"),
+        (_, true) if is_running => String::from("Ingesting and Deleting Originals\u{2026}"),
         (0, _) => String::from("Tag photographs to ingest them"),
         (_, false) => format!("Ingest {tagged}"),
         (_, true) => format!("Ingest {tagged} and Delete Originals"),
@@ -973,7 +984,7 @@ mod tests {
     use crate::{
         app::{dispatch, tests::app},
         headless, kit,
-        messages::{Message, Panel, filters, grid, sources},
+        messages::{Message, Panel, destination, filters, grid, sources},
     };
 
     #[test]
@@ -990,8 +1001,56 @@ mod tests {
             ingest_label(3, true, false),
             "Ingest 3 and Delete Originals"
         );
-        assert_eq!(ingest_label(3, true, true), "Ingesting\u{2026}");
+        assert_eq!(ingest_label(3, false, true), "Ingesting\u{2026}");
+        assert_eq!(
+            ingest_label(3, true, true),
+            "Ingesting and Deleting Originals\u{2026}"
+        );
         assert!(ingest_label(0, true, false).starts_with("Tag"));
+    }
+
+    /// The running ingest took its own copy of the setting, so a switch that
+    /// still moved would claim to call off a deletion that goes ahead.
+    #[test]
+    fn a_running_ingest_locks_the_delete_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        drop(dispatch(&mut state, Message::Grid(grid::Message::TagAll)));
+        state.delete_after_ingest = true;
+        let renderer = headless::renderer();
+        let size = Size::new(300.0, 500.0);
+        let press_switch = |shown: &crate::app::Ferrocull| {
+            let footer = headless::lay_out(&renderer, ingest_footer(shown), size);
+            let [.., panel, _button] = footer.children() else {
+                panic!("a footer without a switch");
+            };
+            let switch = panel.children()[0].bounds();
+            let at = switch.center() + (panel.bounds().position() - Point::ORIGIN);
+            headless::press(ingest_footer(shown), size, at)
+        };
+        let toggle = Message::Destination(destination::Message::DeleteAfterIngestToggled);
+        assert!(matches!(
+            press_switch(&state)[..],
+            [Message::Destination(
+                destination::Message::DeleteAfterIngestToggled
+            )]
+        ));
+
+        state.ingest_progress = Some(crate::app::IngestProgress {
+            total_files: 3,
+            files_completed: 0,
+            total_bytes: 0,
+            bytes_copied: 0,
+            backups: 0,
+        });
+        assert!(press_switch(&state).is_empty(), "the switch still answers");
+        // A press made just before the ingest started arrives after it.
+        drop(dispatch(&mut state, toggle.clone()));
+        assert!(state.delete_after_ingest, "a late press moved the switch");
+
+        state.ingest_progress = None;
+        drop(dispatch(&mut state, toggle));
+        assert!(!state.delete_after_ingest);
     }
 
     /// A panel squeezed by the other one gets narrower than a drag allows.

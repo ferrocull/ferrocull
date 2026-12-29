@@ -312,13 +312,16 @@ mod tests {
     use ferrocull_core::{
         ColorLabel,
         media::{CullingState, Item},
-        xmp::Metadata,
+        xmp::{self, Metadata},
     };
+    use iced::futures::StreamExt;
 
     use super::super::{
         Ferrocull,
         tests::{app, arrive},
+        update,
     };
+    use crate::messages::{Message, sources};
 
     /// A frame the app does not hold yet.
     fn new_frame(state: &Ferrocull, path: &str) -> Item {
@@ -377,5 +380,40 @@ mod tests {
         arrive(&mut state, frame, None);
 
         assert!(state.media.item(3).is_ingested);
+    }
+
+    #[tokio::test]
+    async fn a_picked_directory_shows_what_its_sidecars_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        let photo = photos.join("shot.jpg");
+        image::RgbImage::new(8, 8).save(&photo).unwrap();
+        let metadata = Metadata {
+            rating: 4,
+            color_label: Some(ColorLabel::Red),
+            ..Metadata::default()
+        };
+        xmp::write_sidecar(&photo, &metadata).unwrap();
+
+        let picked = sources::Message::SourceDirectoryPicked(Some(photos));
+        let mut tasks = vec![update(&mut state, Message::Sources(picked))];
+        while let Some(task) = tasks.pop() {
+            let Some(mut actions) = iced_runtime::task::into_stream(task) else {
+                continue;
+            };
+            while let Some(action) = actions.next().await {
+                if let iced_runtime::Action::Output(message) = action {
+                    tasks.push(update(&mut state, message));
+                }
+            }
+        }
+
+        let idx = state.media.index_of(&photo).expect("photo not scanned");
+        let shown = state.media.item(idx);
+        assert_eq!(shown.rating, 4);
+        assert_eq!(shown.color_label, Some(ColorLabel::Red));
+        assert_eq!(shown.xmp_sidecar, Some(xmp::sidecar_path_for(&photo)));
     }
 }

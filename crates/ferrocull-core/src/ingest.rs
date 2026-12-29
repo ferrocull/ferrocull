@@ -70,9 +70,8 @@ pub struct Success {
     pub checksum: String,
     pub source_deleted: bool,
     /// Backup destinations (including their extras and XMP) that failed, and
-    /// extras that failed at the primary destination, unless a different file
-    /// was there. The primary copy is intact; the source was kept if deletion
-    /// was requested.
+    /// extras that failed at the primary destination. The primary copy is
+    /// intact; the source was kept if deletion was requested.
     pub backup_failures: Vec<(PathBuf, Error)>,
 }
 
@@ -663,18 +662,10 @@ fn copy_extras(
                 continue;
             }
             Err(copy::Error::DestinationExists { .. }) => {
-                match match_contents(extra, &extra_dest) {
-                    Ok(Some(found)) => {
+                match match_existing(extra, &extra_dest) {
+                    Ok(found) => {
                         matched_read = Some((found.checksum, found.source_version));
                         extras.matched.insert(extra_dest.clone(), found.dest);
-                    }
-                    Ok(None) => {
-                        extras.all_verified = false;
-                        tracing::warn!(
-                            src = %extra.display(),
-                            dest = %extra_dest.display(),
-                            "destination paired/sidecar exists with different contents"
-                        );
                     }
                     Err(e) => failure = Some(e),
                 }
