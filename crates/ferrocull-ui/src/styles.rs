@@ -64,15 +64,14 @@ pub(crate) fn sheet(t: &Tokens) -> container::Style {
     surface(t.sheet, radius::SHEET).color(t.ink)
 }
 
-/// What floats over the window: a dialog, a menu, a bar over photographs. Most
-/// of the color behind it is taken out, so a photograph never tints a control.
+/// What floats over the window: a dialog, a menu, a bar over photographs. It
+/// lets a little of their light and color through, as text on it still reads.
 pub(crate) fn glass(t: &Tokens) -> Material {
     Material {
         tint: t.floating,
-        cover: 0.85,
-        limit: if t.is_light { 0.6 } else { 0.35 },
+        cover: 0.8,
+        limit: if t.is_light { 0.6 } else { 0.3 },
         is_light: t.is_light,
-        saturation: 0.4,
         radius: radius::SHEET,
         shadow: floating_shadow(t),
     }

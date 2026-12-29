@@ -12,7 +12,7 @@ use iced_wgpu::{graphics::Viewport, primitive, wgpu};
 
 use super::{Material, Pane};
 
-const UNIFORM_FLOATS: usize = 24;
+const UNIFORM_FLOATS: usize = 20;
 
 /// How far the blurred copy is scaled down.
 const REDUCTION: u32 = 4;
@@ -276,7 +276,6 @@ impl Frost {
             cover,
             limit,
             is_light,
-            saturation,
             radius,
             shadow,
         } = self.material;
@@ -301,11 +300,7 @@ impl Frost {
             shadow.color.a,
             shadow.blur_radius * scale,
             shadow.offset.y * scale,
-            saturation,
             self.shown,
-            0.0,
-            0.0,
-            0.0,
         ]
     }
 }

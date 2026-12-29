@@ -13,10 +13,8 @@ struct Uniforms {
     tint: vec4f,
     // Corner radius, backdrop limit, 1 for a light surface, 1 for an sRGB target.
     shape: vec4f,
-    // Shadow opacity, blur and drop, then the backdrop's saturation.
+    // Shadow opacity, blur and drop, then how far the surface has faded in.
     shadow: vec4f,
-    // How far the surface has faded in, then padding.
-    shown: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -89,8 +87,6 @@ fn composed(color: vec3f, uv: vec2f) -> vec4f {
 @fragment
 fn glass(in: Vertex) -> @location(0) vec4f {
     var color = encoded(textureSample(source, linear_sampler, in.uv).rgb);
-    let grey = vec3f(dot(color, vec3f(0.2126, 0.7152, 0.0722)));
-    color = mix(grey, color, u.shadow.w);
     // Holds bright photographs back under a dark surface and dark ones under a
     // light surface, so text on it keeps its contrast.
     let limit = vec3f(u.shape.y);
@@ -106,6 +102,6 @@ fn solid(in: Vertex) -> @location(0) vec4f {
 // The untouched backdrop over the finished surface: what fades it in and out.
 @fragment
 fn veil(in: Vertex) -> @location(0) vec4f {
-    let opacity = 1.0 - u.shown.x;
+    let opacity = 1.0 - u.shadow.w;
     return vec4f(textureSample(source, linear_sampler, in.uv).rgb * opacity, opacity);
 }

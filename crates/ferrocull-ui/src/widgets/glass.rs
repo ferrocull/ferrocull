@@ -42,8 +42,6 @@ pub(crate) struct Material {
     /// light one.
     pub(crate) limit: f32,
     pub(crate) is_light: bool,
-    /// How much of the backdrop's color is left, from 0 to 1.
-    pub(crate) saturation: f32,
     pub(crate) radius: f32,
     pub(crate) shadow: Shadow,
 }

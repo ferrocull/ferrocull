@@ -182,7 +182,7 @@ Red #E8505B, Gold (XMP "Yellow") #F0CC3E, Green #5CB87A, Blue #5A9BD9, Purple #A
 
 **The Neutral Rule.** Every surface and every ink is a true grey (red, green and blue equal) in both themes. A tint next to a photograph changes how its color is judged.
 
-**The Glass Rule.** Glass is for what floats over photographs or over the whole window, and never lies on glass of the same bar. It blurs what is beneath it, takes out most of its color, and covers 85% of it, so text on it keeps 4.5:1 over any photograph. A test holds that for the brightest and the darkest one.
+**The Glass Rule.** Glass is for what floats over photographs or over the whole window, and never lies on glass of the same bar. It blurs what is beneath it, keeps its color, never boosts it, and covers 80% of it, so text on it keeps 4.5:1 over any photograph. A test holds that for the brightest and the darkest one.
 
 ## 3. Typography
 
