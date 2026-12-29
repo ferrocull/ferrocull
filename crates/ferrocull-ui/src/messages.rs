@@ -173,7 +173,7 @@ pub(crate) mod destination {
         JobCodeChanged(String),
         JobCodeSelected(String),
         AddBackupClicked,
-        RemoveBackup(usize),
+        RemoveBackup(PathBuf),
         BackupDestPicked(Option<PathBuf>),
         DeleteAfterIngestToggled,
         StartIngest,
@@ -248,6 +248,12 @@ pub(crate) mod preview {
 }
 
 pub(crate) mod profile {
+    /// Names one hook for as long as the app runs, and no other after it is
+    /// removed. Two hooks can hold the same name and command, so neither those
+    /// nor a row number tells which one a click was on.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(crate) struct HookId(pub(crate) usize);
+
     /// Messages for profile and hook management.
     #[derive(Debug, Clone)]
     pub(crate) enum Message {
@@ -256,9 +262,9 @@ pub(crate) mod profile {
         DeleteRequested(String),
         NameChanged(String),
         HookAddRequested,
-        HookRemoved(usize),
-        HookToggled(usize),
-        HookCommandEdited(usize, String),
+        HookRemoved(HookId),
+        HookToggled(HookId),
+        HookCommandEdited(HookId, String),
     }
 }
 
