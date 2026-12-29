@@ -38,7 +38,7 @@ pub struct Metadata {
 /// Panics if the XML writer fails on an in-memory `Vec` (should never happen).
 #[must_use]
 pub fn generate_xmp(metadata: &Metadata) -> Vec<u8> {
-    let mut writer = Writer::new_with_indent(io::Cursor::new(Vec::new()), b' ', 1);
+    let mut writer = Writer::new_with_indent(io::Cursor::new(Vec::new()), ' ', 1);
 
     writer
         .write_event(Event::PI(BytesPI::new(
@@ -397,6 +397,24 @@ mod tests {
             let content = generate_xmp(&metadata);
             assert!(is_generated(&content), "{}", content.escape_ascii());
         }
+    }
+
+    /// Ingest replaces only sidecars it can write again byte for byte, so one
+    /// from an earlier version stays Ferrocull's only while the output holds.
+    #[test]
+    fn a_sidecar_from_an_earlier_version_is_recognized() {
+        let earlier = "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">
+ <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">
+  <rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" \
+             xmp:Rating=\"-1\" xmp:Label=\"Yellow\" \
+             xmp:Nickname=\"A&amp;B &lt;1&gt; &quot;é&quot; &apos;x&apos;&#9;&#10;海辺.CR2\" \
+             xmp:CreateDate=\"2024-05-01\"/>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end=\"w\"?>
+";
+        assert!(is_generated(earlier.as_bytes()));
     }
 
     #[test]
