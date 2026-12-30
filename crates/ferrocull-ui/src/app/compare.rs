@@ -129,7 +129,7 @@ impl Ferrocull {
             self.view_mode = ViewMode::Preview(PreviewState {
                 index: select_index,
                 opened_at: select_index,
-                view_state: crate::widgets::ViewState::new(),
+                zoom: crate::zoom::Pane::default(),
             });
         }
     }

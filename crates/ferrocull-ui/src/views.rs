@@ -52,17 +52,16 @@ fn next<'a, Message: Clone + 'a>(on_press: Message) -> Element<'a, Message> {
     kit::tip(button, "Next", tooltip::Position::Top).into()
 }
 
-/// A photograph to zoom and pan, or a spinner until it is decoded. Fitted, it lies
-/// inside `safe`; it cannot get smaller than that.
+/// A photograph to zoom and pan, or a spinner until it can be shown. Fitted, it
+/// lies inside `safe`; it cannot get smaller than that.
 fn photograph<Message: 'static>(
-    preview: Option<&image::Handle>,
-    view_state: ViewState,
+    preview: Option<(&image::Handle, ViewState)>,
     safe: Padding,
     on_change: impl Fn(widgets::Event) -> Message + 'static,
 ) -> Element<'static, Message> {
     preview.map_or_else(
         || center(Spinner::new().width(40.0).height(40.0).circle_radius(3.0)).into(),
-        |handle| {
+        |(handle, view_state)| {
             Viewer::new(handle.clone(), view_state, on_change)
                 .safe_area(safe)
                 .width(Fill)

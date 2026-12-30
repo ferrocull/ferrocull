@@ -60,20 +60,14 @@ pub(crate) fn top_bar(
 /// beneath the photo, inside the pane, so the mapping from value to frame holds
 /// in either layout and no chrome ever covers image pixels.
 pub(crate) fn image_pane(
-    preview: Option<&iced::widget::image::Handle>,
+    preview: Option<(&iced::widget::image::Handle, ViewState)>,
     is_active: bool,
-    view_state: ViewState,
     label: &'static str,
     item: &Item,
     is_tagged: bool,
     info: Option<Element<'static, PaneEvent>>,
 ) -> Element<'static, PaneEvent> {
-    let photograph = views::photograph(
-        preview,
-        view_state,
-        Padding::ZERO,
-        PaneEvent::ViewStateChanged,
-    );
+    let photograph = views::photograph(preview, Padding::ZERO, PaneEvent::ViewStateChanged);
 
     let label_ink = if is_active {
         tokens().ink_on_table
@@ -184,7 +178,7 @@ pub(crate) fn compose(
 mod tests {
     use iced::{Color, Point, Size};
 
-    use super::{PaneEvent, ViewState, image_pane};
+    use super::{PaneEvent, image_pane};
     use crate::{headless, styles, theme::themes, views::status::tests::item};
 
     #[test]
@@ -199,15 +193,7 @@ mod tests {
 
     #[test]
     fn pressing_a_pane_label_picks_the_pane() {
-        let pane = image_pane(
-            None,
-            false,
-            ViewState::default(),
-            "Select",
-            &item(0, false),
-            false,
-            None,
-        );
+        let pane = image_pane(None, false, "Select", &item(0, false), false, None);
         let events = headless::press(
             &headless::renderer(),
             pane,

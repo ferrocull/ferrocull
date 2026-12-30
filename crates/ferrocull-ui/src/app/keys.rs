@@ -256,7 +256,8 @@ impl Ferrocull {
             (ViewMode::Compare(_), 'g') => Message::Compare(compare::Message::Promote),
             (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleSyncZoom),
             (ViewMode::Compare(_), 'z') => Message::Compare(compare::Message::ResetZoom),
-            (ViewMode::Preview(_), 'z') => Message::Preview(preview::Message::ResetZoom),
+            (ViewMode::Preview(_), 'z') => Message::Preview(preview::Message::ToggleZoom),
+            (ViewMode::Preview(_), 'k') => Message::Preview(preview::Message::NextFace),
             // I: Photo Mechanic's Info binding, here the info strip.
             (ViewMode::Compare(_) | ViewMode::Preview(_), 'i') => Message::ToggleInfoStrip,
 
@@ -399,6 +400,7 @@ mod tests {
     use crate::{
         messages::{Message, Popover, compare},
         widgets::ViewState,
+        zoom::Pane,
     };
 
     /// A key as iced reports it: the key without modifiers, the key the
@@ -458,7 +460,7 @@ mod tests {
         ViewMode::Preview(PreviewState {
             index,
             opened_at: index,
-            view_state: ViewState::new(),
+            zoom: Pane::default(),
         })
     }
 
@@ -1438,7 +1440,8 @@ mod tests {
                 (character("h"), &["Compare(EnterHorizontal)"]),
                 (character("v"), &["Compare(EnterVertical)"]),
                 (character("b"), &["Preview(ToggleBurst)"]),
-                (character("z"), &["Preview(ResetZoom)"]),
+                (character("z"), &["Preview(ToggleZoom)"]),
+                (character("k"), &["Preview(NextFace)"]),
                 (character("i"), &["ToggleInfoStrip"]),
                 (character("o"), &[]),
                 (character("g"), &[]),

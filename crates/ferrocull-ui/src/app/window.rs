@@ -27,7 +27,7 @@ use crate::{
     styles,
     theme::{Surface, height, radius, spacing, tokens},
     views::{self, collapsible_section, thumbnails::Insets, toolbar::Toolbar},
-    widgets::{Slide, Splitter, glass::Pane, splitter::Side},
+    widgets::{Slide, Splitter, ViewState, glass::Pane, splitter::Side},
 };
 
 /// The smallest window the panels, the toolbar and the grid all fit.
@@ -423,9 +423,8 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         state
             .preview_cache
             .get(&select_item.path)
-            .map(iced::widget::image::Allocation::handle),
+            .map(|loaded| (loaded.handle(), cmp.select_view_state)),
         active_pane == compare_msg::Pane::Select,
-        cmp.select_view_state,
         "Select",
         select_item,
         state.selected.contains(&cmp.select_index),
@@ -435,9 +434,8 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         state
             .preview_cache
             .get(&candidate_item.path)
-            .map(iced::widget::image::Allocation::handle),
+            .map(|loaded| (loaded.handle(), cmp.candidate_view_state)),
         active_pane == compare_msg::Pane::Candidate,
-        cmp.candidate_view_state,
         "Candidate",
         candidate_item,
         state.selected.contains(&cmp.candidate_index),
@@ -449,6 +447,19 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
     );
 
     views::compare::compose(cmp.layout, top, select_pane, candidate_pane, bottom)
+}
+
+impl Ferrocull {
+    /// The photo of a pane and how to draw it, or `None` while it is loading or its
+    /// place is not known: drawn at the old one, it would jump.
+    pub(super) fn photograph(
+        &self,
+        index: usize,
+        zoom: &crate::zoom::Pane,
+    ) -> Option<(&iced::widget::image::Handle, ViewState)> {
+        let loaded = self.preview_cache.get(&self.media.item(index).path)?;
+        Some((loaded.handle(), zoom.view()?))
+    }
 }
 
 fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Message> {
@@ -472,11 +483,7 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
         state.ordinal_position(p.index),
         state.media.visible_len(),
     );
-    let photograph = state
-        .preview_cache
-        .get(&item.path)
-        .map(iced::widget::image::Allocation::handle);
-    views::preview::compose(top, photograph, p.view_state, info, item_ctrl)
+    views::preview::compose(top, state.photograph(p.index, &p.zoom), info, item_ctrl)
 }
 
 /// The settings, on one card that fits what it holds.

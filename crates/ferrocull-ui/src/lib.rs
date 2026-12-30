@@ -17,10 +17,6 @@ pub(crate) mod theme;
 pub(crate) mod undo;
 pub(crate) mod views;
 pub(crate) mod widgets;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the preview starts to use it in the next change")
-)]
 pub(crate) mod zoom;
 
 pub use app::run;

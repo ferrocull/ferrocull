@@ -1,0 +1,395 @@
+//! Looks for faces in the photos shown full screen and those next to them, beside
+//! their display.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+use ferrocull_core::faces::{self, Faces};
+use iced::{Task, widget::image::Handle};
+
+use super::{Ferrocull, ViewMode};
+use crate::{messages::Message, zoom::Detected};
+
+/// Photos searched at the same time. Each one decodes a preview, so this bounds
+/// the memory they take.
+const MAX_DETECTIONS: usize = 2;
+
+/// Faces found since the preview was opened. Two cards can hold different photos
+/// at the same path, so nothing found is kept once it closes.
+#[derive(Default)]
+pub(super) struct Visit {
+    /// Tells the results asked for in this visit from those of an earlier one.
+    number: u64,
+    known: HashMap<PathBuf, Detected>,
+    /// Searches that have not ended, those of earlier visits included.
+    running: HashSet<(u64, PathBuf)>,
+}
+
+impl Visit {
+    pub(super) fn of(&self, path: &Path) -> Option<&Detected> {
+        self.known.get(path)
+    }
+
+    pub(super) fn end(&mut self) {
+        self.number = self.number.wrapping_add(1);
+        self.known.clear();
+    }
+
+    /// The first of `wanted` to search now, if there is room for one more.
+    fn next<'a>(
+        &self,
+        wanted: &'a [PathBuf],
+        is_loaded: impl Fn(&Path) -> bool,
+    ) -> Option<&'a PathBuf> {
+        if self.running.len() >= MAX_DETECTIONS {
+            return None;
+        }
+        wanted.iter().find(|path| {
+            !self.known.contains_key(*path)
+                && !self.running.contains(&(self.number, (*path).clone()))
+                && is_loaded(path)
+        })
+    }
+}
+
+impl Ferrocull {
+    /// The photos whose faces are of use now, the ones shown first.
+    fn photos_to_search(&self) -> Vec<PathBuf> {
+        let indices = match &self.view_mode {
+            ViewMode::Grid => Vec::new(),
+            ViewMode::Preview(p) => [
+                Some(p.index),
+                self.adjacent_index(p.index, true),
+                self.adjacent_index(p.index, false),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            ViewMode::Compare(cmp) => vec![cmp.select_index, cmp.candidate_index],
+        };
+        indices
+            .into_iter()
+            .map(|idx| self.media.item(idx).path.clone())
+            .collect()
+    }
+
+    /// Search as many of the photos to search as there is room for. `just_loaded`
+    /// is one that is not in the preview cache yet.
+    pub(super) fn detect_faces(&mut self, just_loaded: Option<(&Path, &Handle)>) -> Task<Message> {
+        let wanted = self.photos_to_search();
+        let loaded = |path: &Path| match just_loaded {
+            Some((loaded, handle)) if loaded == path => Some(handle),
+            _ => self
+                .preview_cache
+                .get(path)
+                .map(iced::widget::image::Allocation::handle),
+        };
+        let mut searches = Vec::new();
+        while let Some(path) = self.faces.next(&wanted, |path| loaded(path).is_some()) {
+            // Previews are always loaded as encoded bytes.
+            let Some(Handle::Bytes(_, preview)) = loaded(path) else {
+                break;
+            };
+            let visit = self.faces.number;
+            self.faces.running.insert((visit, path.clone()));
+            searches.push(detect(visit, path.clone(), preview.clone()));
+        }
+        Task::batch(searches)
+    }
+
+    pub(super) fn handle_faces_detected(
+        &mut self,
+        visit: u64,
+        path: PathBuf,
+        result: Result<Faces, String>,
+    ) -> Task<Message> {
+        let detected = match result {
+            Ok(found) => Detected::Found(found),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), "face detection failed: {e}");
+                Detected::Failed
+            }
+        };
+        self.faces.running.remove(&(visit, path.clone()));
+        if visit == self.faces.number {
+            self.faces.known.insert(path, detected);
+        }
+        if let ViewMode::Preview(ref mut p) = self.view_mode {
+            p.zoom.settle(self.faces.of(&self.media.item(p.index).path));
+        }
+        self.detect_faces(None)
+    }
+}
+
+fn detect(visit: u64, path: PathBuf, preview: impl AsRef<[u8]> + Send + 'static) -> Task<Message> {
+    Task::perform(
+        tokio::task::spawn_blocking(move || faces::detect(preview.as_ref())),
+        move |result| {
+            let result = match result {
+                Ok(result) => result.map_err(|e| e.to_string()),
+                Err(e) => Err(format!("face detection task panicked: {e}")),
+            };
+            Message::FacesDetected(visit, path, result)
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::PathBuf, time::Duration};
+
+    use ferrocull_core::media::CaptureTime;
+    use iced::{advanced::image::Renderer as _, widget::image::Handle};
+
+    use super::{Ferrocull, MAX_DETECTIONS, ViewMode, Visit};
+    use crate::{
+        app::{tests::app, update},
+        headless,
+        media_view::MediaView,
+        messages::{Message, compare, grid, preview},
+        zoom::{
+            Detected, Lost, Pane,
+            tests::{assert_view, drag, found},
+        },
+    };
+
+    /// `a`, `b` and `c` of the app, with `b` 0.2 s after `a` and `c` 3 s after `b`.
+    fn shoot(dir: &tempfile::TempDir) -> Ferrocull {
+        let mut state = app(dir);
+        let taken = state.media.item(0).capture_time.second;
+        let mut frames: Vec<_> = (0..3).map(|idx| state.media.item(idx).clone()).collect();
+        frames[1].capture_time = CaptureTime::new(taken, 200_000_000);
+        frames[2].capture_time = CaptureTime::new(taken + Duration::from_secs(3), 200_000_000);
+        state.config.view.group_bursts = false;
+        state.media = MediaView::new();
+        for frame in frames {
+            state.media.insert(frame, &state.config.params());
+        }
+        drop(update(
+            &mut state,
+            Message::Grid(grid::Message::OpenPreview(0)),
+        ));
+        state
+    }
+
+    fn send(state: &mut Ferrocull, message: preview::Message) {
+        drop(update(state, Message::Preview(message)));
+    }
+
+    /// The faces of the photo `name` arrive, each by its eyes and its width.
+    fn arrive(state: &mut Ferrocull, name: &str, faces: &[(f32, f32, f32)]) {
+        let Detected::Found(faces) = found(faces) else {
+            unreachable!("made of faces");
+        };
+        let visit = state.faces.number;
+        let path = PathBuf::from("/src").join(name);
+        drop(update(
+            state,
+            Message::FacesDetected(visit, path, Ok(faces)),
+        ));
+    }
+
+    fn zoom(state: &Ferrocull) -> &Pane {
+        let ViewMode::Preview(p) = &state.view_mode else {
+            panic!("no preview");
+        };
+        &p.zoom
+    }
+
+    /// Puts the photo `name` in the preview cache.
+    fn load(state: &mut Ferrocull, name: &str) {
+        let picture = image::RgbImage::from_pixel(8, 8, image::Rgb([9; 3]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode a picture");
+        let allocation = headless::renderer()
+            .load_image(&Handle::from_bytes(png.into_inner()))
+            .expect("load a picture");
+        state
+            .preview_cache
+            .insert(PathBuf::from("/src").join(name), allocation);
+    }
+
+    fn running(state: &Ferrocull) -> Vec<&str> {
+        let mut names: Vec<_> = state
+            .faces
+            .running
+            .iter()
+            .filter_map(|(_, path)| path.file_name()?.to_str())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[tokio::test]
+    async fn the_zoom_opens_when_the_faces_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        send(&mut state, preview::Message::ToggleZoom);
+        assert_view(zoom(&state), 1.0, 0.5, 0.5);
+        arrive(&mut state, "b", &[(0.7, 0.7, 0.1)]);
+        assert_view(zoom(&state), 1.0, 0.5, 0.5);
+        arrive(&mut state, "a", &[(0.3, 0.4, 0.1)]);
+        assert_view(zoom(&state), 4.0, 0.3, 0.4);
+    }
+
+    #[tokio::test]
+    async fn a_step_before_the_faces_arrive_zooms_on_the_photo_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        send(&mut state, preview::Message::ToggleZoom);
+        send(&mut state, preview::Message::Next);
+        arrive(&mut state, "a", &[(0.3, 0.4, 0.1)]);
+        assert_view(zoom(&state), 1.0, 0.5, 0.5);
+        arrive(&mut state, "b", &[(0.7, 0.6, 0.1)]);
+        assert_view(zoom(&state), 4.0, 0.7, 0.6);
+    }
+
+    /// The photos are not a burst: grouping is off.
+    #[tokio::test]
+    async fn a_step_follows_the_person_only_in_quick_succession() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        arrive(&mut state, "a", &[(0.3, 0.4, 0.05)]);
+        arrive(&mut state, "b", &[(0.7, 0.5, 0.09), (0.32, 0.4, 0.05)]);
+        arrive(&mut state, "c", &[(0.7, 0.5, 0.09), (0.32, 0.4, 0.05)]);
+        send(&mut state, preview::Message::ToggleZoom);
+        send(&mut state, preview::Message::Next);
+        assert_view(zoom(&state), 4.0, 0.32, 0.4);
+        send(&mut state, preview::Message::Next);
+        assert_view(zoom(&state), 4.0, 0.7, 0.5);
+    }
+
+    #[tokio::test]
+    async fn a_photo_is_drawn_once_its_place_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        arrive(&mut state, "a", &[(0.3, 0.4, 0.1)]);
+        send(&mut state, preview::Message::ToggleZoom);
+        send(&mut state, preview::Message::Next);
+        load(&mut state, "b");
+        assert!(state.photograph(1, zoom(&state)).is_none());
+        arrive(&mut state, "b", &[(0.35, 0.4, 0.1)]);
+        let (_, view) = state.photograph(1, zoom(&state)).expect("a photo to draw");
+        assert_eq!(Some(view), zoom(&state).view());
+    }
+
+    #[tokio::test]
+    async fn a_rating_that_moves_on_follows_the_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        arrive(&mut state, "a", &[(0.3, 0.4, 0.05)]);
+        arrive(&mut state, "b", &[(0.7, 0.5, 0.09), (0.32, 0.4, 0.05)]);
+        send(&mut state, preview::Message::ToggleZoom);
+        send(
+            &mut state,
+            preview::Message::ViewStateChanged(drag(0.1, 0.0)),
+        );
+        send(&mut state, preview::Message::NavigateTo(1));
+        assert_view(zoom(&state), 4.0, 0.42, 0.4);
+    }
+
+    #[tokio::test]
+    async fn the_next_face_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        arrive(&mut state, "a", &[(0.7, 0.5, 0.09), (0.3, 0.4, 0.05)]);
+        arrive(&mut state, "b", &[(0.7, 0.5, 0.09), (0.32, 0.4, 0.05)]);
+        send(&mut state, preview::Message::ToggleZoom);
+        send(&mut state, preview::Message::NextFace);
+        assert_view(zoom(&state), 4.0, 0.3, 0.4);
+        send(&mut state, preview::Message::Next);
+        assert_view(zoom(&state), 4.0, 0.32, 0.4);
+    }
+
+    #[tokio::test]
+    async fn a_failed_search_opens_on_the_center() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        send(&mut state, preview::Message::ToggleZoom);
+        let failed = Message::FacesDetected(0, PathBuf::from("/src/a"), Err("bad data".into()));
+        drop(update(&mut state, failed));
+        assert_view(zoom(&state), 4.0, 0.5, 0.5);
+        assert_eq!(zoom(&state).lost(), Some(Lost::DetectionFailed));
+    }
+
+    #[tokio::test]
+    async fn folding_the_burst_ends_the_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        let mut third = state.media.item(1).clone();
+        third.path.set_file_name("d");
+        third.capture_time.subsec_nanos *= 2;
+        state.media.insert(third, &state.config.params());
+        state.config.view.group_bursts = true;
+        state.rebuild_view();
+        send(&mut state, preview::Message::ToggleBurst);
+        send(&mut state, preview::Message::Next);
+        send(&mut state, preview::Message::ToggleZoom);
+        assert_eq!(*zoom(&state), Pane::Waiting);
+        send(&mut state, preview::Message::ToggleBurst);
+        arrive(&mut state, "a", &[(0.3, 0.4, 0.1)]);
+        assert_eq!(*zoom(&state), Pane::Fitted);
+    }
+
+    #[tokio::test]
+    async fn nothing_found_is_kept_when_the_preview_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        load(&mut state, "a");
+        drop(state.detect_faces(None));
+        arrive(&mut state, "b", &[(0.3, 0.4, 0.1)]);
+        assert_eq!(running(&state), ["a"]);
+        let visit = state.faces.number;
+        send(&mut state, preview::Message::Close);
+        assert!(state.faces.known.is_empty());
+        assert_eq!(running(&state), ["a"], "it still takes memory");
+        let late = Message::FacesDetected(visit, PathBuf::from("/src/a"), Err("late".into()));
+        drop(update(&mut state, late));
+        assert!(state.faces.known.is_empty());
+        assert_eq!(running(&state), [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn faces_that_arrive_in_compare_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        drop(update(
+            &mut state,
+            Message::Compare(compare::Message::EnterHorizontal),
+        ));
+        arrive(&mut state, "c", &[(0.3, 0.4, 0.1)]);
+        assert!(state.faces.of(&PathBuf::from("/src/c")).is_some());
+    }
+
+    /// Such a photo sends no message that would start it.
+    #[tokio::test]
+    async fn a_step_to_a_loaded_photo_searches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        for name in ["a", "b"] {
+            load(&mut state, name);
+        }
+        assert_eq!(running(&state), [""; 0]);
+        send(&mut state, preview::Message::Next);
+        assert_eq!(running(&state), ["a", "b"]);
+    }
+
+    #[test]
+    fn the_next_search_is_the_first_photo_that_needs_one() {
+        let wanted = ["a", "b", "c"].map(PathBuf::from);
+        let [a, b, c] = &wanted;
+        let mut visit = Visit::default();
+        visit.known.insert(a.clone(), Detected::Failed);
+        visit.running.insert((0, b.clone()));
+        assert_eq!(visit.next(&wanted, |_| true), Some(c));
+        assert_eq!(visit.next(&wanted, |path| path != c), None, "not loaded");
+        assert_eq!(visit.next(&wanted[..2], |_| true), None, "not wanted");
+        visit.running.insert((0, c.clone()));
+        assert_eq!(visit.running.len(), MAX_DETECTIONS);
+        assert_eq!(visit.next(&[PathBuf::from("d")], |_| true), None);
+    }
+}

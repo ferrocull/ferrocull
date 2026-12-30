@@ -23,6 +23,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: preview::Message) -> Task<Messa
                 state.view_mode = ViewMode::Grid;
                 state.preview_cache.clear();
                 state.preview_loading.clear();
+                state.faces.end();
                 state.hovered_star = None;
                 // Rejecting or refiltering the previewed card can hide it; focus
                 // must stay on a visible item.
@@ -40,19 +41,11 @@ pub(super) fn update(state: &mut Ferrocull, msg: preview::Message) -> Task<Messa
                 ViewMode::Preview(ref p) => p.index,
                 _ => return Task::none(),
             };
-            if let Some(new_idx) = state.adjacent_index(current, forward)
-                && let ViewMode::Preview(ref mut p) = state.view_mode
-            {
-                p.index = new_idx;
-                return state.load_preview_for_index(new_idx);
+            if let Some(new_idx) = state.adjacent_index(current, forward) {
+                return state.step_preview(new_idx);
             }
         }
-        preview::Message::NavigateTo(idx) => {
-            if let ViewMode::Preview(ref mut p) = state.view_mode {
-                p.index = idx;
-                return state.load_preview_for_index(idx);
-            }
-        }
+        preview::Message::NavigateTo(idx) => return state.step_preview(idx),
         preview::Message::ToggleBurst => {
             let ViewMode::Preview(ref p) = state.view_mode else {
                 return Task::none();
@@ -66,12 +59,20 @@ pub(super) fn update(state: &mut Ferrocull, msg: preview::Message) -> Task<Messa
         }
         preview::Message::ViewStateChanged(event) => {
             if let ViewMode::Preview(ref mut p) = state.view_mode {
-                p.view_state = p.view_state.after(event);
+                p.zoom.apply(event);
             }
         }
-        preview::Message::ResetZoom => {
+        preview::Message::ToggleZoom => {
             if let ViewMode::Preview(ref mut p) = state.view_mode {
-                p.view_state.toggle_zoom();
+                p.zoom
+                    .toggle(state.faces.of(&state.media.item(p.index).path));
+                return state.detect_faces(None);
+            }
+        }
+        preview::Message::NextFace => {
+            if let ViewMode::Preview(ref mut p) = state.view_mode {
+                p.zoom
+                    .next_face(state.faces.of(&state.media.item(p.index).path));
             }
         }
     }
@@ -79,6 +80,21 @@ pub(super) fn update(state: &mut Ferrocull, msg: preview::Message) -> Task<Messa
 }
 
 impl Ferrocull {
+    /// Show another photo, on the person that the zoom follows.
+    fn step_preview(&mut self, idx: usize) -> Task<Message> {
+        let ViewMode::Preview(ref mut p) = self.view_mode else {
+            return Task::none();
+        };
+        let left = self.media.item(p.index).capture_time;
+        let reached = self.media.item(idx);
+        p.index = idx;
+        p.zoom.step(
+            reached.capture_time.within_burst_threshold(&left),
+            self.faces.of(&reached.path),
+        );
+        self.load_preview_for_index(idx)
+    }
+
     /// Load previews for current index and adjacent images (for instant navigation).
     /// Returns Task that will emit `PreviewLoaded` for each image loaded.
     pub(super) fn load_preview_for_index(&mut self, idx: usize) -> Task<Message> {
@@ -120,7 +136,7 @@ impl Ferrocull {
         }
 
         let disk_cache = Arc::clone(&self.preview_disk_cache);
-        Task::batch(paths_to_load.into_iter().map(move |path| {
+        let load = Task::batch(paths_to_load.into_iter().map(move |path| {
             let cache = Arc::clone(&disk_cache);
             Task::perform(
                 tokio::task::spawn_blocking(move || {
@@ -137,7 +153,9 @@ impl Ferrocull {
                     }
                 },
             )
-        }))
+        }));
+        // A photo that is loaded already sends no message that would start it.
+        Task::batch([load, self.detect_faces(None)])
     }
 
     /// Load a single thumbnail from disk cache if not already loaded. Decodes

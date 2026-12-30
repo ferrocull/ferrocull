@@ -242,8 +242,10 @@ pub(crate) mod preview {
         ToggleBurst,
         /// View state changed (zoom/pan from `Viewer`)
         ViewStateChanged(widgets::Event),
-        /// Reset zoom to fit / toggle zoom (Z key)
-        ResetZoom,
+        /// Zoom to the eyes, or back to the fitted photo (Z key)
+        ToggleZoom,
+        /// Zoom to the eyes of the next face (K key)
+        NextFace,
     }
 }
 
@@ -303,6 +305,7 @@ use std::path::PathBuf;
 
 use ferrocull_core::{
     Hook,
+    faces::Faces,
     media::{CaptureSettings, CaptureTime},
     xmp::Metadata,
 };
@@ -446,6 +449,9 @@ pub(crate) enum Message {
         PathBuf,
         Result<iced::widget::image::Allocation, iced::widget::image::Error>,
     ),
+    /// The faces of a photo, or why they could not be searched for, with the
+    /// number of the visit to the preview that asked.
+    FacesDetected(u64, PathBuf, Result<Faces, String>),
     HooksComplete,
     SourcesRefreshed(Result<Vec<ferrocull_devices::StorageDevice>, ferrocull_devices::ScanError>),
     MountResult(PathBuf, Result<PathBuf, String>),

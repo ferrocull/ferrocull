@@ -70,6 +70,10 @@ impl Pane {
     }
 
     /// Why the view is not on the face it follows, if it follows one.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the note that says so comes in a later change")
+    )]
     pub(crate) fn lost(&self) -> Option<Lost> {
         match self {
             Self::Following(Following {

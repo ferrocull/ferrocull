@@ -180,7 +180,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: grid::Message) -> Task<Message>
             state.view_mode = ViewMode::Preview(PreviewState {
                 index: idx,
                 opened_at: idx,
-                view_state: crate::widgets::ViewState::new(),
+                zoom: crate::zoom::Pane::default(),
             });
             return state.load_preview_for_index(idx);
         }
@@ -914,7 +914,7 @@ impl Ferrocull {
             return Task::none();
         };
         preview.index = representative;
-        preview.view_state = crate::widgets::ViewState::new();
+        preview.zoom = crate::zoom::Pane::default();
         self.load_preview_for_index(representative)
     }
 

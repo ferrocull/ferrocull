@@ -107,14 +107,12 @@ fn safe_area(has_info: bool) -> Padding {
 /// above those while they are open.
 pub(crate) fn compose(
     top: Element<'static, Message>,
-    photograph: Option<&image::Handle>,
-    view_state: ViewState,
+    photograph: Option<(&image::Handle, ViewState)>,
     info: Option<Element<'static, Message>>,
     item_controls: Element<'static, Message>,
 ) -> Element<'static, Message> {
     let photograph = container(views::photograph(
         photograph,
-        view_state,
         safe_area(info.is_some()),
         |event| Message::Preview(preview::Message::ViewStateChanged(event)),
     ))
