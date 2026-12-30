@@ -200,12 +200,8 @@ impl Pane {
     /// The person whose eyes the view is on.
     const fn person(&self) -> Option<&Reference> {
         match self {
-            Self::Following(Following {
-                placement: Placement::OnEyes,
-                person,
-                ..
-            }) => person.as_ref(),
-            _ => None,
+            Self::Following(following) => following.person_shown(),
+            Self::Fitted | Self::Waiting | Self::Free(_) => None,
         }
     }
 }
@@ -257,9 +253,17 @@ impl Following {
         self.center();
     }
 
+    /// The person, if the view is on their eyes.
+    const fn person_shown(&self) -> Option<&Reference> {
+        match self.placement {
+            Placement::OnEyes => self.person.as_ref(),
+            Placement::Pending | Placement::Lost(_) => None,
+        }
+    }
+
     /// Put the eyes at the kept drag from the centre, if the view is on them.
     fn center(&mut self) {
-        if let (Placement::OnEyes, Some(person)) = (self.placement, &self.person) {
+        if let Some(person) = self.person_shown() {
             let drag = from_longer_side(self.drag, person.photo_size);
             self.view = self.view.centered(eyes(&person.face) + drag);
         }
@@ -269,7 +273,7 @@ impl Following {
     /// is kept for the next photos.
     fn move_to(&mut self, view: ViewState) {
         self.view = view;
-        if let (Placement::OnEyes, Some(person)) = (self.placement, &self.person) {
+        if let Some(person) = self.person_shown() {
             self.drag = in_longer_side(view.center - eyes(&person.face), person.photo_size);
         }
     }
@@ -448,8 +452,8 @@ impl Panes {
         }
     }
 
-    /// The face the candidate goes to: that of the person in the select. `None`
-    /// until the faces of the select are known.
+    /// The face the candidate goes to: that of the person in the select, or its
+    /// largest if the select has none to give. `None` while that is not known.
     fn choice(&self, photos: Pair) -> Option<Choice> {
         let found = match photos.select {
             Some(Detected::Found(found)) if !found.faces.is_empty() => found,
@@ -469,26 +473,16 @@ const fn eyes(face: &Face) -> Point {
     Point::new(face.eyes.x, face.eyes.y)
 }
 
-/// The sides of a photo in units of its longer side.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "the sides of a photo are far below 2^23 pixels"
-)]
-fn sides(photo: PhotoSize) -> Vector {
-    let longer = photo.width.max(photo.height) as f32;
-    Vector::new(photo.width as f32 / longer, photo.height as f32 / longer)
-}
-
 /// A distance in units of the longer side, from one in fractions of the photo.
 fn in_longer_side(distance: Vector, photo: PhotoSize) -> Vector {
-    let sides = sides(photo);
-    Vector::new(distance.x * sides.x, distance.y * sides.y)
+    let (width, height) = photo.sides();
+    Vector::new(distance.x * width, distance.y * height)
 }
 
 /// The inverse of [`in_longer_side`].
 fn from_longer_side(distance: Vector, photo: PhotoSize) -> Vector {
-    let sides = sides(photo);
-    Vector::new(distance.x / sides.x, distance.y / sides.y)
+    let (width, height) = photo.sides();
+    Vector::new(distance.x / width, distance.y / height)
 }
 
 #[cfg(test)]

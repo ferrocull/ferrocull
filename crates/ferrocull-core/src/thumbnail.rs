@@ -341,11 +341,15 @@ impl Orientation {
         }
     }
 
-    /// Whether the displayed width is the stored height.
-    const fn swaps_sides(self) -> bool {
+    /// Width and height as displayed, from those stored.
+    const fn displayed(self, (width, height): (u32, u32)) -> (u32, u32) {
         match self {
-            Self::Normal | Self::FlipHorizontal | Self::Rotate180 | Self::FlipVertical => false,
-            Self::Transpose | Self::Rotate90 | Self::Transverse | Self::Rotate270 => true,
+            Self::Normal | Self::FlipHorizontal | Self::Rotate180 | Self::FlipVertical => {
+                (width, height)
+            }
+            Self::Transpose | Self::Rotate90 | Self::Transverse | Self::Rotate270 => {
+                (height, width)
+            }
         }
     }
 }
@@ -360,12 +364,7 @@ impl GenericImageView for Oriented<'_> {
     type Pixel = Rgb<u8>;
 
     fn dimensions(&self) -> (u32, u32) {
-        let (width, height) = self.stored.dimensions();
-        if self.orientation.swaps_sides() {
-            (height, width)
-        } else {
-            (width, height)
-        }
+        self.orientation.displayed(self.stored.dimensions())
     }
 
     fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
@@ -659,28 +658,24 @@ fn decode_to_resize<T>(
 /// pixels on its longer side if it is larger. Returns its full size with it.
 pub(crate) fn decode_upright(data: &[u8], size: u32) -> Result<(RgbImage, (u32, u32)), Error> {
     let orientation = Orientation::of(data);
-    let resize_upright = |img, (width, height): (u32, u32)| {
-        let resized = resize_fast(img, size.min(width.max(height)))?;
-        let oriented = Oriented {
-            stored: &resized,
-            orientation,
-        };
-        let (upright_width, upright_height) = oriented.dimensions();
-        let upright = RgbImage::from_fn(upright_width, upright_height, |x, y| {
-            oriented.get_pixel(x, y)
-        });
-        let full = if orientation.swaps_sides() {
-            (height, width)
+    let resize_upright = |img, stored: (u32, u32)| {
+        let resized = resize_fast(img, size.min(stored.0.max(stored.1)))?;
+        let upright = if orientation == Orientation::Normal {
+            resized
         } else {
-            (width, height)
+            let oriented = Oriented {
+                stored: &resized,
+                orientation,
+            };
+            let (width, height) = oriented.dimensions();
+            RgbImage::from_fn(width, height, |x, y| oriented.get_pixel(x, y))
         };
-        Ok((upright, full))
+        Ok((upright, orientation.displayed(stored)))
     };
     if is_jpeg_magic(data) {
-        let img = JpegFrame::open(data)?.decode_scaled(size)?;
-        let frame = turbojpeg::read_header(data).map_err(|e| Error::JpegDecode(e.to_string()))?;
-        let to_u32 = |pixels| u32::try_from(pixels).expect("JPEG side over u32");
-        return resize_upright(img, (to_u32(frame.width), to_u32(frame.height)));
+        let frame = JpegFrame::open(data)?;
+        let stored = frame.dimensions();
+        return resize_upright(frame.decode_scaled(size)?, stored);
     }
     decode_to_resize(&mut io::Cursor::new(data), |img| {
         let full = img.dimensions();

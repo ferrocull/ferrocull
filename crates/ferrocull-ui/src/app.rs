@@ -1146,8 +1146,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                 Err(e) => {
                     tracing::warn!(path = %path.display(), "preview extraction failed: {e}");
                     state.preview_loading.remove(&path);
-                    state.faces.set_unreadable(path);
-                    state.settle_zoom();
+                    state.handle_unreadable_preview(path);
                     Task::none()
                 }
             }
@@ -1163,8 +1162,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                 }
                 Err(e) => {
                     tracing::warn!(path = %path.display(), "preview GPU allocation failed: {e}");
-                    state.faces.set_unreadable(path);
-                    state.settle_zoom();
+                    state.handle_unreadable_preview(path);
                 }
             }
             state.detect_faces(None)

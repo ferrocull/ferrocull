@@ -46,10 +46,6 @@ impl Visit {
         self.unreadable.clear();
     }
 
-    pub(super) fn set_unreadable(&mut self, path: PathBuf) {
-        self.unreadable.insert(path);
-    }
-
     pub(super) fn set_readable(&mut self, path: &Path) {
         self.unreadable.remove(path);
     }
@@ -92,14 +88,7 @@ impl Ferrocull {
     fn photos_to_search(&self) -> Vec<PathBuf> {
         let indices = match &self.view_mode {
             ViewMode::Grid => Vec::new(),
-            ViewMode::Preview(p) => [
-                Some(p.index),
-                self.adjacent_index(p.index, true),
-                self.adjacent_index(p.index, false),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            ViewMode::Preview(p) => self.with_neighbours(p.index).collect(),
             ViewMode::Compare(cmp) => vec![cmp.select_index, cmp.candidate_index],
         };
         indices
@@ -121,9 +110,8 @@ impl Ferrocull {
         };
         let mut searches = Vec::new();
         while let Some(path) = self.faces.next(&wanted, |path| loaded(path).is_some()) {
-            // Previews are always loaded as encoded bytes.
             let Some(Handle::Bytes(_, preview)) = loaded(path) else {
-                break;
+                unreachable!("previews are loaded as encoded bytes");
             };
             let visit = self.faces.number;
             self.faces.running.insert((visit, path.clone()));
@@ -151,6 +139,12 @@ impl Ferrocull {
         }
         self.settle_zoom();
         self.detect_faces(None)
+    }
+
+    /// Nothing will be known of the photo at `path`, so nothing waits for it.
+    pub(super) fn handle_unreadable_preview(&mut self, path: PathBuf) {
+        self.faces.unreadable.insert(path);
+        self.settle_zoom();
     }
 
     /// Place the photos shown that wait for what is known now.

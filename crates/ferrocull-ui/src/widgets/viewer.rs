@@ -291,7 +291,7 @@ where
                 } else {
                     None
                 };
-                let fitted = self.photo_size(renderer, area.size(), 1.0);
+                let fitted = self.photo_size(renderer, area.size(), ViewState::FITTED);
                 if let Some(direction) = direction
                     && let Some(from_center) = fraction_of(fitted, cursor_position - area.center())
                 {

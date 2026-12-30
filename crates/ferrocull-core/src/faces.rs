@@ -58,6 +58,16 @@ pub struct PhotoSize {
     pub height: u32,
 }
 
+impl PhotoSize {
+    /// Width and height in units of the longer side. A distance in them is as long
+    /// in a portrait and a landscape photo of the same camera.
+    #[must_use]
+    pub fn sides(self) -> (f32, f32) {
+        let longer = pixels(self.width.max(self.height));
+        (pixels(self.width) / longer, pixels(self.height) / longer)
+    }
+}
+
 /// The faces of one photo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Faces {
@@ -102,8 +112,8 @@ pub enum Gap {
 /// photo.
 ///
 /// In quick succession, a face too far away or of too different a size is not a
-/// match, and neither is one that is nearer to another face of the reference's
-/// photo. After a longer gap the nearest one is a match wherever it is.
+/// match, and neither is one that another face of the reference's photo matches
+/// better. After a longer gap the nearest one is a match wherever it is.
 #[must_use]
 pub fn find_match(reference: &Reference, candidates: &Faces, gap: Gap) -> Option<usize> {
     let followed = Placed::of(&reference.face, reference.photo_size);
@@ -148,8 +158,7 @@ struct Placed {
 
 impl Placed {
     fn of(face: &Face, photo: PhotoSize) -> Self {
-        let longer = pixels(photo.width.max(photo.height));
-        let (width, height) = (pixels(photo.width) / longer, pixels(photo.height) / longer);
+        let (width, height) = photo.sides();
         Self {
             eyes: Point {
                 x: (face.eyes.x - 0.5) * width,
@@ -180,9 +189,9 @@ impl Placed {
 /// Find the faces of a photo in its preview, as
 /// [`extract_largest_preview`](thumbnail::extract_largest_preview) returns it.
 pub fn detect(preview: &[u8]) -> Result<Faces, Error> {
+    let (fine, (width, height)) = decode_upright(preview, FINE.side)?;
     // The memory reserved for the decode is given back by now: the model runs on
     // rayon threads.
-    let (fine, (width, height)) = decode_upright(preview, FINE.side)?;
     let mut detections = FINE.run(&fine)?;
     let side = COARSE.side.min(fine.width().max(fine.height()));
     let coarse = resize_fast(DynamicImage::ImageRgb8(fine), side)?;

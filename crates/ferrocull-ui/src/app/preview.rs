@@ -95,18 +95,22 @@ impl Ferrocull {
         self.load_preview_for_index(idx)
     }
 
+    /// The photo shown, then those a step leads to.
+    pub(super) fn with_neighbours(&self, idx: usize) -> impl Iterator<Item = usize> + use<> {
+        [
+            Some(idx),
+            self.adjacent_index(idx, true),
+            self.adjacent_index(idx, false),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     /// Load previews for current index and adjacent images (for instant navigation).
     /// Returns Task that will emit `PreviewLoaded` for each image loaded.
     pub(super) fn load_preview_for_index(&mut self, idx: usize) -> Task<Message> {
-        let indices = [
-            Some(idx),
-            self.adjacent_index(idx, false),
-            self.adjacent_index(idx, true),
-        ];
-
-        let paths: HashSet<PathBuf> = indices
-            .into_iter()
-            .flatten()
+        let paths: HashSet<PathBuf> = self
+            .with_neighbours(idx)
             .map(|i| self.media.item(i).path.clone())
             .collect();
 
