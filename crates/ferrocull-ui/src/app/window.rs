@@ -27,11 +27,19 @@ use crate::{
     styles,
     theme::{Surface, height, radius, spacing, tokens},
     views::{self, collapsible_section, thumbnails::Insets, toolbar::Toolbar},
-    widgets::{Slide, Splitter, glass::Pane, splitter::Side},
+    widgets::{
+        Place, Slide, Splitter, glass::Pane, offer_keys, one_press, splitter::Side,
+        tab_releases_keys,
+    },
 };
 
 /// The smallest window the panels, the toolbar and the grid all fit.
 pub(super) const MIN_SIZE: Size = Size::new(900.0, 600.0);
+/// The container of the bars over the grid, whose controls the keyboard walks
+/// while no menu or dialog is open.
+pub(super) const BARS_ID: &str = "bars";
+/// The container of the open dialog, whose controls it walks alone.
+pub(super) const DIALOG_ID: &str = "dialog";
 /// The least room the side panels leave the grid.
 const MIN_GRID_WIDTH: f32 = 420.0;
 /// The window's margin, and the gap between a panel and the grid.
@@ -106,7 +114,7 @@ pub(super) fn view(state: &Ferrocull) -> Element<'_, Message> {
     // and bare main content changes the root widget type, which makes iced
     // discard the entire widget state tree, including the grid's scroll
     // position.
-    let mut root = stack![table, side_panels(state)];
+    let mut root = stack![table, tab_releases_keys(side_panels(state))];
     match state.view_mode {
         // Both overlays cover the whole window and own every pointer event over
         // them, so `opaque` keeps presses and wheels off the layer beneath.
@@ -124,7 +132,10 @@ pub(super) fn view(state: &Ferrocull) -> Element<'_, Message> {
         };
         root = root.push(overlay);
     }
-    root.into()
+    let in_dialog = state.modal.is_some();
+    let is_step = |key: &_, typed: &_, held| state.step(key, typed, held).is_some();
+    let root = one_press(root, in_dialog, in_dialog, is_step);
+    offer_keys(root, state.popover.is_some()).into()
 }
 
 /// The grid with its two bars floating over it.
@@ -162,6 +173,7 @@ fn middle(state: &Ferrocull) -> Element<'_, Message> {
     } else {
         thumbnail_grid(state)
     };
+    let bars = container(bars).id(BARS_ID);
     stack![grid, bars].width(Fill).height(Fill).into()
 }
 
@@ -279,7 +291,8 @@ pub(super) fn dialog<'a>(
     on_dismiss: Message,
     shown: f32,
 ) -> Element<'a, Message> {
-    let glass = kit::glass(Pane::Dialog, container(card).padding(spacing::LG)).shown(shown);
+    let card = container(card).id(DIALOG_ID).padding(spacing::LG);
+    let glass = kit::glass(Pane::Dialog, card).shown(shown);
     let content = center(opaque(glass)).padding(INSETS.top);
     opaque(
         mouse_area(
@@ -300,7 +313,11 @@ pub(super) fn dialog_header<'a>(
     row![
         kit::title(title),
         Space::new().width(Fill),
-        kit::icon(icons::close(), false).on_press(on_close),
+        kit::stop(
+            kit::icon(icons::close(), false),
+            Some(on_close),
+            Place::Surface
+        ),
     ]
     .align_y(Center)
     .into()
@@ -329,9 +346,12 @@ fn ingest_failures_overlay(state: &Ferrocull) -> Element<'_, Message> {
             .padding(iced::padding::right(spacing::MD))
             .width(Fill),
     );
-    let retry = kit::primary("Retry").on_press_maybe(state.ingest_progress.is_none().then_some(
-        Message::Destination(destination_msg::Message::RetryFailedIngest),
-    ));
+    let on_retry = Message::Destination(destination_msg::Message::RetryFailedIngest);
+    let retry = kit::primary_stop(
+        "Retry",
+        state.ingest_progress.is_none().then_some(on_retry),
+        Place::Surface,
+    );
 
     let failed = file_count(state.failures_to_retry().count());
     let card = column![
@@ -896,15 +916,12 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
     if failures > 0 && state.ingest_progress.is_none() {
         let failed = file_count(failures);
         let label = format!("{failed} failed to ingest, show details");
-        items = items.push(
-            kit::quiet_in(
-                text(label).size(kit::SMALL).wrapping(Wrapping::None),
-                tokens().error,
-            )
-            .on_press(Message::Destination(
-                destination_msg::Message::ToggleIngestFailures,
-            )),
+        let details = kit::quiet_in(
+            text(label).size(kit::SMALL).wrapping(Wrapping::None),
+            tokens().error,
         );
+        let on_press = Message::Destination(destination_msg::Message::ToggleIngestFailures);
+        items = items.push(kit::stop(details, Some(on_press), Place::Bar));
     }
 
     if let Some(ref msg) = state.status_message {
@@ -1024,7 +1041,7 @@ mod tests {
             };
             let switch = panel.children()[0].bounds();
             let at = switch.center() + (panel.bounds().position() - Point::ORIGIN);
-            headless::press(&renderer, ingest_footer(shown), size, at)
+            headless::press(ingest_footer(shown), size, at)
         };
         let toggle = Message::Destination(destination::Message::DeleteAfterIngestToggled);
         assert!(matches!(
@@ -1158,7 +1175,8 @@ mod tests {
         let renderer = headless::renderer();
         let toolbar_width = |shown: &crate::app::Ferrocull| {
             let node = headless::lay_out(&renderer, middle(shown), Size::new(995.0, 700.0));
-            node.children()[1].children()[0].bounds().width
+            let bars = &node.children()[1].children()[0];
+            bars.children()[0].bounds().width
         };
         let filled = toolbar_width(&state);
 
@@ -1172,10 +1190,9 @@ mod tests {
     fn the_toolbar_ends_open_the_two_panels() {
         let dir = tempfile::tempdir().unwrap();
         let state = app(&dir);
-        let renderer = headless::renderer();
         let size = Size::new(1000.0, 700.0);
         for (panel, x) in [(Panel::Left, 22.0), (Panel::Right, 960.0)] {
-            let sent = headless::press(&renderer, middle(&state), size, Point::new(x, 30.0));
+            let sent = headless::press(middle(&state), size, Point::new(x, 30.0));
             assert!(
                 matches!(sent[..], [Message::TogglePanel(toggled)] if toggled == panel),
                 "{panel:?}: {sent:?}"
@@ -1192,7 +1209,7 @@ mod tests {
         let press_action = |shown: &crate::app::Ferrocull| {
             let node = headless::lay_out(&renderer, nothing_to_show(shown), size);
             let button = node.children().last().expect("an empty state").bounds();
-            headless::press(&renderer, nothing_to_show(shown), size, button.center())
+            headless::press(nothing_to_show(shown), size, button.center())
         };
 
         state.config.selected_ratings.insert(5);

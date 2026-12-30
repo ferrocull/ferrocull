@@ -105,6 +105,19 @@ pub(super) fn shortcuts_overlay(shown: f32) -> Element<'static, Message> {
         ],
     );
 
+    let controls = shortcut_group(
+        "Controls",
+        vec![
+            shortcut_row(&["Tab"], "Next button in the bars"),
+            shortcut_row(&["Shift", "Tab"], "Previous button"),
+            shortcut_row(&["Space", "Enter"], "Press it"),
+            shortcut_row(
+                &["\u{2190}", "\u{2192}", "\u{2191}", "\u{2193}"],
+                "Move in a menu or a dialog",
+            ),
+        ],
+    );
+
     let general = shortcut_group(
         "General",
         vec![
@@ -117,8 +130,8 @@ pub(super) fn shortcuts_overlay(shown: f32) -> Element<'static, Message> {
         ],
     );
 
-    let left = column![navigate, rate, tag].spacing(spacing::LG);
-    let right = column![bursts, compare, general].spacing(spacing::LG);
+    let left = column![navigate, rate, tag, bursts].spacing(spacing::LG);
+    let right = column![compare, controls, general].spacing(spacing::LG);
     let columns =
         row![container(left).width(Fill), container(right).width(Fill),].spacing(spacing::LG);
 

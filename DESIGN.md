@@ -166,7 +166,7 @@ Controls on dark glass step up with it: the hover color becomes their resting fi
 ### State
 
 - **Amber** (#D98E48, hover #E59E58, pressed #C67F3D, ink on it #2A2622): the button that leads to the ingest or starts it. As a mark it takes *amber ink* (#D98E48 dark, #7D4008 light): the check of a tagged frame and the Tagged count. The caption of a tagged frame gets a muted amber fill (#4B3621 dark, #EDC79B light), so a row of them stays quieter than the photographs.
-- **Focus** (#F2F2F2 dark, #1A1A1A light): the keyboard cursor. It rings the current photograph and the active compare pane, and borders the focused text field. It has no hue, so it cannot be taken for a color label.
+- **Focus** (#F2F2F2 dark, #1A1A1A light): the keyboard cursor. It rings the current photograph, the active compare pane and the control that has the keys, and borders the focused text field. It has no hue, so it cannot be taken for a color label.
 - **Error** (#F08080 dark, #A62C2C light): text that says something went wrong, and the cross of a rejected frame.
 - **Danger** (#CB4747, hover #B93C3C, pressed #9E3030, white ink): a button that destroys.
 
@@ -268,7 +268,14 @@ Every control comes from `kit.rs`, which sets its size and style. A view never b
 ### States
 Each control has four states: rest, hover, pressed and disabled. A selected control answers hover and press like any other. Hover is a step lighter in the dark theme and darker in the light one; pressed sinks below the sheet. Disabled controls fade to half.
 
-Keyboard focus shows on text fields only, as a border in the focus color: iced 0.14 gives buttons no focus, so none pretends to have it.
+The control that has the keys shows a 2px ring in the focus color, just inside its edge so that nothing moves. On an amber button the ring takes the button's ink, because the focus color does not read on amber in the dark theme. A text field shows it as its border. A left press or a touch gives no button the keys and takes them from the control that had them; a text field takes them when a left press or a touch lands on it. The other pointer buttons change nothing. The button of an open menu is the exception: opened by key, it keeps the keys without a ring while the menu is open, and the ring is back on it once the menu closes, by a press outside too.
+
+### Keys
+Tab and Shift+Tab go from control to control through the toolbar and the status bar, and Space or Enter presses the one with the ring. This covers every control without a shortcut each, which Photo Mechanic's list leaves no room for, and Photo Mechanic does nothing with Tab outside its two-up preview.
+
+The photographs keep the keyboard all the same. Escape gives it back to them, and any key that is theirs acts at once and takes the ring away, so that the next Space opens the preview. Key presses that reach a busy app together count as one while a menu or dialog is open, and from one that finds a control with the keys or gives them to one: the first acts and the others do nothing, since each would act on something the one before it is about to change. A click that arrives with them goes to what was on the screen: beside an open menu it only closes the menu, on a dialog it does nothing, and a card ignores it once a key has opened a view or a dialog over it.
+
+The controls of the side panels, the thumbnail size, and the *Add Directory…* and *Clear Filters* buttons of an empty grid are not reached this way yet.
 
 ### Kit
 - **Standard button:** filled with the control color. For any action that is not Ingest.
@@ -286,9 +293,9 @@ Keyboard focus shows on text fields only, as a border in the focus color: iced 0
 - **Color label swatch:** a 14px square; the chosen one gets an ink ring.
 
 ### Toolbar
-One line, always. From the left: the Sources panel, the filters, then *View*, the settings and Ingest. *View* holds what is chosen once and left alone: the sort order, how bursts and RAW with JPEG are shown, and hiding rejects. When the line is too short, the filters move into a *Filter* menu that counts the ones in force, first the ratings and labels, then the file types. A test lays the toolbar out at every width from the narrowest one possible to 1400px and fails if a control is cut off.
+One line, always. From the left: the Sources panel, the filters, then *View*, the settings and Ingest. *View* holds what is chosen once and left alone: the sort order, how bursts and RAW with JPEG are shown, and hiding rejects. When the line is too short, the filters move into a *Filter* menu that counts the ones in force, first the ratings and labels, then the file types; an open one stays when the line gains room. A test lays the toolbar out at every width from the narrowest one possible to 1400px and fails if a control is cut off.
 
-A press outside an open menu only closes it: it never tags or focuses the photograph under it. It holds the keyboard as well: Escape closes it, and no other key reaches the photographs, since a mark must not land on one the menu hides.
+A press outside an open menu only closes it: it never tags or focuses the photograph under it. It holds the keyboard as well: Tab and the arrows go through its controls alone, Escape or a press outside closes it and, where a key opened it, leaves the ring on the button that did, and no key reaches the photographs, since a mark must not land on one the menu hides.
 
 ### Ingest panel
 Its sections fold, in the order an ingest runs. The footer stays in view: the backups made, the switch that deletes originals, and the button, which says how many files it takes and whether it deletes them. With no file tagged, or without the full path of a destination the tagged files go to, the button is disabled and says what to do. While an ingest runs, the switch is disabled, the button still says whether that ingest deletes the originals, and the backups counted are the ones that ingest makes.
@@ -324,7 +331,7 @@ The file name chip carries the frame's marks. It is always there, so tagging or 
 Compare mode keeps its two photographs between opaque bars, because here every part of both must show. Each pane has its own chip, and the active pane a 2px outline in the focus color. Values that differ between the two frames take full ink.
 
 ### Settings
-One page in one dialog, as high as its content. Changes apply at once; the two that rebuild or move files ask first, in place.
+One page in one dialog, as high as its content. In every dialog, Tab and the arrows go through its controls alone and Escape closes it. Changes apply at once; the two that rebuild or move files ask first, in place.
 
 ## 6. Do's and don'ts
 

@@ -91,8 +91,9 @@ pub(crate) struct Tokens {
     pub(crate) ink_secondary: Color,
     pub(crate) ink_on_table: Color,
     pub(crate) ink_secondary_on_table: Color,
-    /// The keyboard cursor: the focused frame, the active compare pane and the
-    /// focused text field. Neutral, because blue is a color label.
+    /// The keyboard cursor: the focused frame, the active compare pane, the
+    /// control that has the keys and the focused text field. Neutral, because
+    /// blue is a color label.
     pub(crate) focus: Color,
     /// Amber as a mark on a sheet or the table: the partial tag, the tagged
     /// count.
@@ -494,6 +495,14 @@ mod tests {
                     ("focus on table", t.focus, t.table),
                     ("focus on sheet", t.focus, t.sheet),
                     ("focus on field", t.focus, t.field),
+                    ("focus on control", t.focus, t.control),
+                    ("focus on hover", t.focus, t.hover),
+                    ("focus on pressed", t.focus, t.pressed),
+                    ("focus on selected", t.focus, t.selected),
+                    ("focus on selected hover", t.focus, t.selected_hover()),
+                    ("focus on well", t.focus, t.well),
+                    ("focus on a card", t.focus, t.floating),
+                    ("focus on a menu's hover", t.focus, t.floating_hover),
                     ("line on field", t.line, t.field),
                     ("line on sheet", t.line, t.sheet),
                     ("amber ink on table", t.amber_ink, t.table),

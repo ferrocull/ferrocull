@@ -31,17 +31,25 @@ use ferrocull_core::{
 use ferrocull_devices::{ScannedFile, Source};
 use iced::{
     Subscription, Task, Theme,
-    keyboard::{self, Event as KeyboardEvent, Modifiers},
+    advanced::widget::{
+        operate,
+        operation::{
+            focusable::{focus_next, focus_previous, unfocus},
+            scope,
+        },
+    },
+    keyboard::{Event as KeyboardEvent, Key, Modifiers, key::Named},
     task::sipper,
 };
 
 use crate::{
     media_view::{BurstStatus, MediaView, TagState, ViewParams},
     messages::{
-        Message, Panel, Popover, ScanEvent, Section, compare as compare_msg, profile::HookId,
+        Message, Panel, Popover, ScanEvent, Section, Step, compare as compare_msg, profile::HookId,
     },
     motion::{self, Reveal},
     undo, views,
+    widgets::is_modifier,
 };
 
 /// Transient status-bar message. Errors render in the error ink; action
@@ -607,6 +615,28 @@ impl Ferrocull {
         )
     }
 
+    /// Whether a dialog or a full-screen view lies over the grid and its bars.
+    fn is_grid_covered(&self) -> bool {
+        self.modal.is_some() || !matches!(self.view_mode, ViewMode::Grid)
+    }
+
+    /// Give the keys to a neighbour of the control that has them, among those of
+    /// the surface that holds the keyboard. From none, the first or the last one
+    /// takes them.
+    fn step_control(&self, step: Step) -> Task<Message> {
+        let surface = if self.modal.is_some() {
+            window::DIALOG_ID
+        } else if self.popover.is_some() {
+            views::toolbar::MENU_ID
+        } else {
+            window::BARS_ID
+        };
+        match step {
+            Step::Next => operate(scope(surface.into(), focus_next())),
+            Step::Previous => operate(scope(surface.into(), focus_previous())),
+        }
+    }
+
     /// Drag the edge of `panel` to `width`, as far as the grid's room allows.
     fn resize_panel(&mut self, panel: Panel, width: f32) {
         // In a narrow window the panels show narrower than they were set to be.
@@ -943,8 +973,19 @@ fn window_settings() -> iced::window::Settings {
     }
 }
 
-fn subscription(state: &Ferrocull) -> Subscription<Message> {
-    let keys = keyboard::listen().filter_map(|event| match event {
+/// What a key event that no widget took says to the application.
+pub(crate) fn key_message(event: KeyboardEvent) -> Option<Message> {
+    match event {
+        // A held Space, Enter or Escape acts once. What it acted on may be gone by
+        // the first repeat, which would then open the preview or drop the focus.
+        KeyboardEvent::KeyPressed {
+            key: Key::Named(Named::Space | Named::Enter | Named::Escape),
+            repeat: true,
+            ..
+        }
+        | KeyboardEvent::KeyReleased { .. } => None,
+        // No shortcut is a modifier alone.
+        KeyboardEvent::KeyPressed { key, .. } if is_modifier(&key) => None,
         KeyboardEvent::KeyPressed {
             key,
             modified_key,
@@ -956,8 +997,10 @@ fn subscription(state: &Ferrocull) -> Subscription<Message> {
             modifiers,
         }),
         KeyboardEvent::ModifiersChanged(modifiers) => Some(Message::ModifiersChanged(modifiers)),
-        KeyboardEvent::KeyReleased { .. } => None,
-    });
+    }
+}
+
+fn subscription(state: &Ferrocull) -> Subscription<Message> {
     let tick = iced::time::every(Duration::from_mins(1)).map(|_| Message::Tick);
     let devices = Subscription::run(devices::device_events);
     let window = iced::window::events().filter_map(|(id, event)| match event {
@@ -971,15 +1014,16 @@ fn subscription(state: &Ferrocull) -> Subscription<Message> {
     } else {
         Subscription::none()
     };
-    Subscription::batch([keys, tick, devices, window, frames])
+    Subscription::batch([tick, devices, window, frames])
 }
 
 fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
     state.now = Instant::now();
     let floating = state.floating();
+    let covered = state.is_grid_covered();
     let task = dispatch(state, message);
     // Preview, compare and dialogs cover the toolbar, so nothing it opened stays.
-    if state.modal.is_some() || !matches!(state.view_mode, ViewMode::Grid) {
+    if state.is_grid_covered() {
         state.popover = None;
     }
     let now_floating = state.floating();
@@ -987,6 +1031,13 @@ fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
         state.float = Reveal::new(false, motion::FLOAT);
         state.float.set(true, state.now, state.reduce_motion);
     }
+    // What covers the grid stops presses but no keys, so a control or a text
+    // field beneath would go on answering them.
+    let release = if state.is_grid_covered() && !covered {
+        operate(unfocus())
+    } else {
+        Task::none()
+    };
     // Any message may be the one that ends the scan, so the arrivals window
     // closes here rather than at a single scan-completion site.
     if !state.scan_in_flight() {
@@ -997,7 +1048,7 @@ fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
     // after the state has settled. It is a cheap no-op when nothing relevant
     // changed (no cells entered or left the window).
     let sync = state.reconcile_thumbnail_window();
-    Task::batch([task, sync])
+    Task::batch([task, sync, release])
 }
 
 #[expect(
@@ -1041,13 +1092,13 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             reveal.set(!reveal.is_shown(), now, reduced);
             Task::none()
         }
-        Message::PopoverToggled(popover) => {
-            state.popover = (state.popover != Some(popover)).then_some(popover);
+        Message::PopoverShown(popover) => {
+            state.popover = popover;
             Task::none()
         }
-        Message::PopoverDismissed => {
+        Message::ControlsReleased => {
             state.popover = None;
-            Task::none()
+            operate(scope(window::BARS_ID.into(), unfocus()))
         }
         Message::PanelResized(panel, width) => {
             state.resize_panel(panel, width);
@@ -1062,6 +1113,9 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             ref modified_key,
             modifiers,
         } => {
+            if let Some(step) = state.step(key, modified_key, modifiers) {
+                return state.step_control(step);
+            }
             // Applied now rather than queued: iced handles every key that waits
             // before anything a task publishes, so the next one would still read
             // the Focus and the view from before this press.
@@ -1198,7 +1252,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
         }
         Message::WindowResized(size) => {
             state.window_size = size;
-            // The toolbar may no longer have the button this opened from.
+            // The menu would no longer be where it opened.
             state.popover = None;
             Task::none()
         }
@@ -1224,15 +1278,25 @@ mod tests {
 
     use ferrocull_core::{
         AppSettings, FileCategory, Preferences,
-        media::{CaptureSettings, CaptureTime, Item},
+        media::{CaptureSettings, CaptureTime, Item, SortOrder},
         metadata_store,
         persistence::MediaDatabase,
         xmp::Metadata,
     };
     use ferrocull_devices::ScannedFile;
+    use iced::{
+        Event, Point, Size,
+        futures::{FutureExt, StreamExt},
+        keyboard::{Key, Modifiers, key::Named},
+        mouse, touch,
+    };
 
-    use super::{ArrivalsWindow, Ferrocull, dispatch, update};
-    use crate::messages::{Message, Popover, ScanEvent, grid, settings};
+    use super::{ArrivalsWindow, Ferrocull, Modal, ViewMode, dispatch, update, window};
+    use crate::{
+        headless,
+        messages::{FailureInfo, Message, Panel, Popover, ScanEvent, filters, grid, settings},
+        motion::{self, Reveal},
+    };
 
     /// An app holding the frames `a`, `b` and `c`, in that order, with its
     /// database and caches in `dir`.
@@ -1324,14 +1388,17 @@ mod tests {
         for leaving in [
             Message::Grid(grid::Message::OpenPreview(0)),
             Message::Settings(settings::Message::Open),
-            Message::WindowResized(iced::Size::new(1600.0, 900.0)),
+            Message::WindowResized(Size::new(1600.0, 900.0)),
         ] {
-            drop(update(&mut state, Message::PopoverToggled(Popover::Filter)));
+            drop(update(
+                &mut state,
+                Message::PopoverShown(Some(Popover::Filter)),
+            ));
             assert_eq!(state.popover, Some(Popover::Filter));
             drop(update(&mut state, leaving.clone()));
             assert_eq!(state.popover, None, "after {leaving:?}");
             state.modal = None;
-            state.view_mode = super::ViewMode::Grid;
+            state.view_mode = ViewMode::Grid;
         }
     }
 
@@ -1370,5 +1437,1036 @@ mod tests {
                 assert!(!ArrivalsWindow::Untag.tag_for_arrival(stored, is_ingested));
             }
         }
+    }
+
+    /// The app in a window, driven by keys and presses alone.
+    struct Driven {
+        state: Ferrocull,
+        window: headless::Window,
+        /// Loading a photograph asks for one.
+        runtime: tokio::runtime::Runtime,
+        /// What tasks have published for the next turn.
+        waiting: Vec<Message>,
+    }
+
+    impl Driven {
+        fn new(dir: &tempfile::TempDir, size: Size) -> Self {
+            let mut driven = Self {
+                state: app(dir),
+                window: headless::Window::new(size),
+                runtime: tokio::runtime::Runtime::new().unwrap(),
+                waiting: Vec::new(),
+            };
+            driven.state.reduce_motion = true;
+            driven.run(vec![Message::WindowResized(size)]);
+            driven
+        }
+
+        /// One turn of iced: `events` go to one view, then the messages that wait
+        /// are handled, those of a task behind them left for the next turn, and
+        /// last the widget operations run on the view built anew. Returns what the
+        /// view published.
+        fn turn(&mut self, events: &[Event], at: Option<Point>) -> Vec<String> {
+            let runtime = self.runtime.handle().clone();
+            let _guard = runtime.enter();
+            let (sent, _) = self.window.events(window::view(&self.state), events, at);
+            let names = sent.iter().map(|m| format!("{m:?}")).collect();
+            let mut messages = std::mem::take(&mut self.waiting);
+            messages.extend(sent);
+            let mut operations = Vec::new();
+            for message in messages {
+                let task = update(&mut self.state, message);
+                let Some(mut actions) = iced_runtime::task::into_stream(task) else {
+                    continue;
+                };
+                while let Some(Some(action)) = actions.next().now_or_never() {
+                    match action {
+                        iced_runtime::Action::Output(next) => self.waiting.push(next),
+                        iced_runtime::Action::Widget(operation) => operations.push(operation),
+                        _ => {}
+                    }
+                }
+            }
+            for operation in operations {
+                self.window.operate(window::view(&self.state), operation);
+            }
+            names
+        }
+
+        /// Takes turns until nothing waits.
+        fn settle(&mut self) {
+            while !self.waiting.is_empty() {
+                self.turn(&[], None);
+            }
+        }
+
+        fn run(&mut self, messages: Vec<Message>) {
+            self.waiting.extend(messages);
+            self.settle();
+        }
+
+        fn send(&mut self, event: Event, at: Option<Point>) {
+            self.send_together(&[event], at);
+        }
+
+        /// Sends `events` in one turn, and nothing more until all is handled.
+        fn send_together(&mut self, events: &[Event], at: Option<Point>) -> Vec<String> {
+            let sent = self.turn(events, at);
+            self.settle();
+            sent
+        }
+
+        /// What the user would find on the screen.
+        fn shown(&mut self) -> String {
+            let keys = self.window.keys(window::view(&self.state)).focused;
+            let state = &self.state;
+            format!(
+                "ring {keys:?}, focus {:?}, tagged {:?}, preview {}, dialog {}, menu {:?}, \
+                 sources {}, ratings {:?}, sort {:?}",
+                state.focused_index,
+                state.selected,
+                matches!(state.view_mode, ViewMode::Preview(_)),
+                state.modal.is_some(),
+                state.popover,
+                state.sources_panel.is_shown(),
+                state.config.selected_ratings,
+                state.config.view.sort_order,
+            )
+        }
+
+        fn press(&mut self, keys: &[Named]) {
+            for &key in keys {
+                self.send(headless::key_press(key), None);
+            }
+        }
+
+        /// Whether a control or a text field has the keys.
+        fn has_keys(&mut self) -> bool {
+            let count = self.window.keys(window::view(&self.state));
+            count.focused.is_some()
+        }
+
+        /// Presses down the open Ingest panel until a text field has the keys, and
+        /// says where that is.
+        fn press_a_field(&mut self) -> Point {
+            let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+            (60..700_u16)
+                .step_by(6)
+                .map(|y| Point::new(1250.0, f32::from(y)))
+                .find(|&at| {
+                    self.send(press.clone(), Some(at));
+                    self.has_keys()
+                })
+                .expect("no text field in the Ingest panel")
+        }
+
+        fn walk(&mut self, container: &'static str) -> Vec<String> {
+            self.window.walk(|| window::view(&self.state), container)
+        }
+    }
+
+    const WINDOW: Size = Size::new(1400.0, 800.0);
+
+    /// A filter set from the keyboard, and the photographs again right after.
+    #[test]
+    fn a_control_in_the_bars_gives_the_keys_back_to_the_photographs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.sources_panel = Reveal::new(false, motion::PANEL);
+        app.state.focused_index = Some(0);
+
+        // Past the Sources button and four file types, the unrated.
+        app.press(&[Named::Tab; 6]);
+        app.press(&[Named::Enter]);
+        assert!(app.state.config.selected_ratings.contains(&0));
+        app.press(&[Named::Enter]);
+        assert!(app.state.config.selected_ratings.is_empty());
+
+        app.press(&[Named::Escape]);
+        assert!(!app.has_keys());
+        assert_eq!(app.state.focused_index, Some(0), "Escape moved the focus");
+
+        app.press(&[Named::Tab, Named::ArrowRight]);
+        assert!(!app.has_keys());
+        assert_eq!(app.state.focused_index, Some(1));
+        app.press(&[Named::Space]);
+        assert!(matches!(app.state.view_mode, ViewMode::Preview(_)));
+    }
+
+    #[test]
+    fn a_menu_opened_by_key_returns_the_keys_to_its_button() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+        let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
+        // Ingest, Settings, View.
+        for _ in 0..3 {
+            app.send(back.clone(), None);
+        }
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+
+        app.press(&[Named::ArrowDown, Named::ArrowDown, Named::Space]);
+        assert_eq!(app.state.config.view.sort_order, SortOrder::Rating);
+        app.press(&[Named::Escape]);
+        assert_eq!(app.state.popover, None);
+        assert!(app.has_keys());
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+        assert_eq!(app.state.focused_index, Some(0), "a key moved the focus");
+    }
+
+    #[test]
+    fn settings_hold_the_keys_until_they_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+        let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
+        app.send(back.clone(), None);
+        app.send(back, None);
+        app.press(&[Named::Enter]);
+        assert!(app.state.settings().is_some());
+        assert!(!app.has_keys(), "the button beneath still has the keys");
+
+        // The close button, the three themes, then Reduce motion.
+        let reduced = app.state.reduce_motion;
+        app.press(&[Named::Tab; 5]);
+        app.press(&[Named::Space]);
+        assert_eq!(app.state.reduce_motion, !reduced);
+
+        app.press(&[Named::ArrowUp; 4]);
+        app.press(&[Named::Enter]);
+        assert!(app.state.modal.is_none());
+        // Still held, Enter must not open the preview behind the dialog.
+        let held = headless::key_event(Key::Named(Named::Enter), Modifiers::NONE, true);
+        app.send(held, None);
+        assert!(matches!(app.state.view_mode, ViewMode::Grid));
+    }
+
+    #[test]
+    fn tab_reaches_every_control_of_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.run(vec![Message::Settings(settings::Message::Open)]);
+        let resting = [
+            "Settings(Close)",
+            "Settings(ThemeChanged(Auto))",
+            "Settings(ThemeChanged(Dark))",
+            "Settings(ThemeChanged(Light))",
+            "Settings(ReduceMotionToggled)",
+            "Settings(ThumbnailResolutionSelected(256))",
+            "Settings(ThumbnailResolutionSelected(512))",
+            "Settings(BrowseCacheDir)",
+        ];
+        assert_eq!(app.walk(window::DIALOG_ID), resting);
+
+        let settings = app.state.settings_mut().unwrap();
+        settings.pending_thumbnail_resolution = Some(512);
+        settings.pending_cache_dir = Some("/elsewhere".into());
+        let asking = app.walk(window::DIALOG_ID);
+        let (rebuild, move_cache) = (&asking[7..9], &asking[10..]);
+        assert_eq!(
+            rebuild,
+            [
+                "Settings(ConfirmThumbnailResolution)",
+                "Settings(CancelThumbnailResolution)"
+            ]
+        );
+        assert_eq!(
+            move_cache,
+            ["Settings(ConfirmCacheDir)", "Settings(CancelCacheDir)"]
+        );
+
+        // Neither can start during a scan.
+        app.state.scanning = true;
+        let waiting = app.walk(window::DIALOG_ID);
+        assert_eq!(waiting.len(), asking.len() - 2, "{waiting:?}");
+        assert!(waiting.iter().all(|sent| !sent.contains("Confirm")));
+    }
+
+    #[test]
+    fn tab_reaches_the_files_that_failed_to_ingest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.selected.insert(0);
+        app.state.last_ingest_failures = vec![FailureInfo {
+            source: app.state.media.item(0).path.clone(),
+            error: String::new(),
+            rendered_dest: None,
+        }];
+        let toggle = "Destination(ToggleIngestFailures)";
+        assert_eq!(app.walk(window::BARS_ID).last().unwrap(), toggle);
+
+        app.state.modal = Some(Modal::IngestFailures);
+        assert_eq!(
+            app.walk(window::DIALOG_ID),
+            [toggle, "Destination(RetryFailedIngest)"]
+        );
+        app.state.ingest_progress = Some(super::IngestProgress {
+            total_files: 1,
+            files_completed: 0,
+            total_bytes: 1,
+            bytes_copied: 0,
+            backups: 0,
+        });
+        assert_eq!(app.walk(window::DIALOG_ID), [toggle], "Retry is disabled");
+    }
+
+    #[test]
+    fn tab_reaches_the_close_button_of_the_shortcuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.run(vec![Message::ToggleShortcuts]);
+        assert_eq!(app.walk(window::DIALOG_ID), ["ToggleShortcuts"]);
+    }
+
+    /// Opening a panel narrows the toolbar, which then shows fewer filters and
+    /// other buttons. The one that was pressed must not lose the keys.
+    #[test]
+    fn a_panel_button_keeps_the_keys_when_the_toolbar_changes() {
+        for (held, panel) in [
+            (Modifiers::NONE, Panel::Left),
+            (Modifiers::SHIFT, Panel::Right),
+        ] {
+            for width in [900.0, 1024.0, 1400.0] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut app = Driven::new(&dir, Size::new(width, 768.0));
+                app.state.focused_index = Some(0);
+                let tab = headless::key_event(Key::Named(Named::Tab), held, false);
+                app.send(tab, None);
+                let shown = app.state.panel(panel).is_shown();
+                for expected in [!shown, shown] {
+                    app.press(&[Named::Enter]);
+                    let now = app.state.panel(panel).is_shown();
+                    assert_eq!(now, expected, "{panel:?} at {width}");
+                }
+                assert!(matches!(app.state.view_mode, ViewMode::Grid));
+            }
+        }
+    }
+
+    /// A text field has the keys after a press on it, until Tab or a view that
+    /// covers it takes them.
+    #[test]
+    fn a_text_field_gives_the_keys_up() {
+        let dir = tempfile::tempdir().unwrap();
+        for leave in [
+            headless::key_press(Named::Tab),
+            shift_tab(),
+            headless::key_press(Named::Enter),
+        ] {
+            let mut app = Driven::new(&dir, WINDOW);
+            app.state.focused_index = Some(0);
+            app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+            app.press_a_field();
+            let unbound = headless::key_event(Key::Named(Named::Tab), Modifiers::CTRL, false);
+            app.send(unbound, None);
+            assert!(app.has_keys(), "Ctrl+Tab took the keys from the field");
+            app.send(leave.clone(), None);
+            let kept = app.window.keys(window::view(&app.state)).focused;
+            if leave == headless::key_press(Named::Enter) {
+                assert!(matches!(app.state.view_mode, ViewMode::Preview(_)));
+                assert_eq!(kept, None);
+            } else {
+                // Not one of the fields, which come after the bars.
+                assert!(
+                    kept.is_some_and(|at| at < 23),
+                    "{leave:?} gave {kept:?} the keys"
+                );
+                assert!(app.send_together(&[letter("t")], None)[0].starts_with("KeyPressed"));
+            }
+        }
+    }
+
+    /// After a press of the pointer, Space and Enter no longer act on the control
+    /// the keyboard was at.
+    #[test]
+    fn a_press_ends_the_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let mut app = Driven::new(&dir, WINDOW);
+        app.press(&[Named::Tab]);
+        assert!(app.has_keys());
+        app.send(press.clone(), Some(Point::new(700.0, 500.0)));
+        assert!(!app.has_keys());
+
+        app.run(vec![Message::PopoverShown(Some(Popover::View))]);
+        app.press(&[Named::ArrowDown, Named::ArrowDown]);
+        assert!(app.has_keys());
+        app.send(press, HEADING);
+        assert_eq!(app.state.popover, Some(Popover::View), "a press beside it");
+        assert!(!app.has_keys());
+    }
+
+    #[test]
+    fn space_enter_and_escape_do_not_repeat() {
+        let held = |key| {
+            let Event::Keyboard(event) = headless::key_event(key, Modifiers::NONE, true) else {
+                unreachable!("a key event")
+            };
+            super::key_message(event).is_some()
+        };
+        for key in [Named::Space, Named::Enter, Named::Escape] {
+            assert!(!held(Key::Named(key)), "{key:?}");
+        }
+        assert!(held(Key::Named(Named::ArrowRight)));
+        assert!(held(Key::Character("3".into())));
+    }
+
+    #[test]
+    fn a_held_escape_acts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = || headless::key_event(Key::Named(Named::Escape), Modifiers::NONE, true);
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+
+        app.press(&[Named::Tab, Named::Escape]);
+        app.send(held(), None);
+        assert!(!app.has_keys());
+        assert_eq!(app.state.focused_index, Some(0), "after the ring");
+
+        let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
+        for _ in 0..3 {
+            app.send(back.clone(), None);
+        }
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+        app.press(&[Named::Escape]);
+        app.send(held(), None);
+        assert_eq!(app.state.popover, None);
+        assert!(app.has_keys(), "the button of the menu lost the ring");
+        assert_eq!(app.state.focused_index, Some(0), "after a menu");
+
+        app.run(vec![Message::Settings(settings::Message::Open)]);
+        app.press(&[Named::Escape]);
+        app.send(held(), None);
+        assert!(app.state.modal.is_none());
+        assert_eq!(app.state.focused_index, Some(0), "after a dialog");
+    }
+
+    /// iced's text field takes the keys on a left press only, so another button
+    /// must not take them away: the next letter would mark the photograph.
+    #[test]
+    fn a_right_press_leaves_a_text_field_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+        app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+        let field = app.press_a_field();
+        for button in [mouse::Button::Right, mouse::Button::Middle] {
+            let press = Event::Mouse(mouse::Event::ButtonPressed(button));
+            app.send(press, Some(field));
+            assert!(app.has_keys(), "{button:?}");
+            let letter = headless::key_event(Key::Character("t".into()), Modifiers::NONE, false);
+            app.send(letter, None);
+            assert!(app.state.selected.is_empty(), "{button:?}: t tagged");
+        }
+    }
+
+    #[test]
+    fn a_touch_takes_the_keys_from_a_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.press(&[Named::Tab]);
+        assert!(app.has_keys());
+        let position = Point::new(700.0, 500.0);
+        let touch = Event::Touch(touch::Event::FingerPressed {
+            id: touch::Finger(0),
+            position,
+        });
+        app.send(touch, Some(position));
+        assert!(!app.has_keys());
+    }
+
+    #[test]
+    fn a_press_outside_a_menu_opened_by_key_leaves_its_button_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        let back = headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false);
+        for _ in 0..3 {
+            app.send(back.clone(), None);
+        }
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        app.send(press, Some(Point::new(700.0, 500.0)));
+        assert_eq!(app.state.popover, None);
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View), "the ring moved");
+    }
+
+    #[test]
+    fn a_tab_that_arrives_with_the_preview_gives_no_control_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Driven::new(&dir, WINDOW);
+        app.state.focused_index = Some(0);
+        app.send_together(&together(&[Named::Space, Named::Tab]), None);
+        assert!(matches!(app.state.view_mode, ViewMode::Preview(_)));
+        assert!(!app.has_keys());
+    }
+
+    fn together(keys: &[Named]) -> Vec<Event> {
+        keys.iter().map(|&key| headless::key_press(key)).collect()
+    }
+
+    fn letter(typed: &str) -> Event {
+        headless::key_event(Key::Character(typed.into()), Modifiers::NONE, false)
+    }
+
+    fn shift_tab() -> Event {
+        headless::key_event(Key::Named(Named::Tab), Modifiers::SHIFT, false)
+    }
+
+    fn button(button: mouse::Button) -> Event {
+        Event::Mouse(mouse::Event::ButtonPressed(button))
+    }
+
+    /// Where on the toolbar a click makes `is_found` hold.
+    fn on_the_toolbar(start: impl Fn() -> Driven, is_found: impl Fn(&Driven) -> bool) -> Point {
+        let points = (0..1400_u16)
+            .step_by(20)
+            .map(|x| Point::new(x.into(), 32.0));
+        let mut found = points.filter(|&at| {
+            let mut app = start();
+            app.send_together(&[button(mouse::Button::Left), release()], Some(at));
+            is_found(&app)
+        });
+        found.next().expect("nothing on the toolbar does it")
+    }
+
+    fn release() -> Event {
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    fn tap(position: Point) -> Vec<Event> {
+        let id = touch::Finger(0);
+        vec![
+            Event::Touch(touch::Event::FingerPressed { id, position }),
+            Event::Touch(touch::Event::FingerLifted { id, position }),
+        ]
+    }
+
+    /// The photograph `a` in focus, and the ring moved on by `tabs`.
+    fn on_the_bars(dir: &tempfile::TempDir, tabs: usize) -> Driven {
+        let mut app = Driven::new(dir, WINDOW);
+        app.state.focused_index = Some(0);
+        app.press(&vec![Named::Tab; tabs]);
+        app
+    }
+
+    fn on_the_view_button(dir: &tempfile::TempDir) -> Driven {
+        let mut app = on_the_bars(dir, 0);
+        for _ in 0..3 {
+            app.send(shift_tab(), None);
+        }
+        app
+    }
+
+    /// The dialog `modal`, with the ring on the control that sends `name`.
+    fn on_a_dialog(dir: &tempfile::TempDir, modal: Modal, name: &str) -> Driven {
+        let mut app = on_the_bars(dir, 0);
+        app.state.selected.insert(0);
+        app.state.last_ingest_failures = vec![FailureInfo {
+            source: app.state.media.item(0).path.clone(),
+            error: String::new(),
+            rendered_dest: None,
+        }];
+        app.state.modal = Some(modal);
+        if let Some(settings) = app.state.settings_mut() {
+            settings.pending_cache_dir = Some("/elsewhere".into());
+        }
+        let controls = app.walk(window::DIALOG_ID);
+        let at = controls.iter().position(|sent| sent == name).unwrap();
+        app.press(&vec![Named::Tab; at + 1]);
+        app
+    }
+
+    /// What `sent` does to the controls. The rest shows on the screen, and a click
+    /// made late sends more than a slow one.
+    fn act(mut sent: Vec<String>) -> Vec<String> {
+        let shows = ["PopoverShown(None)", "ControlsReleased", "Grid("];
+        sent.retain(|sent| !shows.iter().any(|shown| sent.starts_with(shown)));
+        sent
+    }
+
+    /// Two of the `presses`, for every pair of them, on what `start` gives. In turns
+    /// that follow each other they do what they do when made slowly. In one turn
+    /// they do too, or the first alone acts. Two rules hold for the pointer: a press
+    /// beside an open menu closes it, and one on the photographs, not made slowly,
+    /// still gives `b` the focus.
+    #[track_caller]
+    fn assert_pairs(start: impl Fn() -> Driven, presses: &[(Event, Option<Point>)]) {
+        for (first, at) in presses {
+            let mut alone = start();
+            let (on_dialog, on_menu) = (alone.state.modal.is_some(), alone.state.popover.is_some());
+            let sent_alone = alone.send_together(std::slice::from_ref(first), *at);
+            let shown_alone = alone.shown();
+            for (second, then_at) in presses {
+                let pair = [first.clone(), second.clone()];
+                let mut slow = start();
+                slow.send(first.clone(), *at);
+                let then = slow.send_together(&pair[1..], *then_at);
+                let sent_slow = [sent_alone.clone(), then].concat();
+                let shown_slow = slow.shown();
+
+                let mut turns = start();
+                turns.turn(&pair[..1], *at);
+                assert_eq!(turns.shown(), shown_alone, "the first turn of {pair:?}");
+                turns.turn(&pair[1..], *then_at);
+                assert_eq!(turns.shown(), shown_slow, "two turns of {pair:?}");
+
+                let mut together = start();
+                let sent = together.turn(&pair, at.or(*then_at));
+                let got = (act(sent), together.shown());
+                let is_click = matches!(second, Event::Mouse(_));
+                if is_click && on_menu {
+                    assert_eq!(together.state.popover, None, "{pair:?} in one turn");
+                }
+                let is_first_alone = if is_click && !on_dialog && !on_menu {
+                    got.0 == act(sent_alone.clone()) && together.state.focused_index == Some(1)
+                } else {
+                    got == (act(sent_alone.clone()), shown_alone.clone())
+                };
+                assert!(
+                    got == (act(sent_slow), shown_slow) || is_first_alone,
+                    "{pair:?} in one turn: {got:?}"
+                );
+            }
+        }
+    }
+
+    /// A point on the photographs, beside any menu or dialog.
+    const OUTSIDE: Option<Point> = Some(Point::new(500.0, 600.0));
+    /// A point on the photograph `b`.
+    const ON_B: Option<Point> = Some(Point::new(500.0, 96.0));
+    /// The heading of the View menu.
+    const HEADING: Option<Point> = Some(Point::new(1160.0, 77.0));
+
+    fn presses() -> Vec<(Event, Option<Point>)> {
+        let keys = [Named::Tab, Named::Enter, Named::Escape, Named::ArrowDown];
+        let keys = keys.map(headless::key_press).into_iter();
+        keys.chain([letter("t")])
+            .map(|key| (key, None))
+            .chain([(button(mouse::Button::Left), ON_B)])
+            .collect()
+    }
+
+    fn on_an_open_menu(dir: &tempfile::TempDir) -> Driven {
+        let mut app = on_the_view_button(dir);
+        app.press(&[Named::Enter]);
+        assert_eq!(app.state.popover, Some(Popover::View));
+        app
+    }
+
+    #[test]
+    fn two_quick_presses_on_the_bars_act_as_two_slow_ones_or_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        for tabs in [0, 6] {
+            assert_pairs(|| on_the_bars(&dir, tabs), &presses());
+        }
+        assert_pairs(|| on_the_view_button(&dir), &presses());
+    }
+
+    #[test]
+    fn two_quick_presses_on_a_menu_act_as_two_slow_ones_or_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_pairs(|| on_an_open_menu(&dir), &presses());
+        let on_a_choice = || {
+            let mut app = on_an_open_menu(&dir);
+            app.press(&[Named::ArrowDown, Named::ArrowDown]);
+            app
+        };
+        assert_pairs(on_a_choice, &presses());
+        let by_pointer = || {
+            let mut app = on_the_bars(&dir, 0);
+            app.run(vec![Message::PopoverShown(Some(Popover::View))]);
+            app
+        };
+        assert_pairs(by_pointer, &presses());
+    }
+
+    #[test]
+    fn two_quick_presses_on_a_dialog_act_as_two_slow_ones_or_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_move = || {
+            let settings = Modal::Settings(super::SettingsState::new());
+            on_a_dialog(&dir, settings, "Settings(ConfirmCacheDir)")
+        };
+        assert_pairs(on_move, &presses());
+        let shortcuts = || {
+            let mut app = on_the_bars(&dir, 0);
+            app.state.modal = Some(Modal::Shortcuts);
+            app
+        };
+        assert_pairs(shortcuts, &presses());
+    }
+
+    #[test]
+    fn enter_and_space_on_its_button_close_a_menu() {
+        let dir = tempfile::tempdir().unwrap();
+        for key in [Named::Enter, Named::Space] {
+            let mut app = on_an_open_menu(&dir);
+            app.press(&[key]);
+            assert_eq!(app.state.popover, None, "{key:?}");
+            assert!(app.has_keys(), "{key:?} took the ring from the button");
+        }
+    }
+
+    #[test]
+    fn only_a_left_press_takes_the_ring() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_a_choice = || {
+            let mut app = on_an_open_menu(&dir);
+            app.press(&[Named::ArrowDown]);
+            app
+        };
+        for other in [mouse::Button::Right, mouse::Button::Middle] {
+            let events = [headless::key_press(Named::Tab), button(other)];
+            for (mut app, at) in [(on_the_bars(&dir, 0), OUTSIDE), (on_a_choice(), HEADING)] {
+                app.send_together(&events, at);
+                assert!(app.has_keys(), "{other:?} with a Tab");
+                app.send(button(other), at);
+                assert!(app.has_keys(), "{other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_enter_does_not_keep_the_next_key_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Modal::Settings(super::SettingsState::new());
+        let mut app = on_a_dialog(&dir, settings, "Settings(ConfirmCacheDir)");
+        let held = headless::key_event(Key::Named(Named::Enter), Modifiers::NONE, true);
+        app.send_together(&[held, headless::key_press(Named::Escape)], None);
+        assert!(app.state.modal.is_none());
+    }
+
+    #[test]
+    fn a_click_does_not_overtake_the_key_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let click = button(mouse::Button::Left);
+        let orders: [&[&[Event]]; 2] = [
+            &[&[letter("3"), click.clone()]],
+            &[&[letter("3")], std::slice::from_ref(&click)],
+        ];
+        for batches in orders {
+            let mut app = on_the_bars(&dir, 0);
+            for events in batches {
+                app.turn(events, ON_B);
+            }
+            let ratings = [0, 1, 2].map(|idx| app.state.media.item(idx).rating);
+            assert_eq!(ratings, [3, 0, 0]);
+            assert_eq!(app.state.focused_index, Some(1));
+        }
+
+        for tabs in [0, 6] {
+            let mut app = on_the_bars(&dir, tabs);
+            app.send_together(&[click.clone(), letter("t")], ON_B);
+            assert_eq!(app.state.selected, [1].into(), "after {tabs} Tabs");
+        }
+    }
+
+    /// The first key acts on the control, and the click after it on the photograph
+    /// or the field, which then has the next key.
+    #[test]
+    fn a_click_that_arrives_with_a_key_is_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let click = button(mouse::Button::Left);
+        let keys = [Named::Tab, Named::Escape, Named::Enter].map(headless::key_press);
+        for key in keys.into_iter().chain([letter("t")]) {
+            for press in [vec![click.clone()], tap(ON_B.unwrap())] {
+                let mut app = on_the_bars(&dir, 1);
+                app.send_together(&[vec![key.clone()], press.clone()].concat(), ON_B);
+                assert!(!app.has_keys(), "{key:?} left a ring");
+                app.send(letter("3"), None);
+                assert_eq!(app.state.media.item(1).rating, 3, "{key:?}, {press:?}");
+            }
+
+            let mut typing = on_the_bars(&dir, 1);
+            typing.state.ingest_panel = Reveal::new(true, motion::PANEL);
+            let field = typing.press_a_field();
+            typing.send(click.clone(), OUTSIDE);
+            typing.press(&[Named::Tab]);
+            typing.send_together(&[key.clone(), click.clone()], Some(field));
+            let typed = typing.send_together(&[letter("3")], None);
+            assert!(!typed[0].starts_with("KeyPressed"), "{key:?}: {typed:?}");
+        }
+    }
+
+    /// The keys the menu leaves alone reach the view beneath it after the press, so
+    /// neither may act there.
+    #[test]
+    fn a_press_beside_a_menu_only_closes_it_whatever_key_came_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_ingest = on_the_toolbar(
+            || on_the_bars(&dir, 0),
+            |app| app.state.ingest_panel.is_shown(),
+        );
+        let click = [button(mouse::Button::Left), release()];
+        let keys = [Named::Enter, Named::Space, Named::ArrowDown, Named::Escape];
+        for key in keys
+            .map(headless::key_press)
+            .into_iter()
+            .chain([letter("3")])
+        {
+            for at in [on_ingest, ON_B.unwrap()] {
+                let (click, tap) = (click.to_vec(), tap(at));
+                let twice = [&click, &tap].map(|press| [press.clone(), press.clone()].concat());
+                for press in [click, tap].into_iter().chain(twice) {
+                    let mut app = on_an_open_menu(&dir);
+                    let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+                    let events = [vec![key.clone(), moved], press].concat();
+                    app.send_together(&events, Some(at));
+                    assert_eq!(app.state.popover, None, "{events:?}");
+                    assert!(!app.state.ingest_panel.is_shown(), "{events:?}");
+                    assert_eq!(app.state.focused_index, Some(0), "{events:?}");
+                    assert_eq!(app.state.media.item(0).rating, 0, "{events:?}");
+                }
+            }
+        }
+    }
+
+    /// A press on a text field gives it the keys, and the button of the menu that a
+    /// key opened with it gives them up.
+    #[test]
+    fn one_control_has_the_keys_after_a_menu_key_and_a_press_on_a_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_view = || {
+            let mut app = on_the_view_button(&dir);
+            app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+            app
+        };
+        let field = on_view().press_a_field();
+        let mut app = on_view();
+        let click = button(mouse::Button::Left);
+        app.send_together(&[headless::key_press(Named::Enter), click], Some(field));
+        let typed = app.send_together(&[letter("3")], None);
+        assert!(!typed[0].starts_with("KeyPressed"), "{typed:?}");
+        let sent = app.send_together(&[headless::key_press(Named::Enter)], None);
+        assert!(
+            !sent.iter().any(|sent| sent.starts_with("Popover")),
+            "{sent:?}"
+        );
+    }
+
+    /// The panels leave the toolbar room for every filter, but the open Filter menu
+    /// stays, and with it a way to close it.
+    #[test]
+    fn a_menu_stays_when_the_toolbar_has_room_for_what_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let click = [button(mouse::Button::Left), release()];
+        let dragged = || {
+            let mut app = Driven::new(&dir, Size::new(1200.0, 768.0));
+            app.state.focused_index = Some(0);
+            let moved = |x| {
+                let position = Point::new(x, 400.0);
+                (
+                    Event::Mouse(mouse::Event::CursorMoved { position }),
+                    Some(position),
+                )
+            };
+            app.send(click[0].clone(), Some(Point::new(260.0, 400.0)));
+            app.send(moved(250.0).0, moved(250.0).1);
+            app.press(&[Named::Tab; 6]);
+            app.press(&[Named::Enter]);
+            assert_eq!(app.state.popover, Some(Popover::Filter));
+            app.send(moved(150.0).0, moved(150.0).1);
+            app.send(release(), moved(150.0).1);
+            app
+        };
+        let toggled = || {
+            let start = || {
+                let mut app = on_the_bars(&dir, 0);
+                app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+                app
+            };
+            let on_filter = |app: &Driven| app.state.popover == Some(Popover::Filter);
+            let at = on_the_toolbar(start, on_filter);
+            let mut app = start();
+            let hide = headless::key_event(Key::Character("g".into()), Modifiers::COMMAND, false);
+            app.send_together(&[&[hide], click.as_slice()].concat(), Some(at));
+            assert!(on_filter(&app) && !app.state.ingest_panel.is_shown());
+            app
+        };
+        for mut app in [dragged(), toggled()] {
+            app.send_together(&click, OUTSIDE);
+            assert_eq!(app.state.popover, None);
+            app.send_together(&click, ON_B);
+            assert_eq!(app.state.focused_index, Some(1));
+        }
+    }
+
+    /// The file types enter or leave the line beside the button of the open menu.
+    #[test]
+    fn a_menu_keeps_the_ring_when_the_file_types_change_place() {
+        let dir = tempfile::tempdir().unwrap();
+        for (width, tabs, dragged_to) in [(1000.0, 6, 350.0), (900.0, 2, 150.0)] {
+            for key in [Named::Enter, Named::Escape] {
+                let mut app = Driven::new(&dir, Size::new(width, 768.0));
+                let edge = |x| Some(Point::new(x, 400.0));
+                app.send(button(mouse::Button::Left), edge(260.0));
+                app.press(&vec![Named::Tab; tabs]);
+                app.press(&[Named::Enter]);
+                assert_eq!(app.state.popover, Some(Popover::Filter));
+                app.press(&[Named::ArrowUp]);
+                let position = edge(dragged_to).unwrap();
+                app.send(
+                    Event::Mouse(mouse::Event::CursorMoved { position }),
+                    Some(position),
+                );
+
+                let sent = app.send_together(&[headless::key_press(key)], None);
+                if key == Named::Enter {
+                    assert_eq!(sent, ["Filters(NewOnlyToggled)"], "at {width}");
+                } else {
+                    assert_eq!(app.state.popover, None);
+                    app.press(&[Named::Enter]);
+                    assert_eq!(app.state.popover, Some(Popover::Filter), "at {width}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_does_nothing_beneath_what_a_key_has_just_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = headless::key_event(Key::Character(",".into()), Modifiers::COMMAND, false);
+        // The second click of the pair is the double click.
+        for held in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND] {
+            for key in [headless::key_press(Named::Space), settings.clone()] {
+                let mut app = on_the_bars(&dir, 0);
+                app.state.modifiers = held;
+                let click = button(mouse::Button::Left);
+                app.turn(&[key.clone(), click.clone(), click], ON_B);
+                let opened = match &app.state.view_mode {
+                    ViewMode::Preview(preview) => preview.index == 0,
+                    _ => app.state.modal.is_some(),
+                };
+                assert!(opened, "{key:?} with {held:?}");
+                assert_eq!(app.state.focused_index, Some(0), "{held:?}");
+                assert!(app.state.selected.is_empty(), "{held:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_that_arrives_with_the_reject_of_its_photograph_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for held in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut app = on_the_bars(&dir, 0);
+            app.run(vec![Message::Filters(
+                filters::Message::HideRejectedToggled,
+            )]);
+            app.state.focused_index = Some(1);
+            app.state.modifiers = held;
+            app.send_together(&[letter("x"), button(mouse::Button::Left)], ON_B);
+            assert_eq!(app.state.focused_index, Some(2), "{held:?}");
+            assert!(app.state.selected.is_empty(), "{held:?}");
+            app.send(letter("3"), None);
+            let ratings = [0, 1, 2].map(|idx| app.state.media.item(idx).rating);
+            assert_eq!(ratings, [0, -1, 3], "{held:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_first_of_three_keys_acts_on_the_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Modal::Settings(super::SettingsState::new());
+        let mut app = on_a_dialog(&dir, settings, "Settings(ConfirmCacheDir)");
+        let sent = app.send_together(&together(&[Named::Tab, Named::Tab, Named::Enter]), None);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].starts_with("KeyPressed"), "{sent:?}");
+    }
+
+    #[test]
+    fn a_key_after_any_press_on_a_menu_or_a_dialog_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let enter = headless::key_press(Named::Enter);
+        let finger = Event::Touch(touch::Event::FingerPressed {
+            id: touch::Finger(0),
+            position: ON_B.unwrap(),
+        });
+        for press in [button(mouse::Button::Right), finger] {
+            let mut menu = on_an_open_menu(&dir);
+            menu.press(&[Named::ArrowDown]);
+            let sent = menu.send_together(&[press.clone(), enter.clone()], OUTSIDE);
+            assert_eq!(sent, ["PopoverShown(None)"], "{press:?}");
+
+            let mut dialog = on_the_bars(&dir, 0);
+            dialog.state.modal = Some(Modal::Shortcuts);
+            dialog.send_together(&[press.clone(), enter.clone()], ON_B);
+            assert!(
+                matches!(dialog.state.view_mode, ViewMode::Grid),
+                "{press:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_application_hears_of_every_modifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let changed = |held| Event::Keyboard(iced::keyboard::Event::ModifiersChanged(held));
+        let mut app = on_the_bars(&dir, 0);
+        app.send(changed(Modifiers::SHIFT), None);
+        assert_eq!(app.state.modifiers, Modifiers::SHIFT);
+        // Not held back as a press after the first would be.
+        app.send_together(&[shift_tab(), changed(Modifiers::NONE)], None);
+        assert_eq!(app.state.modifiers, Modifiers::NONE);
+
+        // The slider beneath a menu reads Shift from it.
+        let mut menu = on_an_open_menu(&dir);
+        let view = window::view(&menu.state);
+        let (_, is_captured) = menu.window.event(view, changed(Modifiers::SHIFT), None);
+        assert!(!is_captured);
+    }
+
+    /// Nothing is in play over the photographs, nor while the user types.
+    #[test]
+    fn keys_that_arrive_together_all_act_where_no_control_has_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = on_the_bars(&dir, 0);
+        let right = headless::key_press(Named::ArrowRight);
+        app.send_together(&[letter("t"), right.clone(), right], None);
+        assert_eq!(app.state.selected, [0].into());
+        assert_eq!(app.state.focused_index, Some(2));
+
+        app.state.ingest_panel = Reveal::new(true, motion::PANEL);
+        app.press_a_field();
+        let sent = app.send_together(&[letter("t"), letter("3")], None);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent.iter().all(|sent| !sent.starts_with("KeyPressed")));
+    }
+
+    #[test]
+    fn a_modifier_that_arrives_with_a_tab_is_no_press_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = on_the_bars(&dir, 6);
+        let shift = headless::key_event(Key::Named(Named::Shift), Modifiers::SHIFT, false);
+        app.send_together(&[shift, shift_tab()], None);
+        assert_eq!(app.window.keys(window::view(&app.state)).focused, Some(4));
+    }
+
+    /// iced builds a view again before it hands out more events once a press has
+    /// published a message or invalidated the view. The first alone would let the
+    /// hold outlive a press that says nothing.
+    #[test]
+    fn the_hold_ends_even_after_a_press_that_says_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = headless::key_event(Key::Named(Named::Enter), Modifiers::NONE, true);
+        let update = |app: &mut Driven, event: Event| {
+            let view = window::view(&app.state);
+            app.window.is_rebuilt_after(view, event, OUTSIDE)
+        };
+        for event in [headless::key_press(Named::Escape), held] {
+            assert!(
+                update(&mut on_the_bars(&dir, 6), event.clone()),
+                "{event:?}"
+            );
+        }
+        let mut dialog = on_the_bars(&dir, 0);
+        dialog.state.modal = Some(Modal::Shortcuts);
+        assert!(update(&mut dialog, button(mouse::Button::Left)));
+        assert!(!update(&mut on_the_bars(&dir, 0), letter("t")));
     }
 }

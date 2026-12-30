@@ -391,6 +391,13 @@ pub(crate) enum Panel {
     Right,
 }
 
+/// Which control Tab or an arrow gives the keys to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Next,
+    Previous,
+}
+
 /// The surfaces the toolbar opens. One is open at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Popover {
@@ -416,8 +423,12 @@ pub(crate) enum Message {
     /// so the readout is on or off everywhere at once.
     ToggleInfoStrip,
     TogglePanel(Panel),
-    PopoverToggled(Popover),
-    PopoverDismissed,
+    /// Shows this menu instead of any other, or none.
+    PopoverShown(Option<Popover>),
+    /// A left press or a touch came along with a key that a control in the bars
+    /// answered or that gave one the keys. Takes the keys from the bars and closes
+    /// the menu that key may have opened.
+    ControlsReleased,
     /// A frame is about to be drawn while something moves.
     Frame,
     PanelResized(Panel, f32),

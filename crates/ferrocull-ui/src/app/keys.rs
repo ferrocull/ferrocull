@@ -11,7 +11,7 @@ use ferrocull_core::ColorLabel;
 use iced::keyboard::{Key, Modifiers, key::Named};
 
 use super::{Ferrocull, Modal, ViewMode};
-use crate::messages::{Message, Panel, compare, grid, preview, settings};
+use crate::messages::{Message, Panel, Step, compare, grid, preview, settings};
 
 const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.union(Modifiers::SHIFT);
 
@@ -34,6 +34,24 @@ const SYSTEM_HELP: Option<Modifiers> = if cfg!(target_os = "macos") {
 };
 
 impl Ferrocull {
+    /// The step a key asks for from control to control. On a menu or a dialog the
+    /// arrows step too, having no photograph to move to, but not a keypad digit.
+    pub(super) fn step(&self, key: &Key, modified_key: &Key, modifiers: Modifiers) -> Option<Step> {
+        let Key::Named(key) = keypad_digit(key, modified_key, modifiers).unwrap_or(key) else {
+            return None;
+        };
+        let on_surface = self.modal.is_some() || self.popover.is_some();
+        match (key, modifiers) {
+            _ if !on_surface && !matches!(self.view_mode, ViewMode::Grid) => None,
+            (Named::Tab, Modifiers::NONE) => Some(Step::Next),
+            (Named::Tab, Modifiers::SHIFT) => Some(Step::Previous),
+            _ if !on_surface || !modifiers.is_empty() => None,
+            (Named::ArrowRight | Named::ArrowDown, _) => Some(Step::Next),
+            (Named::ArrowLeft | Named::ArrowUp, _) => Some(Step::Previous),
+            _ => None,
+        }
+    }
+
     pub(super) fn handle_key_press(
         &mut self,
         key: &Key,
@@ -63,7 +81,7 @@ impl Ferrocull {
         // not land on a frame it hides.
         if self.popover.is_some() {
             return if matches!(key, Key::Named(Named::Escape)) {
-                vec![Message::PopoverDismissed]
+                vec![Message::PopoverShown(None)]
             } else {
                 Vec::new()
             };
@@ -481,6 +499,9 @@ mod tests {
 
     /// The messages a key press means, in order.
     fn press(state: &mut Ferrocull, press: &Press) -> Vec<String> {
+        if let Some(step) = state.step(&press.key, &press.modified_key, press.modifiers) {
+            return vec![format!("ControlStepped({step:?})")];
+        }
         state
             .handle_key_press(&press.key, &press.modified_key, press.modifiers)
             .iter()
@@ -514,6 +535,22 @@ mod tests {
 
     /// The modifiers a key is bound with, and the messages each means.
     type Bound<'a> = &'a [(Modifiers, &'a [&'a str])];
+
+    const NEXT: &[&str] = &["ControlStepped(Next)"];
+    const PREVIOUS: &[&str] = &["ControlStepped(Previous)"];
+    const TAB: Bound = &[(Modifiers::NONE, NEXT), (Modifiers::SHIFT, PREVIOUS)];
+    /// The keys that go from control to control on a menu and a dialog.
+    fn surface_keys() -> [(Press, Bound<'static>); 5] {
+        const FORTH: Bound = &[(Modifiers::NONE, NEXT)];
+        const BACK: Bound = &[(Modifiers::NONE, PREVIOUS)];
+        [
+            (named(Named::Tab), TAB),
+            (named(Named::ArrowRight), FORTH),
+            (named(Named::ArrowDown), FORTH),
+            (named(Named::ArrowLeft), BACK),
+            (named(Named::ArrowUp), BACK),
+        ]
+    }
 
     /// Each key pressed with every set of modifiers: the listed ones mean
     /// their messages, all others mean nothing.
@@ -590,7 +627,7 @@ mod tests {
                     ],
                 ),
                 (named(Named::Enter), &[(plain, &["Grid(OpenPreview(1))"])]),
-                (named(Named::Tab), &[]),
+                (named(Named::Tab), TAB),
             ],
         );
     }
@@ -1463,7 +1500,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_menu_swallows_every_key_but_escape() {
+    fn an_open_menu_swallows_every_key_but_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
         state.focused_index = Some(1);
@@ -1475,13 +1512,41 @@ mod tests {
                 (character("t"), &[]),
                 (character("x"), &[]),
                 (character("z").holding(Modifiers::COMMAND), &[]),
-                (named(Named::ArrowRight), &[]),
+                (named(Named::PageDown), &[]),
                 (named(Named::Enter), &[]),
                 (named(Named::F1), &[]),
-                (named(Named::Escape), &["PopoverDismissed"]),
+                (named(Named::Escape), &["PopoverShown(None)"]),
             ],
         );
+        assert_bound_only(&mut state, surface_keys());
         assert_eq!(state.focused_index, Some(1), "a key moved the focus");
+    }
+
+    #[test]
+    fn a_keypad_digit_steps_on_no_menu_or_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for (popover, modal) in [
+            (Some(Popover::View), None),
+            (None, Some(Modal::Settings(SettingsState::new()))),
+        ] {
+            (state.popover, state.modal) = (popover, modal);
+            for (arrow, digit, step) in [
+                (Named::ArrowDown, "2", NEXT),
+                (Named::ArrowLeft, "4", PREVIOUS),
+                (Named::ArrowRight, "6", NEXT),
+                (Named::ArrowUp, "8", PREVIOUS),
+            ] {
+                let arrow = Key::Named(arrow);
+                assert_presses(
+                    &mut state,
+                    [
+                        (keypad(arrow.clone(), digit), &[]),
+                        (keypad_without_num_lock(arrow), step),
+                    ],
+                );
+            }
+        }
     }
 
     #[test]
@@ -1529,7 +1594,8 @@ mod tests {
             ),
             (settings(), named(Named::F1), false),
             (settings(), shifted("/", "?"), false),
-            (settings(), named(Named::ArrowRight), false),
+            (settings(), named(Named::PageDown), false),
+            (settings(), named(Named::Enter), false),
             (Modal::IngestFailures, named(Named::Escape), true),
             (Modal::IngestFailures, named(Named::F1), false),
             (Modal::IngestFailures, character("x"), false),
@@ -1538,6 +1604,10 @@ mod tests {
             let name = format!("{:?} with {:?}", key.key, key.modifiers);
             assert_eq!(press(&mut state, &key), [""; 0], "{name}");
             assert_eq!(state.modal.is_none(), closes, "{name}");
+        }
+        for modal in [settings(), Modal::IngestFailures, Modal::Shortcuts] {
+            state.modal = Some(modal);
+            assert_bound_only(&mut state, surface_keys());
         }
         assert_eq!(state.focused_index, Some(1));
     }

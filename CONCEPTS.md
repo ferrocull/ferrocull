@@ -56,6 +56,8 @@ Tag all adds the media files the grid shows, so it skips a loaded one that a fil
 The single **Media file** under the keyboard cursor, the one rating, labelling, tagging and rejecting act on; at most one media file has focus at a time.
 *Avoid:* Active item, current item
 
+A button that Space and Enter would press *has the keys*: that is not focus, and never moves it.
+
 ### Burst
 A run of consecutive **Media files**, each captured within a short threshold of the previous one, long enough that a pair alone never counts as a burst.
 *Avoid:* Sequence, series

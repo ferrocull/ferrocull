@@ -585,11 +585,11 @@ mod tests {
         let node = headless::lay_out(&renderer, element(), size);
         let burst_control = part_bounds(&node)[2];
         let card = || iced::widget::mouse_area(element().map(Some)).on_press(None);
-        let events = headless::press(&renderer, card(), size, burst_control.center());
+        let events = headless::press(card(), size, burst_control.center());
         assert_eq!(events, [Some(Event::BurstToggle(Timestamp::UNIX_EPOCH))]);
 
         let name = Point::new(12.0, 11.0);
-        assert_eq!(headless::press(&renderer, card(), size, name), [None]);
+        assert_eq!(headless::press(card(), size, name), [None]);
     }
 
     #[test]
@@ -610,7 +610,7 @@ mod tests {
         let node = headless::lay_out(&renderer, element(), size);
         let stars = *part_bounds(&node).last().expect("an empty caption");
         let card = iced::widget::mouse_area(element().map(Some)).on_press(None);
-        let mut events = headless::press(&renderer, card, size, stars.center());
+        let mut events = headless::press(card, size, stars.center());
         events.retain(|event| !matches!(event, Some(Event::StarHover(_))));
         assert_eq!(events, [Some(Event::RatingToggled(3))]);
     }
