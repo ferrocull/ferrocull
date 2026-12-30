@@ -254,7 +254,7 @@ impl Ferrocull {
             }
             (ViewMode::Compare(_), 'o') => Message::Compare(compare::Message::Exit),
             (ViewMode::Compare(_), 'g') => Message::Compare(compare::Message::Promote),
-            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleSyncZoom),
+            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleLock),
             (ViewMode::Compare(_), 'z') => Message::Compare(compare::Message::ToggleZoom),
             (ViewMode::Compare(_), 'k') => Message::Compare(compare::Message::NextFace),
             (ViewMode::Preview(_), 'z') => Message::Preview(preview::Message::ToggleZoom),
@@ -1455,7 +1455,7 @@ mod tests {
                 (character("v"), &["Compare(EnterVertical)"]),
                 (character("o"), &["Compare(Exit)"]),
                 (character("g"), &["Compare(Promote)"]),
-                (character("l"), &["Compare(ToggleSyncZoom)"]),
+                (character("l"), &["Compare(ToggleLock)"]),
                 (character("z"), &["Compare(ToggleZoom)"]),
                 (character("k"), &["Compare(NextFace)"]),
                 (character("i"), &["ToggleInfoStrip"]),

@@ -633,7 +633,6 @@ mod tests {
         assert_is_portrait(&rotated(&encoded(&stored.into(), ImageFormat::Jpeg)));
     }
 
-    /// Over the widest that the pass for small faces keeps.
     #[test]
     fn a_face_that_fills_the_photo_is_found() {
         let portrait = image::load_from_memory(PORTRAIT).expect("decode fixture");
@@ -717,7 +716,6 @@ mod tests {
         }
     }
 
-    /// [`find_match`] for the first of `reference`, among `candidates`.
     fn matched(
         reference: &[(f32, f32, f32)],
         candidates: &[(f32, f32, f32)],

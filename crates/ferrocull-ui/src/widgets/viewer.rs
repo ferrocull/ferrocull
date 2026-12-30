@@ -238,7 +238,6 @@ impl<'a, Handle, Message> Viewer<'a, Handle, Message> {
 }
 
 impl<Handle, Message> Viewer<'_, Handle, Message> {
-    /// The size the photo takes in `area` at `scale`.
     #[expect(
         clippy::cast_precision_loss,
         reason = "image dimensions are typically well within f32 precision"

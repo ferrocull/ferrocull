@@ -109,9 +109,9 @@ fn safe_area(has_info: bool) -> Padding {
     }
 }
 
-/// The whole view: the photograph, or a spinner until it is decoded, under the
-/// `top` bar and the bar of `item_controls`, with the capture settings in `info`
-/// above those while they are open.
+/// The whole view: the photograph under the `top` bar and the bar of
+/// `item_controls`, with the capture settings in `info` above those while they are
+/// open.
 pub(crate) fn compose(
     top: Element<'static, Message>,
     photograph: Option<(&image::Handle, ViewState)>,

@@ -55,8 +55,6 @@ const fn note_text(lost: Option<Lost>, is_active: bool) -> &'static str {
     }
 }
 
-/// The place of [`note_text`]. It is in the tree without a note too, so that a
-/// drag that is going on in a sibling is not lost when one comes.
 fn note<'a, Message: 'a>(lost: Option<Lost>, is_active: bool, ink: Color) -> Element<'a, Message> {
     let gap = if lost.is_some() { spacing::XS } else { 0.0 };
     container(

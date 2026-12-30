@@ -31,12 +31,12 @@ pub(crate) enum PaneEvent {
 pub(crate) fn top_bar(
     select_position: Option<usize>,
     total: usize,
-    sync_zoom: bool,
+    is_locked: bool,
 ) -> Element<'static, Message> {
     let sync = kit::on_off(
         text("Lock scrolling").size(kit::TEXT),
-        sync_zoom,
-        Some(Message::Compare(compare::Message::ToggleSyncZoom)),
+        is_locked,
+        Some(Message::Compare(compare::Message::ToggleLock)),
     );
     let close = kit::icon(icons::close(), false).on_press(Message::Compare(compare::Message::Exit));
     kit::bar(

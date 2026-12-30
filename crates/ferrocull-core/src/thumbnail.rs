@@ -618,11 +618,9 @@ pub(crate) fn generate_photo_thumbnail(
     orientation: Orientation,
     size: u32,
 ) -> Result<Vec<u8>, Error> {
-    if is_jpeg_magic(data) {
-        let img = JpegFrame::open(data)?.decode_scaled(size)?;
-        return resize_orient_encode(img, orientation, size);
-    }
-    generate_thumbnail_from(&mut io::Cursor::new(data), orientation, size)
+    decode_data_to_resize(data, size, |img, _| {
+        resize_orient_encode(img, orientation, size)
+    })
 }
 
 /// Generate thumbnail JPEG bytes from a Photo that is not a JPEG, decoding it
@@ -654,6 +652,24 @@ fn decode_to_resize<T>(
     full.decode(source, rgb_copy, |img, _| work(img))
 }
 
+/// Decode the photo in `data` to be shrunk to `size`, and run `work` on the image
+/// and the size it is stored at. A JPEG is decoded smaller when that is enough.
+fn decode_data_to_resize<T>(
+    data: &[u8],
+    size: u32,
+    work: impl FnOnce(DynamicImage, (u32, u32)) -> Result<T, Error>,
+) -> Result<T, Error> {
+    if is_jpeg_magic(data) {
+        let frame = JpegFrame::open(data)?;
+        let stored = frame.dimensions();
+        return work(frame.decode_scaled(size)?, stored);
+    }
+    decode_to_resize(&mut io::Cursor::new(data), |img| {
+        let stored = img.dimensions();
+        work(img, stored)
+    })
+}
+
 /// Decode the photo in `data` as it is displayed, upright, and shrunk to `size`
 /// pixels on its longer side if it is larger. Returns its full size with it.
 pub(crate) fn decode_upright(data: &[u8], size: u32) -> Result<(RgbImage, (u32, u32)), Error> {
@@ -672,15 +688,7 @@ pub(crate) fn decode_upright(data: &[u8], size: u32) -> Result<(RgbImage, (u32, 
         };
         Ok((upright, orientation.displayed(stored)))
     };
-    if is_jpeg_magic(data) {
-        let frame = JpegFrame::open(data)?;
-        let stored = frame.dimensions();
-        return resize_upright(frame.decode_scaled(size)?, stored);
-    }
-    decode_to_resize(&mut io::Cursor::new(data), |img| {
-        let full = img.dimensions();
-        resize_upright(img, full)
-    })
+    decode_data_to_resize(data, size, resize_upright)
 }
 
 /// Shared tail of thumbnail generation: resize to `size`, apply the EXIF

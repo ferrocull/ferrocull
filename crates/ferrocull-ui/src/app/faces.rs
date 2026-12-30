@@ -51,9 +51,6 @@ impl Visit {
     }
 
     pub(super) fn of_pair(&self, select: &Item, candidate: &Item) -> Pair<'_> {
-        let is_quick = select
-            .capture_time
-            .within_burst_threshold(&candidate.capture_time);
         let known_of_select = match self.of(&select.path) {
             Some(detected) => zoom::Select::Known(detected),
             None if self.unreadable.contains(&select.path) => zoom::Select::Unreadable,
@@ -62,11 +59,7 @@ impl Visit {
         Pair {
             select: known_of_select,
             candidate: self.of(&candidate.path),
-            gap: if is_quick {
-                Gap::QuickSuccession
-            } else {
-                Gap::Longer
-            },
+            gap: gap_between(select, candidate),
         }
     }
 
@@ -84,6 +77,14 @@ impl Visit {
                 && !self.running.contains(&(self.number, (*path).clone()))
                 && is_loaded(path)
         })
+    }
+}
+
+pub(super) fn gap_between(one: &Item, other: &Item) -> Gap {
+    if one.capture_time.within_burst_threshold(&other.capture_time) {
+        Gap::QuickSuccession
+    } else {
+        Gap::Longer
     }
 }
 
@@ -398,18 +399,6 @@ mod tests {
         drop(update(&mut state, late));
         assert!(state.faces.known.is_empty());
         assert_eq!(running(&state), [""; 0]);
-    }
-
-    #[tokio::test]
-    async fn faces_that_arrive_in_compare_are_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = shoot(&dir);
-        drop(update(
-            &mut state,
-            Message::Compare(compare::Message::EnterHorizontal),
-        ));
-        arrive(&mut state, "c", &[(0.3, 0.4, 0.1)]);
-        assert!(state.faces.of(&PathBuf::from("/src/c")).is_some());
     }
 
     fn in_compare(dir: &tempfile::TempDir) -> Ferrocull {

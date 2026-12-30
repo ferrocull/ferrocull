@@ -2,7 +2,7 @@ use std::{collections::HashSet, path::PathBuf};
 
 use iced::Task;
 
-use super::{CompareState, Ferrocull, PreviewState, ViewMode};
+use super::{CompareState, Ferrocull, PreviewState, ViewMode, faces::gap_between};
 use crate::{
     messages::{Message, compare},
     zoom::{Pair, Panes},
@@ -30,7 +30,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: compare::Message) -> Task<Messa
             state.promote_candidate();
             state.load_compare_previews()
         }
-        compare::Message::ToggleSyncZoom => {
+        compare::Message::ToggleLock => {
             state.zoom_compare(Panes::toggle_lock);
             Task::none()
         }
@@ -139,10 +139,7 @@ impl Ferrocull {
             ViewMode::Compare(ref cmp) => (cmp.select_index, cmp.candidate_index),
             _ => return,
         };
-        let gap = self
-            .faces
-            .of_pair(self.media.item(select), self.media.item(candidate))
-            .gap;
+        let gap = gap_between(self.media.item(select), self.media.item(candidate));
         let new_candidate = self.adjacent_index(candidate, true).unwrap_or(candidate);
 
         if let ViewMode::Compare(ref mut cmp) = self.view_mode {

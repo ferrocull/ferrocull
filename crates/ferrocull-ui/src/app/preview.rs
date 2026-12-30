@@ -10,7 +10,7 @@ use ferrocull_core::{
 };
 use iced::Task;
 
-use super::{Ferrocull, ViewMode};
+use super::{Ferrocull, ViewMode, faces::gap_between};
 use crate::messages::{Message, preview};
 
 pub(super) fn update(state: &mut Ferrocull, msg: preview::Message) -> Task<Message> {
@@ -86,13 +86,10 @@ impl Ferrocull {
         let ViewMode::Preview(ref mut p) = self.view_mode else {
             return Task::none();
         };
-        let left = self.media.item(p.index).capture_time;
         let reached = self.media.item(idx);
+        let gap = gap_between(self.media.item(p.index), reached);
         p.index = idx;
-        p.zoom.step(
-            reached.capture_time.within_burst_threshold(&left),
-            self.faces.of(&reached.path),
-        );
+        p.zoom.step(gap, self.faces.of(&reached.path));
         self.load_preview_for_index(idx)
     }
 

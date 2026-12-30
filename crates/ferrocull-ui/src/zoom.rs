@@ -35,11 +35,7 @@ pub(crate) struct Following {
     /// How far the user dragged the view from the eyes, in units of the longer
     /// side of the photo: the same distance in a portrait and a landscape photo.
     drag: Vector,
-    /// The face last seen of the person, in whichever photo that was. `None` for
-    /// whoever has the largest face.
-    person: Option<Reference>,
-    /// How far apart the photo of `person` and the one shown were taken.
-    gap: Gap,
+    choice: Choice,
     placement: Placement,
 }
 
@@ -98,7 +94,6 @@ impl Pane {
         };
     }
 
-    /// Apply a wheel step or a drag.
     pub(crate) fn apply(&mut self, event: Event) {
         let view = match self {
             Self::Fitted | Self::Waiting => ViewState::new(),
@@ -129,8 +124,8 @@ impl Pane {
                 let Some(Detected::Found(found)) = detected else {
                     return;
                 };
-                let next = match (following.placement, &following.person) {
-                    (Placement::OnEyes, Some(person)) => found
+                let next = match (following.placement, &following.choice) {
+                    (Placement::OnEyes, Choice::Nearest(person, _)) => found
                         .faces
                         .iter()
                         .position(|face| *face == person.face)
@@ -145,15 +140,14 @@ impl Pane {
         }
     }
 
-    /// Show another photo, taken `in_quick_succession` with the one shown or not.
-    pub(crate) fn step(&mut self, in_quick_succession: bool, detected: Option<&Detected>) {
+    /// Show another photo, taken `gap` apart from the one shown.
+    pub(crate) fn step(&mut self, gap: Gap, detected: Option<&Detected>) {
         self.look_again();
-        if let Self::Following(following) = self {
-            following.gap = Gap::QuickSuccession;
-            if !in_quick_succession {
-                following.person = None;
-                following.drag = Vector::ZERO;
-            }
+        if let Self::Following(following) = self
+            && gap == Gap::Longer
+        {
+            following.choice = Choice::Largest;
+            following.drag = Vector::ZERO;
         }
         self.settle(detected);
     }
@@ -169,12 +163,8 @@ impl Pane {
     /// are known.
     pub(crate) fn settle(&mut self, detected: Option<&Detected>) {
         let choice = match self {
-            Self::Following(Following {
-                person: Some(person),
-                gap,
-                ..
-            }) => Choice::Nearest(person.clone(), *gap),
-            _ => Choice::Largest,
+            Self::Following(following) => following.choice.clone(),
+            Self::Fitted | Self::Waiting | Self::Free(_) => Choice::Largest,
         };
         self.settle_on(&choice, detected);
     }
@@ -221,9 +211,11 @@ impl Pane {
 }
 
 /// Which face of a photo to go to.
+#[derive(Debug, Clone, PartialEq)]
 enum Choice {
     Largest,
-    /// The one nearest to a face of a photo taken this far apart.
+    /// The one nearest to the face last seen of a person, in a photo taken this far
+    /// apart.
     Nearest(Reference, Gap),
 }
 
@@ -233,8 +225,7 @@ impl Following {
         Self {
             view,
             drag: Vector::ZERO,
-            person: None,
-            gap: Gap::QuickSuccession,
+            choice: Choice::Largest,
             placement: Placement::Pending,
         }
     }
@@ -263,17 +254,16 @@ impl Following {
 
     /// Follow the face at `index`, at the kept drag from its eyes.
     fn place(&mut self, found: &Faces, index: usize) {
-        self.person = Some(found.reference(index));
-        self.gap = Gap::QuickSuccession;
+        self.choice = Choice::Nearest(found.reference(index), Gap::QuickSuccession);
         self.placement = Placement::OnEyes;
         self.center();
     }
 
     /// The person, if the view is on their eyes.
     const fn person_shown(&self) -> Option<&Reference> {
-        match self.placement {
-            Placement::OnEyes => self.person.as_ref(),
-            Placement::Pending | Placement::Lost(_) => None,
+        match (self.placement, &self.choice) {
+            (Placement::OnEyes, Choice::Nearest(person, _)) => Some(person),
+            _ => None,
         }
     }
 
@@ -368,7 +358,6 @@ impl Panes {
         self.settle(photos);
     }
 
-    /// Apply a wheel step or a drag made in the pane `side`.
     pub(crate) fn apply(&mut self, side: compare::Pane, event: Event) {
         let is_locked = self.is_locked;
         let (this, other) = self.sides(side);
@@ -376,7 +365,7 @@ impl Panes {
             this.apply(event);
             return;
         }
-        match (&*this, &*other) {
+        match (&mut *this, &mut *other) {
             (Pane::Following(_), Pane::Following(_)) => {
                 // The two photos can have different shapes.
                 let over_other = other
@@ -393,16 +382,11 @@ impl Panes {
                 }
             }
             // The pane that waits takes the scale and the drag when it opens.
-            (Pane::Following(_), Pane::Waiting) => {
-                this.apply(event);
-                if *this == Pane::Fitted {
-                    *other = Pane::Fitted;
-                }
-            }
-            (Pane::Waiting, Pane::Following(_)) => {
-                other.apply(event);
-                if *other == Pane::Fitted {
-                    *this = Pane::Fitted;
+            (following @ Pane::Following(_), waiting @ Pane::Waiting)
+            | (waiting @ Pane::Waiting, following @ Pane::Following(_)) => {
+                following.apply(event);
+                if *following == Pane::Fitted {
+                    *waiting = Pane::Fitted;
                 }
             }
             _ => {
@@ -443,7 +427,6 @@ impl Panes {
         self.settle(photos);
     }
 
-    /// Show another candidate.
     pub(crate) fn change_candidate(&mut self, photos: Pair) {
         self.candidate.look_again();
         self.settle(photos);
@@ -454,11 +437,13 @@ impl Panes {
     pub(crate) fn promote(&mut self, gap: Gap, photos: Pair) {
         if let Pane::Following(select) = &mut self.select {
             if !self.candidate.is_undecided() {
-                select.person = self.candidate.person().cloned();
-            } else if gap == Gap::Longer {
+                select.choice = self.candidate.person().map_or(Choice::Largest, |person| {
+                    Choice::Nearest(person.clone(), Gap::QuickSuccession)
+                });
+            } else if let (Choice::Nearest(_, kept), Gap::Longer) = (&mut select.choice, gap) {
                 // A candidate still without a place was to show the person of the
                 // select, whatever the gap.
-                select.gap = gap;
+                *kept = gap;
             }
         }
         self.select.look_again();
@@ -658,14 +643,20 @@ pub(crate) mod tests {
     #[test]
     fn a_wait_ends_on_the_next_photo_when_its_faces_are_known() {
         let mut pane = Pane::Waiting;
-        pane.step(true, Some(&found(&[(0.3, 0.4, 0.1), (0.7, 0.4, 0.05)])));
+        pane.step(
+            Gap::QuickSuccession,
+            Some(&found(&[(0.3, 0.4, 0.1), (0.7, 0.4, 0.05)])),
+        );
         assert_view(&pane, 4.0, 0.3, 0.4);
     }
 
     #[test]
     fn a_step_in_quick_succession_stays_on_the_person() {
         let mut pane = zoomed_on(&found(&[(0.3, 0.4, 0.05)]));
-        pane.step(true, Some(&found(&[(0.7, 0.5, 0.09), (0.32, 0.41, 0.05)])));
+        pane.step(
+            Gap::QuickSuccession,
+            Some(&found(&[(0.7, 0.5, 0.09), (0.32, 0.41, 0.05)])),
+        );
         assert_view(&pane, 4.0, 0.32, 0.41);
     }
 
@@ -676,24 +667,24 @@ pub(crate) mod tests {
         pane.next_face(Some(&faces));
         assert_view(&pane, 4.0, 0.7, 0.4);
         pane.apply(drag(0.05, 0.05));
-        pane.step(false, Some(&faces));
+        pane.step(Gap::Longer, Some(&faces));
         assert_view(&pane, 4.0, 0.3, 0.4);
     }
 
     #[test]
     fn a_larger_face_keeps_the_zoom_level() {
         let mut pane = zoomed_on(&found(&[(0.3, 0.4, 0.1)]));
-        pane.step(true, Some(&found(&[(0.3, 0.4, 0.13)])));
-        assert_view(&pane, 4.0, 0.3, 0.4);
+        pane.step(Gap::QuickSuccession, Some(&found(&[(0.32, 0.4, 0.13)])));
+        assert_view(&pane, 4.0, 0.32, 0.4);
     }
 
     #[test]
     fn a_photo_without_a_face_keeps_the_place_until_the_person_is_back() {
         let mut pane = zoomed_on(&found(&[(0.3, 0.4, 0.1)]));
-        pane.step(true, Some(&found(&[])));
+        pane.step(Gap::QuickSuccession, Some(&found(&[])));
         assert_view(&pane, 4.0, 0.3, 0.4);
         assert_eq!(pane.lost(), Some(Lost::NoFace));
-        pane.step(true, Some(&found(&[(0.35, 0.4, 0.1)])));
+        pane.step(Gap::QuickSuccession, Some(&found(&[(0.35, 0.4, 0.1)])));
         assert_view(&pane, 4.0, 0.35, 0.4);
         assert_eq!(pane.lost(), None);
     }
@@ -704,9 +695,9 @@ pub(crate) mod tests {
         let mut pane = zoomed_on(&found(&[(0.3, 0.4, 0.1)]));
         pane.apply(drag(0.0, 0.1));
         for _ in 0..3 {
-            pane.step(true, Some(&none));
+            pane.step(Gap::QuickSuccession, Some(&none));
         }
-        pane.step(true, Some(&found(&[(0.35, 0.45, 0.1)])));
+        pane.step(Gap::QuickSuccession, Some(&found(&[(0.35, 0.45, 0.1)])));
         assert_view(&pane, 4.0, 0.35, 0.55);
     }
 
@@ -715,15 +706,21 @@ pub(crate) mod tests {
         let mut pane = zoomed_on(&found(&[(0.5, 0.5, 0.1)]));
         // 600 pixels to the right and 400 down.
         pane.apply(drag(0.1, 0.1));
-        pane.step(true, Some(&found_in((4000, 6000), &[(0.5, 0.5, 0.15)])));
+        pane.step(
+            Gap::QuickSuccession,
+            Some(&found_in((4000, 6000), &[(0.5, 0.5, 0.15)])),
+        );
         assert_view(&pane, 4.0, 0.65, 0.5 + 400.0 / 6000.0);
     }
 
     #[test]
     fn a_person_is_not_passed_on_through_a_photo_that_was_not_searched_yet() {
         let mut pane = zoomed_on(&found(&[(0.3, 0.4, 0.05)]));
-        pane.step(false, None);
-        pane.step(true, Some(&found(&[(0.7, 0.5, 0.09), (0.3, 0.4, 0.05)])));
+        pane.step(Gap::Longer, None);
+        pane.step(
+            Gap::QuickSuccession,
+            Some(&found(&[(0.7, 0.5, 0.09), (0.3, 0.4, 0.05)])),
+        );
         assert_view(&pane, 4.0, 0.7, 0.5);
     }
 
@@ -731,17 +728,17 @@ pub(crate) mod tests {
     fn a_drag_without_the_person_does_not_change_the_kept_one() {
         let mut pane = zoomed_on(&found(&[(0.3, 0.4, 0.1)]));
         pane.apply(drag(0.1, 0.0));
-        pane.step(true, Some(&found(&[])));
+        pane.step(Gap::QuickSuccession, Some(&found(&[])));
         pane.apply(drag(0.2, 0.2));
         assert_view(&pane, 4.0, 0.6, 0.6);
-        pane.step(true, Some(&found(&[(0.3, 0.4, 0.1)])));
+        pane.step(Gap::QuickSuccession, Some(&found(&[(0.3, 0.4, 0.1)])));
         assert_view(&pane, 4.0, 0.4, 0.4);
     }
 
     #[test]
     fn a_photo_is_not_drawn_before_its_place_is_known() {
         let mut pane = zoomed_on(&found(&[(0.3, 0.4, 0.1)]));
-        pane.step(true, None);
+        pane.step(Gap::QuickSuccession, None);
         assert_eq!(pane.view(), None);
         assert_eq!(pane.lost(), None);
         pane.settle(Some(&found(&[(0.32, 0.4, 0.1)])));
@@ -757,7 +754,10 @@ pub(crate) mod tests {
             let mut pane = zoomed_on(&detected);
             assert_view(&pane, 4.0, 0.5, 0.5);
             assert_eq!(pane.lost(), Some(lost));
-            pane.step(true, Some(&found(&[(0.3, 0.4, 0.1), (0.7, 0.4, 0.05)])));
+            pane.step(
+                Gap::QuickSuccession,
+                Some(&found(&[(0.3, 0.4, 0.1), (0.7, 0.4, 0.05)])),
+            );
             assert_view(&pane, 4.0, 0.3, 0.4);
         }
     }
@@ -800,7 +800,7 @@ pub(crate) mod tests {
     fn the_next_face_is_the_largest_when_the_person_is_not_found() {
         let faces = found(&[(0.9, 0.9, 0.1), (0.8, 0.1, 0.05)]);
         let mut pane = zoomed_on(&found(&[(0.1, 0.1, 0.05)]));
-        pane.step(true, Some(&faces));
+        pane.step(Gap::QuickSuccession, Some(&faces));
         assert_view(&pane, 4.0, 0.1, 0.1);
         assert_eq!(pane.lost(), Some(Lost::NotFound));
         pane.next_face(Some(&faces));
@@ -816,7 +816,7 @@ pub(crate) mod tests {
         });
         // The cursor is over 0.3 + 0.4 / 4, and stays there at 5.
         assert_view(&pane, 5.0, 0.32, 0.4);
-        pane.step(true, Some(&found(&[(0.35, 0.4, 0.1)])));
+        pane.step(Gap::QuickSuccession, Some(&found(&[(0.35, 0.4, 0.1)])));
         assert_view(&pane, 5.0, 0.37, 0.4);
     }
 
@@ -835,7 +835,7 @@ pub(crate) mod tests {
     fn a_drag_back_from_the_edge_moves_at_once() {
         let mut pane = zoomed_on(&found(&[(0.5, 0.5, 0.1)]));
         pane.apply(drag(0.0, 0.2));
-        pane.step(true, Some(&found(&[(0.5, 0.95, 0.1)])));
+        pane.step(Gap::QuickSuccession, Some(&found(&[(0.5, 0.95, 0.1)])));
         assert_view(&pane, 4.0, 0.5, 1.0);
         pane.apply(drag(0.0, -0.02));
         assert_view(&pane, 4.0, 0.5, 0.98);
@@ -855,7 +855,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Both panes zoomed with `Z` on the person, with the friend in both photos.
     fn both_zoomed(photos: Pair) -> Panes {
         let mut panes = Panes::default();
         panes.toggle(Select, photos);
