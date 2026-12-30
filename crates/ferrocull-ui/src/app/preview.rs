@@ -60,6 +60,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: preview::Message) -> Task<Messa
         preview::Message::ViewStateChanged(event) => {
             if let ViewMode::Preview(ref mut p) = state.view_mode {
                 p.zoom.apply(event);
+                return state.detect_faces(None);
             }
         }
         preview::Message::ToggleZoom => {

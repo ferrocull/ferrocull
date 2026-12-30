@@ -52,7 +52,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: compare::Message) -> Task<Messa
             if let ViewMode::Compare(ref mut cmp) = state.view_mode {
                 cmp.zoom.apply(pane, event);
             }
-            Task::none()
+            state.detect_faces(None)
         }
         compare::Message::ToggleZoom => {
             state.zoom_compare(Panes::toggle);

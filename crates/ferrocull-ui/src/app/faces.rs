@@ -15,7 +15,7 @@ use iced::{Task, widget::image::Handle};
 use super::{Ferrocull, ViewMode};
 use crate::{
     messages::Message,
-    zoom::{Detected, Pair},
+    zoom::{self, Detected, Pair, Pane},
 };
 
 /// Photos searched at the same time. Each one decodes a preview, so this bounds
@@ -54,9 +54,13 @@ impl Visit {
         let is_quick = select
             .capture_time
             .within_burst_threshold(&candidate.capture_time);
+        let known_of_select = match self.of(&select.path) {
+            Some(detected) => zoom::Select::Known(detected),
+            None if self.unreadable.contains(&select.path) => zoom::Select::Unreadable,
+            None => zoom::Select::Pending,
+        };
         Pair {
-            select: self.of(&select.path),
-            select_is_unreadable: self.unreadable.contains(&select.path),
+            select: known_of_select,
             candidate: self.of(&candidate.path),
             gap: if is_quick {
                 Gap::QuickSuccession
@@ -84,10 +88,14 @@ impl Visit {
 }
 
 impl Ferrocull {
-    /// The photos whose faces are of use now, the ones shown first.
+    /// The photos whose faces are of use now, the ones shown first. None while the
+    /// photos are fitted: a search takes the processor from the previews that load,
+    /// and every step would be slower.
     fn photos_to_search(&self) -> Vec<PathBuf> {
         let indices = match &self.view_mode {
             ViewMode::Grid => Vec::new(),
+            ViewMode::Preview(p) if p.zoom == Pane::Fitted => Vec::new(),
+            ViewMode::Compare(cmp) if cmp.zoom.are_fitted() => Vec::new(),
             ViewMode::Preview(p) => self.with_neighbours(p.index).collect(),
             ViewMode::Compare(cmp) => vec![cmp.select_index, cmp.candidate_index],
         };
@@ -183,9 +191,10 @@ mod tests {
         headless,
         media_view::MediaView,
         messages::{Message, compare, grid, preview},
+        widgets::viewer::Direction,
         zoom::{
             Detected, Lost, Pane, Panes,
-            tests::{assert_view, drag, found},
+            tests::{assert_view, drag, found, wheel},
         },
     };
 
@@ -232,15 +241,19 @@ mod tests {
         &p.zoom
     }
 
-    /// Puts the photo `name` in the preview cache.
-    fn load(state: &mut Ferrocull, name: &str) {
+    fn picture() -> Vec<u8> {
         let picture = image::RgbImage::from_pixel(8, 8, image::Rgb([9; 3]));
         let mut png = std::io::Cursor::new(Vec::new());
         picture
             .write_to(&mut png, image::ImageFormat::Png)
             .expect("encode a picture");
+        png.into_inner()
+    }
+
+    /// Puts the photo `name` in the preview cache.
+    fn load(state: &mut Ferrocull, name: &str) {
         let allocation = headless::renderer()
-            .load_image(&Handle::from_bytes(png.into_inner()))
+            .load_image(&Handle::from_bytes(picture()))
             .expect("load a picture");
         state
             .preview_cache
@@ -374,7 +387,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut state = shoot(&dir);
         load(&mut state, "a");
-        drop(state.detect_faces(None));
+        send(&mut state, preview::Message::ToggleZoom);
         arrive(&mut state, "b", &[(0.3, 0.4, 0.1)]);
         assert_eq!(running(&state), ["a"]);
         let visit = state.faces.number;
@@ -486,17 +499,94 @@ mod tests {
         assert_view(&panes(&state).candidate, 4.0, 0.3, 0.4);
     }
 
+    #[tokio::test]
+    async fn a_select_that_loads_at_last_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = in_compare(&dir);
+        arrive(&mut state, "b", &[(0.7, 0.5, 0.09), (0.32, 0.4, 0.05)]);
+        let failed = Message::PreviewLoaded(
+            state.preview_generation,
+            PathBuf::from("/src/a"),
+            Err("no preview".into()),
+        );
+        drop(update(&mut state, failed));
+        receive(&mut state, "a");
+        send_compare(&mut state, compare::Message::ToggleZoom);
+        assert_view(&panes(&state).candidate, 1.0, 0.5, 0.5);
+        arrive(&mut state, "a", &[(0.3, 0.4, 0.05)]);
+        assert_view(&panes(&state).candidate, 4.0, 0.32, 0.4);
+    }
+
     /// Such a photo sends no message that would start it.
     #[tokio::test]
     async fn a_step_to_a_loaded_photo_searches_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = shoot(&dir);
+        send(&mut state, preview::Message::ToggleZoom);
         for name in ["a", "b"] {
             load(&mut state, name);
         }
         assert_eq!(running(&state), [""; 0]);
         send(&mut state, preview::Message::Next);
         assert_eq!(running(&state), ["a", "b"]);
+    }
+
+    /// The preview of the photo `name` arrives from its file.
+    fn receive(state: &mut Ferrocull, name: &str) {
+        let loaded = Message::PreviewLoaded(
+            state.preview_generation,
+            PathBuf::from("/src").join(name),
+            Ok(picture()),
+        );
+        drop(update(state, loaded));
+    }
+
+    #[tokio::test]
+    async fn a_photo_that_loads_while_zoomed_is_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        send(&mut state, preview::Message::ToggleZoom);
+        receive(&mut state, "a");
+        assert_eq!(running(&state), ["a"]);
+    }
+
+    #[tokio::test]
+    async fn a_photo_that_loads_while_zoomed_in_compare_is_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = in_compare(&dir);
+        send_compare(&mut state, compare::Message::ToggleZoom);
+        receive(&mut state, "b");
+        assert_eq!(running(&state), ["b"]);
+    }
+
+    #[tokio::test]
+    async fn a_photo_is_searched_once_it_is_zoomed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        load(&mut state, "a");
+        receive(&mut state, "b");
+        send(&mut state, preview::Message::Next);
+        send(&mut state, preview::Message::Prev);
+        assert_eq!(running(&state), [""; 0]);
+        send(
+            &mut state,
+            preview::Message::ViewStateChanged(wheel(Direction::In)),
+        );
+        assert_eq!(running(&state), ["a"]);
+    }
+
+    #[tokio::test]
+    async fn the_photos_of_compare_are_searched_once_they_are_zoomed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = in_compare(&dir);
+        load(&mut state, "a");
+        send_compare(&mut state, compare::Message::CandidateNext);
+        assert_eq!(running(&state), [""; 0]);
+        send_compare(
+            &mut state,
+            compare::Message::ViewStateChanged(compare::Pane::Select, wheel(Direction::In)),
+        );
+        assert_eq!(running(&state), ["a"]);
     }
 
     #[test]

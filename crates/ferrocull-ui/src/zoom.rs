@@ -132,7 +132,8 @@ impl Pane {
                         .faces
                         .iter()
                         .position(|face| *face == person.face)
-                        .map_or(0, |index| (index + 1) % found.faces.len()),
+                        .map(|index| (index + 1) % found.faces.len())
+                        .expect("the face followed is not one of the photo's"),
                     (Placement::Lost(_), _) if !found.faces.is_empty() => 0,
                     _ => return,
                 };
@@ -194,6 +195,15 @@ impl Pane {
             following.view.scale = other.view.scale;
             following.drag = other.drag;
             following.center();
+        }
+    }
+
+    /// Whether the view is to go to a face once those of the photo are known.
+    const fn is_undecided(&self) -> bool {
+        match self {
+            Self::Waiting => true,
+            Self::Following(following) => matches!(following.placement, Placement::Pending),
+            Self::Fitted | Self::Free(_) => false,
         }
     }
 
@@ -291,11 +301,27 @@ pub(crate) struct Panes {
 /// What is known of the two photos in Compare.
 #[derive(Clone, Copy)]
 pub(crate) struct Pair<'a> {
-    pub(crate) select: Option<&'a Detected>,
-    /// Whether the select did not load, so that nothing will be known of it.
-    pub(crate) select_is_unreadable: bool,
+    pub(crate) select: Select<'a>,
     pub(crate) candidate: Option<&'a Detected>,
     pub(crate) gap: Gap,
+}
+
+/// What is known of the select.
+#[derive(Clone, Copy)]
+pub(crate) enum Select<'a> {
+    Pending,
+    /// It did not load, so nothing will be known of it.
+    Unreadable,
+    Known(&'a Detected),
+}
+
+impl<'a> Select<'a> {
+    const fn known(self) -> Option<&'a Detected> {
+        match self {
+            Self::Known(detected) => Some(detected),
+            Self::Pending | Self::Unreadable => None,
+        }
+    }
 }
 
 impl Default for Panes {
@@ -309,6 +335,10 @@ impl Default for Panes {
 }
 
 impl Panes {
+    pub(crate) fn are_fitted(&self) -> bool {
+        self.select == Pane::Fitted && self.candidate == Pane::Fitted
+    }
+
     /// The pane `side` and the other one.
     const fn sides(&mut self, side: compare::Pane) -> (&mut Pane, &mut Pane) {
         match side {
@@ -374,7 +404,7 @@ impl Panes {
         let both_start = self.is_locked && matches!(self.select, Pane::Free(_));
         if active == compare::Pane::Select || both_start {
             let before = self.select.clone();
-            self.select.next_face(photos.select);
+            self.select.next_face(photos.select.known());
             if self.select == before {
                 return;
             }
@@ -406,9 +436,11 @@ impl Panes {
 
     /// The candidate became the select, and `photos` has the new candidate.
     pub(crate) fn promote(&mut self, photos: Pair) {
-        let person = self.candidate.person().cloned();
-        if let Pane::Following(select) = &mut self.select {
-            select.person = person;
+        // A candidate still without a place was to show the person of the select.
+        if let Pane::Following(select) = &mut self.select
+            && !self.candidate.is_undecided()
+        {
+            select.person = self.candidate.person().cloned();
         }
         self.select.look_again();
         self.change_candidate(photos);
@@ -439,7 +471,7 @@ impl Panes {
     pub(crate) fn settle(&mut self, photos: Pair) {
         let [select_waited, candidate_waited] =
             [&self.select, &self.candidate].map(|pane| *pane == Pane::Waiting);
-        self.select.settle(photos.select);
+        self.select.settle(photos.select.known());
         if let Some(choice) = self.choice(photos) {
             self.candidate.settle_on(&choice, photos.candidate);
         }
@@ -456,9 +488,9 @@ impl Panes {
     /// largest if the select has none to give. `None` while that is not known.
     fn choice(&self, photos: Pair) -> Option<Choice> {
         let found = match photos.select {
-            Some(Detected::Found(found)) if !found.faces.is_empty() => found,
-            Some(_) => return Some(Choice::Largest),
-            None => return photos.select_is_unreadable.then_some(Choice::Largest),
+            Select::Known(Detected::Found(found)) if !found.faces.is_empty() => found,
+            Select::Known(_) | Select::Unreadable => return Some(Choice::Largest),
+            Select::Pending => return None,
         };
         let person = self
             .select
@@ -781,8 +813,7 @@ pub(crate) mod tests {
 
     fn pair<'a>(select: Option<&'a Detected>, candidate: Option<&'a Detected>) -> Pair<'a> {
         Pair {
-            select,
-            select_is_unreadable: false,
+            select: select.map_or(super::Select::Pending, super::Select::Known),
             candidate,
             gap: Gap::QuickSuccession,
         }
@@ -866,7 +897,7 @@ pub(crate) mod tests {
         let candidate = two_faces(0.0);
         let photos = pair(None, Some(&candidate));
         let unreadable = Pair {
-            select_is_unreadable: true,
+            select: super::Select::Unreadable,
             ..photos
         };
         let mut waiting = both_zoomed(photos);
@@ -976,6 +1007,19 @@ pub(crate) mod tests {
         let mut panes = both_zoomed(photos);
         panes.next_face(Candidate, photos);
         panes.promote(pair(Some(&candidate), Some(&next)));
+        assert_view(&panes.select, 4.0, 0.62, 0.4);
+        assert_view(&panes.candidate, 4.0, 0.64, 0.4);
+    }
+
+    #[test]
+    fn a_candidate_promoted_before_its_faces_are_known_keeps_the_person() {
+        let (select, candidate, next) = (two_faces(0.0), two_faces(0.02), two_faces(0.04));
+        let photos = pair(Some(&select), Some(&select));
+        let mut panes = both_zoomed(photos);
+        panes.next_face(Select, photos);
+        panes.change_candidate(pair(Some(&select), None));
+        panes.promote(pair(None, None));
+        panes.settle(pair(Some(&candidate), Some(&next)));
         assert_view(&panes.select, 4.0, 0.62, 0.4);
         assert_view(&panes.candidate, 4.0, 0.64, 0.4);
     }
