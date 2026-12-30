@@ -29,3 +29,7 @@ target
 # Compound Engineering machine-local config and skill scratch space
 .compound-engineering/*.local.yaml
 .context/compound-engineering/
+
+# Compound Engineering plans and ideas, working files of one change
+docs/plans/
+docs/ideation/
