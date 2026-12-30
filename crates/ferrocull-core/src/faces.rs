@@ -1,7 +1,9 @@
-//! Where the faces of a photo are.
+//! Faces in a photo: where they are, and which one of another photo is the same
+//! person's.
 //!
 //! The detector is `YuNet`, a small neural network that ships in the binary. It
-//! gives a box and both eyes for each face.
+//! gives a box and both eyes for each face. Faces are compared by position and
+//! size only: nobody is identified.
 
 use std::sync::LazyLock;
 
@@ -62,6 +64,117 @@ pub struct Faces {
     /// Largest first.
     pub faces: Vec<Face>,
     pub photo_size: PhotoSize,
+}
+
+impl Faces {
+    /// The face at `index`, to be found in another photo.
+    #[must_use]
+    pub fn reference(&self, index: usize) -> Reference {
+        let mut others = self.faces.clone();
+        let face = others.remove(index);
+        Reference {
+            face,
+            others,
+            photo_size: self.photo_size,
+        }
+    }
+}
+
+/// A face to find in another photo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reference {
+    pub face: Face,
+    /// The other faces of its photo, who may be the ones in the other photo.
+    pub others: Vec<Face>,
+    pub photo_size: PhotoSize,
+}
+
+/// How far apart in time two photos were taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gap {
+    /// Within the threshold of a burst, so a person has hardly moved.
+    QuickSuccession,
+    Longer,
+}
+
+/// The index of the face of `candidates` that is nearest to `reference` in
+/// position and size, compared relative to the center and longer side of each
+/// photo.
+///
+/// In quick succession, a face too far away or of too different a size is not a
+/// match, and neither is one that is nearer to another face of the reference's
+/// photo. After a longer gap the nearest one is a match wherever it is.
+#[must_use]
+pub fn find_match(reference: &Reference, candidates: &Faces, gap: Gap) -> Option<usize> {
+    let followed = Placed::of(&reference.face, reference.photo_size);
+    let others: Vec<_> = reference
+        .others
+        .iter()
+        .map(|other| Placed::of(other, reference.photo_size))
+        .collect();
+    candidates
+        .faces
+        .iter()
+        .map(|candidate| Placed::of(candidate, candidates.photo_size))
+        .enumerate()
+        .map(|(index, candidate)| (index, followed.cost_to(&candidate), candidate))
+        .filter(|(_, cost, candidate)| match gap {
+            Gap::QuickSuccession => {
+                followed.is_near(candidate)
+                    && !others
+                        .iter()
+                        .any(|other| other.is_near(candidate) && other.cost_to(candidate) < *cost)
+            }
+            Gap::Longer => true,
+        })
+        .min_by(|(_, a, _), (_, b, _)| a.total_cmp(b))
+        .map(|(index, ..)| index)
+}
+
+/// Farthest that a face moves between two photos in quick succession, in widths
+/// of the face. A starting value, not measured.
+const MAX_DISTANCE: f32 = 3.0;
+
+/// Most times that a face grows or shrinks between two photos in quick
+/// succession. A starting value, not measured.
+const MAX_WIDTH_RATIO: f32 = 2.0;
+
+/// Where a face is, from the center of its photo, and how wide it is, in units of
+/// the longer side. They stay the same when the camera is turned.
+struct Placed {
+    eyes: Point,
+    width: f32,
+}
+
+impl Placed {
+    fn of(face: &Face, photo: PhotoSize) -> Self {
+        let longer = pixels(photo.width.max(photo.height));
+        let (width, height) = (pixels(photo.width) / longer, pixels(photo.height) / longer);
+        Self {
+            eyes: Point {
+                x: (face.eyes.x - 0.5) * width,
+                y: (face.eyes.y - 0.5) * height,
+            },
+            width: face.bounds.width * width,
+        }
+    }
+
+    /// Distance to `other`, in widths of this face.
+    fn distance_to(&self, other: &Self) -> f32 {
+        (other.eyes.x - self.eyes.x).hypot(other.eyes.y - self.eyes.y) / self.width
+    }
+
+    /// How unlike `other` is in position and size: 0 for the same.
+    fn cost_to(&self, other: &Self) -> f32 {
+        self.distance_to(other) + (other.width / self.width).log2().abs()
+    }
+
+    /// Whether `other` can be this face in quick succession.
+    fn is_near(&self, other: &Self) -> bool {
+        let ratio = other.width / self.width;
+        self.distance_to(other) <= MAX_DISTANCE
+            && (MAX_WIDTH_RATIO.recip()..=MAX_WIDTH_RATIO).contains(&ratio)
+    }
 }
 
 /// Find the faces of a photo in its preview, as
@@ -531,5 +644,128 @@ mod tests {
         let error = detect(&PORTRAIT[..40_000]).expect_err("decode part of a photo");
         assert!(matches!(error, Error::Decode(_)));
         assert!(error.to_string().contains("cannot decode"), "{error}");
+    }
+
+    const LANDSCAPE: PhotoSize = PhotoSize {
+        width: 6000,
+        height: 4000,
+    };
+
+    /// Faces of a landscape photo, each given by the position of its eyes from the
+    /// center and its width, in units of the longer side.
+    fn landscape(faces: &[(f32, f32, f32)]) -> Faces {
+        let faces = faces
+            .iter()
+            .map(|&(x, y, width)| Face {
+                bounds: Bounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height: width * 1.5,
+                },
+                eyes: Point {
+                    x: 0.5 + x,
+                    y: 0.5 + y * 1.5,
+                },
+            })
+            .collect();
+        Faces {
+            faces,
+            photo_size: LANDSCAPE,
+        }
+    }
+
+    /// [`find_match`] for the first of `reference`, among `candidates`.
+    fn matched(
+        reference: &[(f32, f32, f32)],
+        candidates: &[(f32, f32, f32)],
+        gap: Gap,
+    ) -> Option<usize> {
+        find_match(
+            &landscape(reference).reference(0),
+            &landscape(candidates),
+            gap,
+        )
+    }
+
+    #[test]
+    fn the_same_person_is_matched_next_to_a_larger_face() {
+        let candidates = [(0.10, -0.10, 0.08), (-0.18, -0.09, 0.05)];
+        assert_eq!(
+            matched(&[(-0.20, -0.10, 0.05)], &candidates, Gap::QuickSuccession),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_face_is_matched_within_the_limits_in_quick_succession() {
+        for (candidate, expected) in [
+            ((0.0, 0.0, 0.065), Some(0)),
+            ((0.14, 0.0, 0.05), Some(0)),
+            ((0.16, 0.0, 0.05), None),
+            ((0.0, 0.0, 0.09), Some(0)),
+            ((0.0, 0.0, 0.11), None),
+        ] {
+            assert_eq!(
+                matched(&[(0.0, 0.0, 0.05)], &[candidate], Gap::QuickSuccession),
+                expected,
+                "{candidate:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_nearest_face_in_position_and_size_is_matched() {
+        for candidates in [
+            [(0.10, 0.0, 0.05), (0.05, 0.0, 0.05)],
+            [(0.05, 0.0, 0.07), (0.05, 0.0, 0.05)],
+        ] {
+            assert_eq!(
+                matched(&[(0.0, 0.0, 0.05)], &candidates, Gap::QuickSuccession),
+                Some(1),
+                "{candidates:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn after_a_longer_gap_any_face_is_matched() {
+        assert_eq!(
+            matched(&[(-0.25, 0.0, 0.05)], &[(0.25, 0.0, 0.15)], Gap::Longer),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_neighbor_is_not_matched_when_the_person_is_missed() {
+        let photo = [(0.0, 0.0, 0.05), (0.10, 0.0, 0.05)];
+        assert_eq!(matched(&photo, &photo[1..], Gap::QuickSuccession), None);
+    }
+
+    #[test]
+    fn positions_compare_between_a_landscape_and_a_portrait_photo() {
+        // Eyes at (3000, 1000) of 6000x4000, then at (2000, 2000) of 4000x6000,
+        // where a face as wide takes a larger part of the width.
+        let mut reference = landscape(&[(0.0, 0.0, 0.02)]);
+        reference.faces[0].eyes = Point { x: 0.5, y: 0.25 };
+        let mut candidate = landscape(&[(0.0, 0.0, 0.03)]);
+        candidate.faces[0].eyes = Point {
+            x: 0.5,
+            y: 1.0 / 3.0,
+        };
+        candidate.photo_size = PhotoSize {
+            width: 4000,
+            height: 6000,
+        };
+        let cost = Placed::of(&reference.faces[0], reference.photo_size)
+            .cost_to(&Placed::of(&candidate.faces[0], candidate.photo_size));
+        assert_close(cost, 0.0);
+    }
+
+    #[test]
+    fn no_face_is_matched_among_none() {
+        for gap in [Gap::QuickSuccession, Gap::Longer] {
+            assert_eq!(matched(&[(0.0, 0.0, 0.05)], &[], gap), None);
+        }
     }
 }
