@@ -201,6 +201,13 @@ impl Pane {
         }
     }
 
+    /// The gesture `event` made over any photo, for the photo of this pane, which
+    /// can have another shape. Unchanged without a person: no distance is kept then.
+    fn over_photo(&self, event: Event) -> Event {
+        self.person()
+            .map_or(event, |person| event.over(person.photo_size.sides()))
+    }
+
     /// The person whose eyes the view is on.
     const fn person(&self) -> Option<&Reference> {
         match self {
@@ -276,11 +283,19 @@ impl Following {
     }
 
     /// Take the view that a wheel step or a drag gave. Its distance from the eyes
-    /// is kept for the next photos.
+    /// is kept for the next photos. Along a side where the view stayed, held by the
+    /// edge of the photo, the distance kept can be longer and is left alone.
     fn move_to(&mut self, view: ViewState) {
+        let moved = view.center - self.view.center;
         self.view = view;
         if let Some(person) = self.person_shown() {
-            self.drag = in_longer_side(view.center - eyes(&person.face), person.photo_size);
+            let drag = in_longer_side(view.center - eyes(&person.face), person.photo_size);
+            if moved.x != 0.0 {
+                self.drag.x = drag.x;
+            }
+            if moved.y != 0.0 {
+                self.drag.y = drag.y;
+            }
         }
     }
 }
@@ -367,12 +382,8 @@ impl Panes {
         }
         match (&mut *this, &mut *other) {
             (Pane::Following(_), Pane::Following(_)) => {
-                // The two photos can have different shapes.
-                let over_other = other
-                    .person()
-                    .map_or(event, |person| event.over(person.photo_size.sides()));
                 this.apply(event);
-                other.apply(over_other);
+                other.apply(other.over_photo(event));
                 // A pane that lost the person only moves its view: the distance
                 // from the eyes comes from the other one.
                 if this.person().is_none() && other.person().is_some() {
@@ -384,7 +395,7 @@ impl Panes {
             // The pane that waits takes the scale and the drag when it opens.
             (following @ Pane::Following(_), waiting @ Pane::Waiting)
             | (waiting @ Pane::Waiting, following @ Pane::Following(_)) => {
-                following.apply(event);
+                following.apply(following.over_photo(event));
                 if *following == Pane::Fitted {
                     *waiting = Pane::Fitted;
                 }
@@ -435,6 +446,13 @@ impl Panes {
     /// The candidate became the select, and `photos` has the new candidate. The
     /// promoted photo and the former select were taken `gap` apart.
     pub(crate) fn promote(&mut self, gap: Gap, photos: Pair) {
+        // The former select never loaded, and the candidate opened without it.
+        if self.select == Pane::Waiting && self.candidate.person().is_some() {
+            self.select = Pane::Following(Following::at(ViewState::zoomed()));
+            if self.is_locked {
+                self.select.align(&self.candidate);
+            }
+        }
         if let Pane::Following(select) = &mut self.select {
             if !self.candidate.is_undecided() {
                 select.choice = self.candidate.person().map_or(Choice::Largest, |person| {
@@ -832,6 +850,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_drag_cut_short_by_the_edge_is_kept_until_the_view_moves_that_way() {
+        let eyes_at = |x| found(&[(x, 0.5, 0.1)]);
+        for (gesture, y) in [(wheel(Direction::In), 0.5), (drag(0.0, 0.2), 0.6)] {
+            let mut pane = zoomed_on(&eyes_at(0.5));
+            for _ in 0..4 {
+                pane.apply(wheel(Direction::In));
+            }
+            pane.apply(drag(0.6, 0.0));
+            assert_view(&pane, 8.0, 0.8, 0.5);
+            pane.step(Gap::QuickSuccession, Some(&eyes_at(0.75)));
+            pane.apply(gesture);
+            assert_view(&pane, 8.0, 1.0, y);
+            pane.step(Gap::QuickSuccession, Some(&eyes_at(0.5)));
+            assert_view(&pane, 8.0, 0.8, y);
+        }
+    }
+
+    #[test]
     fn a_drag_back_from_the_edge_moves_at_once() {
         let mut pane = zoomed_on(&found(&[(0.5, 0.5, 0.1)]));
         pane.apply(drag(0.0, 0.2));
@@ -1047,6 +1083,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_drag_over_a_waiting_portrait_is_as_long_in_the_other_photo() {
+        let select = two_faces(0.0);
+        let candidate = found_in((4000, 6000), &[(0.45, 0.43, 0.15)]);
+        let mut panes = both_zoomed(pair(Some(&select), None));
+        panes.apply(
+            Candidate,
+            Event::Panned {
+                movement: Distance {
+                    pixels: Vector::new(240.0, 0.0),
+                    fitted: iced::Size::new(400.0, 600.0),
+                },
+            },
+        );
+        panes.settle(pair(Some(&select), Some(&candidate)));
+        assert_view(&panes.select, 4.0, 0.4, 0.4);
+        assert_view(&panes.candidate, 4.0, 0.6, 0.43);
+    }
+
+    #[test]
     fn the_next_face_of_the_candidate_changes_that_pane_only() {
         let (select, candidate) = (two_faces(0.0), two_faces(0.02));
         let photos = pair(Some(&select), Some(&candidate));
@@ -1110,6 +1165,23 @@ pub(crate) mod tests {
         panes.promote(longer.gap, pair(None, None));
         panes.settle(pair(Some(&candidate), None));
         assert_view(&panes.select, 4.0, 0.9, 0.8);
+    }
+
+    #[test]
+    fn a_candidate_promoted_over_a_select_that_did_not_load_keeps_its_face_and_scale() {
+        let candidate = two_faces(0.0);
+        let unreadable = Pair {
+            select: super::Select::Unreadable,
+            ..pair(None, Some(&candidate))
+        };
+        for (is_locked, scale) in [(true, 5.0), (false, 4.0)] {
+            let mut panes = both_zoomed(unreadable);
+            panes.is_locked = is_locked;
+            panes.next_face(Candidate, unreadable);
+            panes.apply(Candidate, wheel(Direction::In));
+            panes.promote(unreadable.gap, pair(Some(&candidate), None));
+            assert_view(&panes.select, scale, 0.6, 0.4);
+        }
     }
 
     #[test]
