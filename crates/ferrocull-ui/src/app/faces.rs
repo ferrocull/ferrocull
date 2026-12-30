@@ -484,6 +484,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rating_that_moves_on_to_the_candidate_shown_keeps_its_face() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = in_compare(&dir);
+        for name in ["a", "b"] {
+            arrive(&mut state, name, &[(0.3, 0.4, 0.06), (0.6, 0.4, 0.05)]);
+        }
+        send_compare(&mut state, compare::Message::ToggleZoom);
+        send_compare(
+            &mut state,
+            compare::Message::ActivePaneChanged(compare::Pane::Candidate),
+        );
+        send_compare(&mut state, compare::Message::NextFace);
+        send_compare(&mut state, compare::Message::CandidateNavigateTo(1));
+        assert_view(&panes(&state).candidate, 4.0, 0.6, 0.4);
+    }
+
+    #[tokio::test]
     async fn a_select_that_does_not_load_frees_the_candidate() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = in_compare(&dir);

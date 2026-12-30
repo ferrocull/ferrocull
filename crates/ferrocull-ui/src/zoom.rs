@@ -38,6 +38,8 @@ pub(crate) struct Following {
     /// The face last seen of the person, in whichever photo that was. `None` for
     /// whoever has the largest face.
     person: Option<Reference>,
+    /// How far apart the photo of `person` and the one shown were taken.
+    gap: Gap,
     placement: Placement,
 }
 
@@ -146,11 +148,12 @@ impl Pane {
     /// Show another photo, taken `in_quick_succession` with the one shown or not.
     pub(crate) fn step(&mut self, in_quick_succession: bool, detected: Option<&Detected>) {
         self.look_again();
-        if let Self::Following(following) = self
-            && !in_quick_succession
-        {
-            following.person = None;
-            following.drag = Vector::ZERO;
+        if let Self::Following(following) = self {
+            following.gap = Gap::QuickSuccession;
+            if !in_quick_succession {
+                following.person = None;
+                following.drag = Vector::ZERO;
+            }
         }
         self.settle(detected);
     }
@@ -168,8 +171,9 @@ impl Pane {
         let choice = match self {
             Self::Following(Following {
                 person: Some(person),
+                gap,
                 ..
-            }) => Choice::Nearest(person.clone(), Gap::QuickSuccession),
+            }) => Choice::Nearest(person.clone(), *gap),
             _ => Choice::Largest,
         };
         self.settle_on(&choice, detected);
@@ -230,6 +234,7 @@ impl Following {
             view,
             drag: Vector::ZERO,
             person: None,
+            gap: Gap::QuickSuccession,
             placement: Placement::Pending,
         }
     }
@@ -259,6 +264,7 @@ impl Following {
     /// Follow the face at `index`, at the kept drag from its eyes.
     fn place(&mut self, found: &Faces, index: usize) {
         self.person = Some(found.reference(index));
+        self.gap = Gap::QuickSuccession;
         self.placement = Placement::OnEyes;
         self.center();
     }
@@ -296,6 +302,9 @@ pub(crate) struct Panes {
     pub(crate) candidate: Pane,
     /// Whether both have the same scale and the same drag.
     pub(crate) is_locked: bool,
+    /// Whether the candidate is on its largest face because the select did not
+    /// load, and is to go to the person if it does.
+    is_candidate_provisional: bool,
 }
 
 /// What is known of the two photos in Compare.
@@ -330,6 +339,7 @@ impl Default for Panes {
             select: Pane::Fitted,
             candidate: Pane::Fitted,
             is_locked: true,
+            is_candidate_provisional: false,
         }
     }
 }
@@ -368,8 +378,12 @@ impl Panes {
         }
         match (&*this, &*other) {
             (Pane::Following(_), Pane::Following(_)) => {
+                // The two photos can have different shapes.
+                let over_other = other
+                    .person()
+                    .map_or(event, |person| event.over(person.photo_size.sides()));
                 this.apply(event);
-                other.apply(event);
+                other.apply(over_other);
                 // A pane that lost the person only moves its view: the distance
                 // from the eyes comes from the other one.
                 if this.person().is_none() && other.person().is_some() {
@@ -421,6 +435,7 @@ impl Panes {
             }
         } else {
             self.candidate.next_face(photos.candidate);
+            self.is_candidate_provisional = false;
             if self.is_locked {
                 self.candidate.align(&self.select);
             }
@@ -434,13 +449,17 @@ impl Panes {
         self.settle(photos);
     }
 
-    /// The candidate became the select, and `photos` has the new candidate.
-    pub(crate) fn promote(&mut self, photos: Pair) {
-        // A candidate still without a place was to show the person of the select.
-        if let Pane::Following(select) = &mut self.select
-            && !self.candidate.is_undecided()
-        {
-            select.person = self.candidate.person().cloned();
+    /// The candidate became the select, and `photos` has the new candidate. The
+    /// promoted photo and the former select were taken `gap` apart.
+    pub(crate) fn promote(&mut self, gap: Gap, photos: Pair) {
+        if let Pane::Following(select) = &mut self.select {
+            if !self.candidate.is_undecided() {
+                select.person = self.candidate.person().cloned();
+            } else if gap == Gap::Longer {
+                // A candidate still without a place was to show the person of the
+                // select, whatever the gap.
+                select.gap = gap;
+            }
         }
         self.select.look_again();
         self.change_candidate(photos);
@@ -472,8 +491,15 @@ impl Panes {
         let [select_waited, candidate_waited] =
             [&self.select, &self.candidate].map(|pane| *pane == Pane::Waiting);
         self.select.settle(photos.select.known());
+        if self.is_candidate_provisional && photos.select.known().is_some() {
+            self.candidate.look_again();
+        }
+        let was_undecided = self.candidate.is_undecided();
         if let Some(choice) = self.choice(photos) {
             self.candidate.settle_on(&choice, photos.candidate);
+        }
+        if was_undecided && !self.candidate.is_undecided() {
+            self.is_candidate_provisional = matches!(photos.select, Select::Unreadable);
         }
         // A pane that opens late takes what was done in the other one meanwhile.
         if self.is_locked && candidate_waited {
@@ -522,7 +548,7 @@ pub(crate) mod tests {
     use ferrocull_core::faces::{self, Bounds};
 
     use super::*;
-    use crate::widgets::viewer::Direction;
+    use crate::widgets::viewer::{Direction, Distance};
 
     /// The faces of a 6000x4000 photo, each given by its eyes and its width.
     pub(crate) fn found(faces: &[(f32, f32, f32)]) -> Detected {
@@ -551,16 +577,26 @@ pub(crate) mod tests {
         })
     }
 
+    /// A distance as a fraction of a fitted 6000x4000 photo.
+    const fn over_landscape(x: f32, y: f32) -> Distance {
+        Distance {
+            pixels: Vector::new(x * 900.0, y * 600.0),
+            fitted: iced::Size::new(900.0, 600.0),
+        }
+    }
+
+    /// A drag by a fraction of a 6000x4000 photo at the scale that `Z` gives.
     pub(crate) fn drag(x: f32, y: f32) -> Event {
+        let scale = ViewState::zoomed().scale;
         Event::Panned {
-            movement: Vector::new(x, y),
+            movement: over_landscape(x * scale, y * scale),
         }
     }
 
     pub(crate) const fn wheel(direction: Direction) -> Event {
         Event::Zoomed {
             direction,
-            cursor: Vector::ZERO,
+            cursor: over_landscape(0.0, 0.0),
         }
     }
 
@@ -776,7 +812,7 @@ pub(crate) mod tests {
         let mut pane = zoomed_on(&found(&[(0.3, 0.4, 0.1)]));
         pane.apply(Event::Zoomed {
             direction: Direction::In,
-            cursor: Vector::new(0.4, 0.0),
+            cursor: over_landscape(0.4, 0.0),
         });
         // The cursor is over 0.3 + 0.4 / 4, and stays there at 5.
         assert_view(&pane, 5.0, 0.32, 0.4);
@@ -912,6 +948,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_select_that_loads_at_last_gives_its_person_to_the_candidate() {
+        let (select, candidate) = (found(&[FRIEND]), found(&[PERSON, FRIEND, (0.9, 0.8, 0.05)]));
+        let unreadable = Pair {
+            select: super::Select::Unreadable,
+            ..pair(None, Some(&candidate))
+        };
+        let readable = pair(Some(&select), Some(&candidate));
+
+        let mut panes = both_zoomed(unreadable);
+        assert_view(&panes.candidate, 4.0, 0.3, 0.4);
+        let mut chosen = panes.clone();
+        panes.settle(readable);
+        assert_view(&panes.candidate, 4.0, 0.6, 0.4);
+
+        for _ in 0..2 {
+            chosen.next_face(Candidate, unreadable);
+        }
+        chosen.settle(readable);
+        assert_view(&chosen.candidate, 4.0, 0.9, 0.8);
+    }
+
+    #[test]
     fn a_free_view_becomes_the_same_person_in_both_panes() {
         let (select, candidate) = (two_faces(0.0), two_faces(0.02));
         let photos = pair(Some(&select), Some(&candidate));
@@ -973,6 +1031,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_drag_over_a_lost_portrait_is_as_long_in_the_other_photo() {
+        let (select, none) = (two_faces(0.0), found_in((4000, 6000), &[]));
+        let mut panes = both_zoomed(pair(Some(&select), Some(&none)));
+        panes.apply(
+            Candidate,
+            Event::Panned {
+                movement: Distance {
+                    pixels: Vector::new(240.0, 0.0),
+                    fitted: iced::Size::new(400.0, 600.0),
+                },
+            },
+        );
+        assert_view(&panes.candidate, 4.0, 0.65, 0.5);
+        assert_view(&panes.select, 4.0, 0.4, 0.4);
+    }
+
+    #[test]
     fn the_next_face_of_the_candidate_changes_that_pane_only() {
         let (select, candidate) = (two_faces(0.0), two_faces(0.02));
         let photos = pair(Some(&select), Some(&candidate));
@@ -1006,7 +1081,7 @@ pub(crate) mod tests {
         let photos = pair(Some(&select), Some(&candidate));
         let mut panes = both_zoomed(photos);
         panes.next_face(Candidate, photos);
-        panes.promote(pair(Some(&candidate), Some(&next)));
+        panes.promote(photos.gap, pair(Some(&candidate), Some(&next)));
         assert_view(&panes.select, 4.0, 0.62, 0.4);
         assert_view(&panes.candidate, 4.0, 0.64, 0.4);
     }
@@ -1018,10 +1093,24 @@ pub(crate) mod tests {
         let mut panes = both_zoomed(photos);
         panes.next_face(Select, photos);
         panes.change_candidate(pair(Some(&select), None));
-        panes.promote(pair(None, None));
+        panes.promote(photos.gap, pair(None, None));
         panes.settle(pair(Some(&candidate), Some(&next)));
         assert_view(&panes.select, 4.0, 0.62, 0.4);
         assert_view(&panes.candidate, 4.0, 0.64, 0.4);
+    }
+
+    #[test]
+    fn a_candidate_promoted_early_shows_its_nearest_face_after_a_longer_gap() {
+        let (select, candidate) = (two_faces(0.0), found(&[STRANGER]));
+        let longer = Pair {
+            gap: Gap::Longer,
+            ..pair(Some(&select), None)
+        };
+        let mut panes = both_zoomed(pair(Some(&select), Some(&select)));
+        panes.change_candidate(longer);
+        panes.promote(longer.gap, pair(None, None));
+        panes.settle(pair(Some(&candidate), None));
+        assert_view(&panes.select, 4.0, 0.9, 0.8);
     }
 
     #[test]
@@ -1029,7 +1118,7 @@ pub(crate) mod tests {
         let (select, candidate, next) = (two_faces(0.0), found(&[STRANGER]), found(&[STRANGER]));
         let mut panes = both_zoomed(pair(Some(&select), Some(&candidate)));
         assert_eq!(panes.candidate.lost(), Some(Lost::NotFound));
-        panes.promote(pair(Some(&candidate), Some(&next)));
+        panes.promote(Gap::QuickSuccession, pair(Some(&candidate), Some(&next)));
         assert_view(&panes.select, 4.0, 0.9, 0.8);
         assert_view(&panes.candidate, 4.0, 0.9, 0.8);
     }

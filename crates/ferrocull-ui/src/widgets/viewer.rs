@@ -84,10 +84,13 @@ impl ViewState {
                     return Self::new();
                 }
                 // The point under the cursor is `center + cursor / scale`.
-                zoomed.centered(self.center + cursor * (1.0 / self.scale - 1.0 / scale))
+                let closer = 1.0 / self.scale - 1.0 / scale;
+                zoomed.centered(self.center + cursor.in_photos() * closer)
             }
             Event::Panned { .. } if self.is_fitted() => self,
-            Event::Panned { movement } => self.centered(self.center + movement),
+            Event::Panned { movement } => {
+                self.centered(self.center + movement.in_photos() * (1.0 / self.scale))
+            }
         }
     }
 
@@ -104,19 +107,62 @@ pub enum Direction {
     Out,
 }
 
+/// A distance on screen, over a photo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Distance {
+    pub pixels: Vector,
+    /// The size of the photo when fitted, never zero.
+    pub fitted: Size,
+}
+
+impl Distance {
+    /// As a fraction of the fitted photo.
+    fn in_photos(self) -> Vector {
+        Vector::new(
+            self.pixels.x / self.fitted.width,
+            self.pixels.y / self.fitted.height,
+        )
+    }
+
+    /// The same distance over a photo with these sides, the longer one being 1.
+    fn over(self, (width, height): (f32, f32)) -> Self {
+        let longer = self.fitted.width.max(self.fitted.height);
+        Self {
+            fitted: Size::new(width * longer, height * longer),
+            ..self
+        }
+    }
+}
+
 /// What the user did in the viewer. iced hands a widget every waiting event
-/// before the first message is handled, so an event tells the movement and never
-/// a new state, which would be computed from an old one.
+/// before the first message is handled, so an event tells the movement on screen
+/// and never a new state or a scale, which would come from an old one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     /// One step of the wheel, with the cursor's offset from the centre of the
-    /// area as a fraction of the fitted photo.
+    /// area.
     Zoomed {
         direction: Direction,
-        cursor: Vector,
+        cursor: Distance,
     },
-    /// A drag moved the centre by this fraction of the photo.
-    Panned { movement: Vector },
+    /// A drag moved the centre by this much.
+    Panned { movement: Distance },
+}
+
+impl Event {
+    /// The same gesture over a photo with these sides, the longer one being 1.
+    #[must_use]
+    pub fn over(self, sides: (f32, f32)) -> Self {
+        match self {
+            Self::Zoomed { direction, cursor } => Self::Zoomed {
+                direction,
+                cursor: cursor.over(sides),
+            },
+            Self::Panned { movement } => Self::Panned {
+                movement: movement.over(sides),
+            },
+        }
+    }
 }
 
 /// Internal drag tracking state (not zoom/pan position).
@@ -293,7 +339,7 @@ where
                 };
                 let fitted = self.photo_size(renderer, area.size(), ViewState::FITTED);
                 if let Some(direction) = direction
-                    && let Some(from_center) = fraction_of(fitted, cursor_position - area.center())
+                    && let Some(from_center) = distance(fitted, cursor_position - area.center())
                 {
                     shell.publish((self.on_change)(Event::Zoomed {
                         direction,
@@ -319,8 +365,8 @@ where
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 if let Some(last) = drag_state.last_cursor {
                     drag_state.last_cursor = Some(*position);
-                    let size = self.photo_size(renderer, area.size(), self.view_state.scale);
-                    if let Some(movement) = fraction_of(size, last - *position) {
+                    let fitted = self.photo_size(renderer, area.size(), ViewState::FITTED);
+                    if let Some(movement) = distance(fitted, last - *position) {
                         shell.publish((self.on_change)(Event::Panned { movement }));
                     }
                     shell.request_redraw();
@@ -396,11 +442,10 @@ fn fitted_area(bounds: Rectangle, safe_area: Padding) -> Rectangle {
     }
 }
 
-/// `distance` as a fraction of a photo drawn at `size`. A window too small for
-/// the photo draws nothing to measure against.
-fn fraction_of(size: Size, distance: Vector) -> Option<Vector> {
-    (size.width > 0.0 && size.height > 0.0)
-        .then(|| Vector::new(distance.x / size.width, distance.y / size.height))
+/// `pixels` over a photo that is `fitted` at this size. A window too small for the
+/// photo draws nothing to measure against.
+fn distance(fitted: Size, pixels: Vector) -> Option<Distance> {
+    (fitted.width > 0.0 && fitted.height > 0.0).then_some(Distance { pixels, fitted })
 }
 
 impl<'a, Message, Theme, Renderer, Handle> From<Viewer<'a, Handle, Message>>
@@ -419,7 +464,7 @@ where
 mod tests {
     use iced::{Color, Length::Fill, Point, Size, Vector, advanced::image::FilterMethod, mouse};
 
-    use super::{Direction, Event, ViewState, Viewer};
+    use super::{Direction, Distance, Event, ViewState, Viewer};
     use crate::headless;
 
     const RED: [u8; 4] = [255, 0, 0, 255];
@@ -448,6 +493,14 @@ mod tests {
             .height(Fill)
     }
 
+    /// A distance over a square photo, as a fraction of it when fitted.
+    const fn over_square(x: f32, y: f32) -> Distance {
+        Distance {
+            pixels: Vector::new(x, y),
+            fitted: Size::new(1.0, 1.0),
+        }
+    }
+
     fn assert_near(actual: Point, expected: Point) {
         assert!(
             actual.distance(expected) < 1e-4,
@@ -463,7 +516,10 @@ mod tests {
     #[test]
     fn a_wheel_step_keeps_the_point_under_the_cursor() {
         let cursor = Vector::new(0.25, 0.0);
-        let step = |direction| Event::Zoomed { direction, cursor };
+        let step = |direction| Event::Zoomed {
+            direction,
+            cursor: over_square(0.25, 0.0),
+        };
         let zoomed_in = ViewState::new().after(step(Direction::In));
         assert_eq!(zoomed_in.scale, 1.25);
         assert_near(zoomed_in.center, Point::new(0.55, 0.5));
@@ -476,7 +532,7 @@ mod tests {
     fn the_wheel_stops_at_the_largest_zoom() {
         let step = Event::Zoomed {
             direction: Direction::In,
-            cursor: Vector::ZERO,
+            cursor: over_square(0.0, 0.0),
         };
         assert_eq!(zoomed(7.0, 0.5, 0.5).after(step).scale, 8.0);
     }
@@ -484,7 +540,7 @@ mod tests {
     #[test]
     fn the_centre_stays_on_the_photo() {
         let pan = Event::Panned {
-            movement: Vector::new(0.2, 0.0),
+            movement: over_square(0.8, 0.0),
         };
         assert_eq!(zoomed(4.0, 0.95, 0.5).after(pan), zoomed(4.0, 1.0, 0.5));
         assert_eq!(ViewState::new().after(pan), ViewState::new());
@@ -506,6 +562,32 @@ mod tests {
         let state = events.into_iter().fold(ViewState::new(), ViewState::after);
         assert_eq!(state.scale, 1.5625);
         assert_near(under(state, Vector::new(0.25, 0.0)), Point::new(0.75, 0.5));
+    }
+
+    /// Both reach the widget before the app handles the first message.
+    #[test]
+    fn a_drag_handled_with_a_wheel_step_moves_the_photo_with_the_cursor() {
+        let middle = Point::new(450.0, 300.0);
+        let events = headless::feed(
+            &headless::renderer(),
+            viewer(&photo(90, 60, (0, 0)), zoomed(4.0, 0.5, 0.5)),
+            Size::new(900.0, 600.0),
+            [
+                mouse::Event::CursorMoved { position: middle },
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+                },
+                mouse::Event::CursorMoved {
+                    position: Point::new(360.0, 300.0),
+                },
+            ],
+        );
+        let state = events
+            .into_iter()
+            .fold(zoomed(4.0, 0.5, 0.5), ViewState::after);
+        // 90 pixels of a photo 4500 pixels wide.
+        assert_near(state.center, Point::new(0.52, 0.5));
     }
 
     #[test]

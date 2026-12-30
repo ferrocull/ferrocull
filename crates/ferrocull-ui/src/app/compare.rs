@@ -79,9 +79,15 @@ impl Ferrocull {
     }
 
     fn set_candidate(&mut self, index: usize) {
-        if let ViewMode::Compare(ref mut cmp) = self.view_mode {
-            cmp.candidate_index = index;
+        let ViewMode::Compare(ref mut cmp) = self.view_mode else {
+            return;
+        };
+        // A rating of the select moves on to the photo after it, which can be the
+        // candidate already.
+        if cmp.candidate_index == index {
+            return;
         }
+        cmp.candidate_index = index;
         self.zoom_compare(|zoom, _, photos| zoom.change_candidate(photos));
     }
 
@@ -129,10 +135,14 @@ impl Ferrocull {
 
     /// Promote candidate to select, find new candidate.
     fn promote_candidate(&mut self) {
-        let candidate = match self.view_mode {
-            ViewMode::Compare(ref cmp) => cmp.candidate_index,
+        let (select, candidate) = match self.view_mode {
+            ViewMode::Compare(ref cmp) => (cmp.select_index, cmp.candidate_index),
             _ => return,
         };
+        let gap = self
+            .faces
+            .of_pair(self.media.item(select), self.media.item(candidate))
+            .gap;
         let new_candidate = self.adjacent_index(candidate, true).unwrap_or(candidate);
 
         if let ViewMode::Compare(ref mut cmp) = self.view_mode {
@@ -140,7 +150,7 @@ impl Ferrocull {
             cmp.candidate_index = new_candidate;
             cmp.active_pane = compare::Pane::Select;
         }
-        self.zoom_compare(|zoom, _, photos| zoom.promote(photos));
+        self.zoom_compare(|zoom, _, photos| zoom.promote(gap, photos));
     }
 
     /// Navigate the candidate pane (select stays as reference).
