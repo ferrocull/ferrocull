@@ -65,9 +65,6 @@ fn photograph<Message: 'static>(
         |handle| {
             Viewer::new(handle.clone(), view_state, on_change)
                 .safe_area(safe)
-                .min_scale(1.0)
-                .max_scale(8.0)
-                .scale_step(0.25)
                 .width(Fill)
                 .height(Fill)
                 .into()

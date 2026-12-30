@@ -66,16 +66,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: preview::Message) -> Task<Messa
         }
         preview::Message::ViewStateChanged(event) => {
             if let ViewMode::Preview(ref mut p) = state.view_mode {
-                use crate::widgets::Event;
-                match event {
-                    Event::Zoomed { scale, offset } => {
-                        p.view_state.scale = scale;
-                        p.view_state.offset = offset;
-                    }
-                    Event::Panned { offset } => {
-                        p.view_state.offset = offset;
-                    }
-                }
+                p.view_state = p.view_state.after(event);
             }
         }
         preview::Message::ResetZoom => {

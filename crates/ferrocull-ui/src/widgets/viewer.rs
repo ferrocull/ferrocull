@@ -20,22 +20,29 @@ use iced::{
 };
 
 /// Zoom/pan state owned by `Ferrocull`, passed into the widget.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewState {
+    /// Size relative to the fitted photo.
     pub scale: f32,
-    pub offset: Vector,
+    /// The point of the photo at the centre of its area, each axis from 0 to 1.
+    /// It holds whatever the size of the area, which only the widget knows.
+    pub center: Point,
 }
 
 impl Default for ViewState {
     fn default() -> Self {
         Self {
-            scale: 1.0,
-            offset: Vector::default(),
+            scale: Self::FITTED,
+            center: Point::new(0.5, 0.5),
         }
     }
 }
 
 impl ViewState {
+    const FITTED: f32 = 1.0;
+    const MAX_ZOOM: f32 = 8.0;
+    /// What one step of the wheel multiplies or divides the scale by.
+    const WHEEL_STEP: f32 = 1.25;
     /// Zoom level for Z key toggle (400%).
     const TOGGLE_ZOOM: f32 = 4.0;
 
@@ -46,28 +53,75 @@ impl ViewState {
 
     /// Toggle between fit-to-screen and zoomed in (Z key behavior).
     pub fn toggle_zoom(&mut self) {
-        if (self.scale - 1.0).abs() < 0.01 {
+        if self.is_fitted() {
             self.scale = Self::TOGGLE_ZOOM;
         } else {
             *self = Self::new();
         }
     }
+
+    /// The state after `event`. A fitted photo is always centred.
+    #[must_use]
+    pub fn after(self, event: Event) -> Self {
+        match event {
+            Event::Zoomed { direction, cursor } => {
+                let scale = match direction {
+                    Direction::In => (self.scale * Self::WHEEL_STEP).min(Self::MAX_ZOOM),
+                    Direction::Out => (self.scale / Self::WHEEL_STEP).max(Self::FITTED),
+                };
+                let zoomed = Self { scale, ..self };
+                if zoomed.is_fitted() {
+                    return Self::new();
+                }
+                // The point under the cursor is `center + cursor / scale`.
+                zoomed.moved(cursor * (1.0 / self.scale - 1.0 / scale))
+            }
+            Event::Panned { .. } if self.is_fitted() => self,
+            Event::Panned { movement } => self.moved(movement),
+        }
+    }
+
+    fn is_fitted(self) -> bool {
+        self.scale <= Self::FITTED
+    }
+
+    /// The centre moved by a fraction of the photo, and kept on the photo.
+    fn moved(self, movement: Vector) -> Self {
+        let center = self.center + movement;
+        Self {
+            center: Point::new(center.x.clamp(0.0, 1.0), center.y.clamp(0.0, 1.0)),
+            ..self
+        }
+    }
 }
 
-/// Events emitted when user interacts with the viewer.
-#[derive(Debug, Clone, Copy)]
+/// Which way the wheel turned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    In,
+    Out,
+}
+
+/// What the user did in the viewer. iced hands a widget every waiting event
+/// before the first message is handled, so an event tells the movement and never
+/// a new state, which would be computed from an old one.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
-    /// User zoomed (wheel scroll). Contains new scale and offset.
-    Zoomed { scale: f32, offset: Vector },
-    /// User panned (drag). Contains new offset.
-    Panned { offset: Vector },
+    /// One step of the wheel, with the cursor's offset from the centre of the
+    /// area as a fraction of the fitted photo.
+    Zoomed {
+        direction: Direction,
+        cursor: Vector,
+    },
+    /// A drag moved the centre by this fraction of the photo.
+    Panned { movement: Vector },
 }
 
 /// Internal drag tracking state (not zoom/pan position).
 #[derive(Debug, Clone, Copy, Default)]
 struct DragState {
-    starting_offset: Vector,
-    cursor_grabbed_at: Option<Point>,
+    /// Where the cursor was at the last event of the drag in progress.
+    last_cursor: Option<Point>,
 }
 
 /// A controlled viewer widget that emits events for zoom/pan changes.
@@ -81,9 +135,6 @@ pub struct Viewer<'a, Handle, Message> {
     safe_area: Padding,
     width: Length,
     height: Length,
-    min_scale: f32,
-    max_scale: f32,
-    scale_step: f32,
     filter_method: FilterMethod,
     content_fit: ContentFit,
 }
@@ -100,9 +151,6 @@ impl<'a, Handle, Message> Viewer<'a, Handle, Message> {
             safe_area: Padding::ZERO,
             width: Length::Shrink,
             height: Length::Shrink,
-            min_scale: 0.25,
-            max_scale: 10.0,
-            scale_step: 0.10,
             filter_method: FilterMethod::default(),
             content_fit: ContentFit::default(),
         }
@@ -139,23 +187,23 @@ impl<'a, Handle, Message> Viewer<'a, Handle, Message> {
         self.height = height.into();
         self
     }
+}
 
-    #[must_use]
-    pub const fn max_scale(mut self, max_scale: f32) -> Self {
-        self.max_scale = max_scale;
-        self
-    }
-
-    #[must_use]
-    pub const fn min_scale(mut self, min_scale: f32) -> Self {
-        self.min_scale = min_scale;
-        self
-    }
-
-    #[must_use]
-    pub const fn scale_step(mut self, scale_step: f32) -> Self {
-        self.scale_step = scale_step;
-        self
+impl<Handle, Message> Viewer<'_, Handle, Message> {
+    /// The size the photo takes in `area` at `scale`.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "image dimensions are typically well within f32 precision"
+    )]
+    fn photo_size<Renderer>(&self, renderer: &Renderer, area: Size, scale: f32) -> Size
+    where
+        Renderer: image::Renderer<Handle = Handle>,
+    {
+        let size = renderer.measure_image(&self.handle).unwrap_or_default();
+        let fitted = self
+            .content_fit
+            .fit(Size::new(size.width as f32, size.height as f32), area);
+        Size::new(fitted.width * scale, fitted.height * scale)
     }
 }
 
@@ -234,47 +282,20 @@ where
                     mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
                 };
 
-                let previous_scale = self.view_state.scale;
-
-                if (y < 0.0 && previous_scale > self.min_scale)
-                    || (y > 0.0 && previous_scale < self.max_scale)
+                let direction = if y > 0.0 {
+                    Some(Direction::In)
+                } else if y < 0.0 {
+                    Some(Direction::Out)
+                } else {
+                    None
+                };
+                let fitted = self.photo_size(renderer, area.size(), 1.0);
+                if let Some(direction) = direction
+                    && let Some(from_center) = fraction_of(fitted, cursor_position - area.center())
                 {
-                    let new_scale = (if y > 0.0 {
-                        previous_scale * (1.0 + self.scale_step)
-                    } else {
-                        previous_scale / (1.0 + self.scale_step)
-                    })
-                    .clamp(self.min_scale, self.max_scale);
-
-                    let scaled_size = scaled_image_size(
-                        renderer,
-                        &self.handle,
-                        new_scale,
-                        area.size(),
-                        self.content_fit,
-                    );
-
-                    let factor = new_scale / previous_scale - 1.0;
-                    let cursor_to_center = cursor_position - area.center();
-                    let adjustment = cursor_to_center * factor + self.view_state.offset * factor;
-
-                    let new_offset = Vector::new(
-                        if scaled_size.width > area.width {
-                            self.view_state.offset.x + adjustment.x
-                        } else {
-                            0.0
-                        },
-                        if scaled_size.height > area.height {
-                            self.view_state.offset.y + adjustment.y
-                        } else {
-                            0.0
-                        },
-                    );
-                    let new_offset = clamped_offset(new_offset, area, scaled_size);
-
                     shell.publish((self.on_change)(Event::Zoomed {
-                        scale: new_scale,
-                        offset: new_offset,
+                        direction,
+                        cursor: from_center,
                     }));
                 }
 
@@ -286,45 +307,20 @@ where
                     return;
                 };
 
-                drag_state.cursor_grabbed_at = Some(cursor_position);
-                drag_state.starting_offset = self.view_state.offset;
+                drag_state.last_cursor = Some(cursor_position);
 
                 shell.capture_event();
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                drag_state.cursor_grabbed_at = None;
+                drag_state.last_cursor = None;
             }
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                if let Some(origin) = drag_state.cursor_grabbed_at {
-                    let scaled_size = scaled_image_size(
-                        renderer,
-                        &self.handle,
-                        self.view_state.scale,
-                        area.size(),
-                        self.content_fit,
-                    );
-
-                    let hidden_width = (scaled_size.width - area.width / 2.0).max(0.0).round();
-                    let hidden_height = (scaled_size.height - area.height / 2.0).max(0.0).round();
-
-                    let delta = *position - origin;
-
-                    let x = if area.width < scaled_size.width {
-                        (drag_state.starting_offset.x - delta.x).clamp(-hidden_width, hidden_width)
-                    } else {
-                        0.0
-                    };
-
-                    let y = if area.height < scaled_size.height {
-                        (drag_state.starting_offset.y - delta.y)
-                            .clamp(-hidden_height, hidden_height)
-                    } else {
-                        0.0
-                    };
-
-                    let new_offset = Vector::new(x, y);
-
-                    shell.publish((self.on_change)(Event::Panned { offset: new_offset }));
+                if let Some(last) = drag_state.last_cursor {
+                    drag_state.last_cursor = Some(*position);
+                    let size = self.photo_size(renderer, area.size(), self.view_state.scale);
+                    if let Some(movement) = fraction_of(size, last - *position) {
+                        shell.publish((self.on_change)(Event::Panned { movement }));
+                    }
                     shell.request_redraw();
                     shell.capture_event();
                 }
@@ -345,7 +341,7 @@ where
         let bounds = layout.bounds();
         let is_mouse_over = cursor.is_over(bounds);
 
-        if drag_state.cursor_grabbed_at.is_some() {
+        if drag_state.last_cursor.is_some() {
             mouse::Interaction::Grabbing
         } else if is_mouse_over {
             mouse::Interaction::Grab
@@ -367,50 +363,24 @@ where
         let bounds = layout.bounds();
         let area = fitted_area(bounds, self.safe_area);
 
-        let final_size = scaled_image_size(
-            renderer,
-            &self.handle,
-            self.view_state.scale,
-            area.size(),
-            self.content_fit,
-        );
+        let ViewState { scale, center } = self.view_state;
+        let size = self.photo_size(renderer, area.size(), scale);
+        let top_left = area.center() - Vector::new(center.x * size.width, center.y * size.height);
 
-        let translation = {
-            let diff_w = area.width - final_size.width;
-            let diff_h = area.height - final_size.height;
-
-            let image_top_left = match self.content_fit {
-                ContentFit::None => Vector::new(diff_w.max(0.0) / 2.0, diff_h.max(0.0) / 2.0),
-                _ => Vector::new(diff_w / 2.0, diff_h / 2.0),
-            };
-
-            image_top_left - clamped_offset(self.view_state.offset, area, final_size)
-        };
-
-        let drawing_bounds = Rectangle::new(area.position(), final_size);
-
-        #[expect(
-            clippy::shadow_unrelated,
-            reason = "standard iced render closure pattern"
-        )]
-        let render = |renderer: &mut Renderer| {
-            renderer.with_translation(translation, |renderer| {
-                renderer.draw_image(
-                    Image {
-                        handle: self.handle.clone(),
-                        border_radius: border::Radius::default(),
-                        filter_method: self.filter_method,
-                        rotation: Radians(0.0),
-                        opacity: 1.0,
-                        snap: true,
-                    },
-                    drawing_bounds,
-                    *viewport - translation,
-                );
-            });
-        };
-
-        renderer.with_layer(bounds, render);
+        renderer.with_layer(bounds, |renderer| {
+            renderer.draw_image(
+                Image {
+                    handle: self.handle.clone(),
+                    border_radius: border::Radius::default(),
+                    filter_method: self.filter_method,
+                    rotation: Radians(0.0),
+                    opacity: 1.0,
+                    snap: true,
+                },
+                Rectangle::new(top_left, size),
+                *viewport,
+            );
+        });
     }
 }
 
@@ -424,37 +394,11 @@ fn fitted_area(bounds: Rectangle, safe_area: Padding) -> Rectangle {
     }
 }
 
-/// Clamp offset to valid bounds.
-fn clamped_offset(offset: Vector, bounds: Rectangle, image_size: Size) -> Vector {
-    let hidden_width = (image_size.width - bounds.width / 2.0).max(0.0).round();
-    let hidden_height = (image_size.height - bounds.height / 2.0).max(0.0).round();
-
-    Vector::new(
-        offset.x.clamp(-hidden_width, hidden_width),
-        offset.y.clamp(-hidden_height, hidden_height),
-    )
-}
-
-/// Compute scaled image size given current scale.
-fn scaled_image_size<Renderer>(
-    renderer: &Renderer,
-    handle: &<Renderer as image::Renderer>::Handle,
-    scale: f32,
-    bounds: Size,
-    content_fit: ContentFit,
-) -> Size
-where
-    Renderer: image::Renderer,
-{
-    let size = renderer.measure_image(handle).unwrap_or_default();
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "image dimensions are typically well within f32 precision"
-    )]
-    let image_size = Size::new(size.width as f32, size.height as f32);
-    let adjusted_fit = content_fit.fit(image_size, bounds);
-
-    Size::new(adjusted_fit.width * scale, adjusted_fit.height * scale)
+/// `distance` as a fraction of a photo drawn at `size`. A window too small for
+/// the photo draws nothing to measure against.
+fn fraction_of(size: Size, distance: Vector) -> Option<Vector> {
+    (size.width > 0.0 && size.height > 0.0)
+        .then(|| Vector::new(distance.x / size.width, distance.y / size.height))
 }
 
 impl<'a, Message, Theme, Renderer, Handle> From<Viewer<'a, Handle, Message>>
@@ -466,5 +410,156 @@ where
 {
     fn from(viewer: Viewer<'a, Handle, Message>) -> Self {
         Self::new(viewer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::{Color, Length::Fill, Point, Size, Vector, advanced::image::FilterMethod, mouse};
+
+    use super::{Direction, Event, ViewState, Viewer};
+    use crate::headless;
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+
+    fn zoomed(scale: f32, x: f32, y: f32) -> ViewState {
+        ViewState {
+            scale,
+            center: Point::new(x, y),
+        }
+    }
+
+    /// A blue photo with one red pixel at `red`.
+    fn photo(width: u32, height: u32, red: (u32, u32)) -> iced::widget::image::Handle {
+        let mut pixels = [0, 0, 255, 255].repeat((width * height) as usize);
+        let start = ((red.1 * width + red.0) * 4) as usize;
+        pixels[start..start + 4].copy_from_slice(&RED);
+        iced::widget::image::Handle::from_rgba(width, height, pixels)
+    }
+
+    fn viewer(
+        handle: &iced::widget::image::Handle,
+        state: ViewState,
+    ) -> Viewer<'static, iced::widget::image::Handle, Event> {
+        Viewer::new(handle.clone(), state, |event| event)
+            .width(Fill)
+            .height(Fill)
+    }
+
+    fn assert_near(actual: Point, expected: Point) {
+        assert!(
+            actual.distance(expected) < 1e-4,
+            "{actual:?} is not {expected:?}"
+        );
+    }
+
+    /// The photo point `cursor` away from the centre of the area.
+    fn under(state: ViewState, cursor: Vector) -> Point {
+        state.center + cursor * (1.0 / state.scale)
+    }
+
+    #[test]
+    fn a_wheel_step_keeps_the_point_under_the_cursor() {
+        let cursor = Vector::new(0.25, 0.0);
+        let step = |direction| Event::Zoomed { direction, cursor };
+        let zoomed_in = ViewState::new().after(step(Direction::In));
+        assert_eq!(zoomed_in.scale, 1.25);
+        assert_near(zoomed_in.center, Point::new(0.55, 0.5));
+        assert_near(under(zoomed_in, cursor), Point::new(0.75, 0.5));
+
+        assert_eq!(zoomed_in.after(step(Direction::Out)), ViewState::new());
+    }
+
+    #[test]
+    fn the_wheel_stops_at_the_largest_zoom() {
+        let step = Event::Zoomed {
+            direction: Direction::In,
+            cursor: Vector::ZERO,
+        };
+        assert_eq!(zoomed(7.0, 0.5, 0.5).after(step).scale, 8.0);
+    }
+
+    #[test]
+    fn the_centre_stays_on_the_photo() {
+        let pan = Event::Panned {
+            movement: Vector::new(0.2, 0.0),
+        };
+        assert_eq!(zoomed(4.0, 0.95, 0.5).after(pan), zoomed(4.0, 1.0, 0.5));
+        assert_eq!(ViewState::new().after(pan), ViewState::new());
+    }
+
+    /// Both steps reach the widget before the app handles the first message.
+    #[test]
+    fn two_wheel_steps_handled_together_keep_the_point_under_the_cursor() {
+        let cursor = Point::new(675.0, 300.0);
+        let wheel = mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+        };
+        let events = headless::feed(
+            &headless::renderer(),
+            viewer(&photo(90, 60, (0, 0)), ViewState::new()),
+            Size::new(900.0, 600.0),
+            [mouse::Event::CursorMoved { position: cursor }, wheel, wheel],
+        );
+        let state = events.into_iter().fold(ViewState::new(), ViewState::after);
+        assert_eq!(state.scale, 1.5625);
+        assert_near(under(state, Vector::new(0.25, 0.0)), Point::new(0.75, 0.5));
+    }
+
+    #[test]
+    fn a_drag_publishes_every_movement_once() {
+        let at = |x| mouse::Event::CursorMoved {
+            position: Point::new(x, 300.0),
+        };
+        let events = headless::feed(
+            &headless::renderer(),
+            viewer(&photo(90, 60, (0, 0)), zoomed(4.0, 0.5, 0.5)),
+            Size::new(900.0, 600.0),
+            [
+                at(800.0),
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                at(700.0),
+                at(440.0),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+                at(100.0),
+            ],
+        );
+        assert_eq!(events.len(), 2);
+        let state = events
+            .into_iter()
+            .fold(zoomed(4.0, 0.5, 0.5), ViewState::after);
+        assert_near(state.center, Point::new(0.6, 0.5));
+    }
+
+    /// The colour of the pixel at `at` of an area of `size`. The software renderer
+    /// places an image on a multiple of its scale, so the centres in these tests
+    /// are points of the red pixel that put the photo on one.
+    fn drawn(
+        handle: &iced::widget::image::Handle,
+        state: ViewState,
+        size: Size,
+        at: (usize, usize),
+    ) -> [u8; 4] {
+        let mut renderer = headless::renderer();
+        let viewer = viewer(handle, state).filter_method(FilterMethod::Nearest);
+        headless::pixels(&mut renderer, viewer, size, Color::BLACK)(at.0, at.1)
+    }
+
+    #[test]
+    fn the_centre_is_drawn_in_the_middle_of_the_area() {
+        let size = Size::new(300.0, 200.0);
+        let handle = photo(30, 20, (6, 5));
+        let on_red = zoomed(4.0, 6.75 / 30.0, 5.5 / 20.0);
+        assert_eq!(drawn(&handle, on_red, size, (150, 100)), RED);
+        assert_eq!(drawn(&handle, ViewState::new(), size, (65, 55)), RED);
+    }
+
+    /// In a wide, low area a zoomed portrait is still narrower than the area.
+    #[test]
+    fn any_point_of_a_portrait_reaches_the_middle_of_a_low_area() {
+        let handle = photo(10, 15, (2, 7));
+        let on_red = zoomed(4.0, 2.74 / 10.0, 7.88 / 15.0);
+        let size = Size::new(600.0, 60.0);
+        assert_eq!(drawn(&handle, on_red, size, (300, 30)), RED);
     }
 }

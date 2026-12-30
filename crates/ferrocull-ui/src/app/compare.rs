@@ -59,20 +59,11 @@ pub(super) fn update(state: &mut Ferrocull, msg: compare::Message) -> Task<Messa
         }
         compare::Message::ViewStateChanged(pane, event) => {
             if let ViewMode::Compare(ref mut cmp) = state.view_mode {
-                use crate::widgets::Event;
                 let target = match pane {
                     compare::Pane::Select => &mut cmp.select_view_state,
                     compare::Pane::Candidate => &mut cmp.candidate_view_state,
                 };
-                match event {
-                    Event::Zoomed { scale, offset } => {
-                        target.scale = scale;
-                        target.offset = offset;
-                    }
-                    Event::Panned { offset } => {
-                        target.offset = offset;
-                    }
-                }
+                *target = target.after(event);
 
                 if cmp.sync_zoom {
                     let synced = *target;
