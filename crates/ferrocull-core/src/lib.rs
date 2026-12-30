@@ -6,6 +6,7 @@
 pub(crate) mod bounded_read;
 pub mod cache;
 pub(crate) mod copy;
+pub mod faces;
 pub(crate) mod file_window;
 pub mod fingerprint;
 pub(crate) mod history;
