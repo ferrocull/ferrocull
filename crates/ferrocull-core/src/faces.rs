@@ -633,6 +633,39 @@ mod tests {
         assert_is_portrait(&rotated(&encoded(&stored.into(), ImageFormat::Jpeg)));
     }
 
+    /// Over the widest that the pass for small faces keeps.
+    #[test]
+    fn a_face_that_fills_the_photo_is_found() {
+        let portrait = image::load_from_memory(PORTRAIT).expect("decode fixture");
+        let head = portrait.crop_imm(184, 50, 240, 300).resize_exact(
+            1280,
+            1600,
+            imageops::FilterType::Triangle,
+        );
+        let found = detect(&encoded(&head, ImageFormat::Jpeg)).expect("detect faces");
+        let [Face { bounds, eyes }] = found.faces.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert!(bounds.width * 1280.0 > FINE.max_face_width, "{bounds:?}");
+        assert!((eyes.x - (304.0 - 184.0) / 240.0).abs() < 0.05, "{eyes:?}");
+        assert!((eyes.y - (176.0 - 50.0) / 300.0).abs() < 0.05, "{eyes:?}");
+    }
+
+    /// Too small for the pass for large faces.
+    #[test]
+    fn a_small_face_is_found() {
+        let portrait = image::load_from_memory(PORTRAIT).expect("decode fixture");
+        let small = portrait.resize_exact(96, 120, imageops::FilterType::Triangle);
+        let mut photo = RgbImage::from_pixel(1600, 1600, Rgb([128; 3]));
+        imageops::replace(&mut photo, &small.into_rgb8(), 1000, 600);
+        let found = detect(&encoded(&photo.into(), ImageFormat::Jpeg)).expect("detect faces");
+        let [Face { eyes, .. }] = found.faces.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert!((eyes.x * 1600.0 - 1045.6).abs() < 8.0, "{eyes:?}");
+        assert!((eyes.y * 1600.0 - 626.4).abs() < 8.0, "{eyes:?}");
+    }
+
     #[test]
     fn the_face_is_found_in_a_png() {
         let portrait = image::load_from_memory(PORTRAIT).expect("decode fixture");
@@ -714,6 +747,8 @@ mod tests {
             ((0.16, 0.0, 0.05), None),
             ((0.0, 0.0, 0.09), Some(0)),
             ((0.0, 0.0, 0.11), None),
+            ((0.0, 0.0, 0.026), Some(0)),
+            ((0.0, 0.0, 0.024), None),
         ] {
             assert_eq!(
                 matched(&[(0.0, 0.0, 0.05)], &[candidate], Gap::QuickSuccession),
