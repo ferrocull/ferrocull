@@ -70,15 +70,6 @@ impl ViewState {
         }
     }
 
-    /// Toggle between fit-to-screen and zoomed in (Z key behavior).
-    pub fn toggle_zoom(&mut self) {
-        if self.is_fitted() {
-            self.scale = Self::TOGGLE_ZOOM;
-        } else {
-            *self = Self::new();
-        }
-    }
-
     /// The state after `event`. A fitted photo is always centred.
     #[must_use]
     pub fn after(self, event: Event) -> Self {

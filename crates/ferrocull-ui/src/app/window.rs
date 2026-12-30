@@ -392,7 +392,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
     let top = views::compare::top_bar(
         state.ordinal_position(cmp.select_index),
         state.media.visible_len(),
-        cmp.sync_zoom,
+        cmp.zoom.is_locked,
     );
     let info = |values: &_, differing| {
         let t = tokens();
@@ -420,10 +420,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
     };
 
     let select_pane = views::compare::image_pane(
-        state
-            .preview_cache
-            .get(&select_item.path)
-            .map(|loaded| (loaded.handle(), cmp.select_view_state)),
+        state.photograph(cmp.select_index, &cmp.zoom.select),
         active_pane == compare_msg::Pane::Select,
         "Select",
         select_item,
@@ -431,10 +428,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         select_info,
     );
     let candidate_pane = views::compare::image_pane(
-        state
-            .preview_cache
-            .get(&candidate_item.path)
-            .map(|loaded| (loaded.handle(), cmp.candidate_view_state)),
+        state.photograph(cmp.candidate_index, &cmp.zoom.candidate),
         active_pane == compare_msg::Pane::Candidate,
         "Candidate",
         candidate_item,

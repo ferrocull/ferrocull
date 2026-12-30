@@ -167,9 +167,7 @@ struct CompareState {
     /// Right/bottom pane -- the "challenger".
     candidate_index: usize,
     active_pane: compare_msg::Pane,
-    sync_zoom: bool,
-    select_view_state: crate::widgets::ViewState,
-    candidate_view_state: crate::widgets::ViewState,
+    zoom: zoom::Panes,
     layout: compare_msg::Layout,
 }
 
@@ -1137,6 +1135,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             }
             match result {
                 Ok(jpeg) => {
+                    state.faces.set_readable(&path);
                     let handle = iced::widget::image::Handle::from_bytes(jpeg);
                     let detect = state.detect_faces(Some((&path, &handle)));
                     let allocate = iced::widget::image::allocate(handle).map(move |alloc| {
@@ -1147,6 +1146,8 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                 Err(e) => {
                     tracing::warn!(path = %path.display(), "preview extraction failed: {e}");
                     state.preview_loading.remove(&path);
+                    state.faces.set_unreadable(path);
+                    state.settle_zoom();
                     Task::none()
                 }
             }
@@ -1162,6 +1163,8 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                 }
                 Err(e) => {
                     tracing::warn!(path = %path.display(), "preview GPU allocation failed: {e}");
+                    state.faces.set_unreadable(path);
+                    state.settle_zoom();
                 }
             }
             state.detect_faces(None)

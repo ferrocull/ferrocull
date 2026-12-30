@@ -3,7 +3,10 @@ use std::{collections::HashSet, path::PathBuf};
 use iced::Task;
 
 use super::{CompareState, Ferrocull, PreviewState, ViewMode};
-use crate::messages::{Message, compare};
+use crate::{
+    messages::{Message, compare},
+    zoom::{Pair, Panes},
+};
 
 pub(super) fn update(state: &mut Ferrocull, msg: compare::Message) -> Task<Message> {
     match msg {
@@ -28,17 +31,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: compare::Message) -> Task<Messa
             state.load_compare_previews()
         }
         compare::Message::ToggleSyncZoom => {
-            if let ViewMode::Compare(ref mut cmp) = state.view_mode {
-                cmp.sync_zoom = !cmp.sync_zoom;
-                if cmp.sync_zoom {
-                    let synced = match cmp.active_pane {
-                        compare::Pane::Select => cmp.select_view_state,
-                        compare::Pane::Candidate => cmp.candidate_view_state,
-                    };
-                    cmp.select_view_state = synced;
-                    cmp.candidate_view_state = synced;
-                }
-            }
+            state.zoom_compare(Panes::toggle_lock);
             Task::none()
         }
         compare::Message::ActivePaneChanged(pane) => {
@@ -52,44 +45,46 @@ pub(super) fn update(state: &mut Ferrocull, msg: compare::Message) -> Task<Messa
             state.load_compare_previews()
         }
         compare::Message::CandidateNavigateTo(idx) => {
-            if let ViewMode::Compare(ref mut cmp) = state.view_mode {
-                cmp.candidate_index = idx;
-            }
+            state.set_candidate(idx);
             state.load_compare_previews()
         }
         compare::Message::ViewStateChanged(pane, event) => {
             if let ViewMode::Compare(ref mut cmp) = state.view_mode {
-                let target = match pane {
-                    compare::Pane::Select => &mut cmp.select_view_state,
-                    compare::Pane::Candidate => &mut cmp.candidate_view_state,
-                };
-                *target = target.after(event);
-
-                if cmp.sync_zoom {
-                    let synced = *target;
-                    cmp.select_view_state = synced;
-                    cmp.candidate_view_state = synced;
-                }
+                cmp.zoom.apply(pane, event);
             }
             Task::none()
         }
-        compare::Message::ResetZoom => {
-            if let ViewMode::Compare(ref mut cmp) = state.view_mode {
-                match (cmp.sync_zoom, cmp.active_pane) {
-                    (true, _) => {
-                        cmp.select_view_state.toggle_zoom();
-                        cmp.candidate_view_state = cmp.select_view_state;
-                    }
-                    (false, compare::Pane::Select) => cmp.select_view_state.toggle_zoom(),
-                    (false, compare::Pane::Candidate) => cmp.candidate_view_state.toggle_zoom(),
-                }
-            }
+        compare::Message::ToggleZoom => {
+            state.zoom_compare(Panes::toggle);
+            state.detect_faces(None)
+        }
+        compare::Message::NextFace => {
+            state.zoom_compare(Panes::next_face);
             Task::none()
         }
     }
 }
 
 impl Ferrocull {
+    /// Change the zoom of both panes, given the active one and what is known of the
+    /// photos. Nothing outside compare mode.
+    pub(super) fn zoom_compare(&mut self, change: impl FnOnce(&mut Panes, compare::Pane, Pair)) {
+        if let ViewMode::Compare(ref mut cmp) = self.view_mode {
+            let photos = self.faces.of_pair(
+                self.media.item(cmp.select_index),
+                self.media.item(cmp.candidate_index),
+            );
+            change(&mut cmp.zoom, cmp.active_pane, photos);
+        }
+    }
+
+    fn set_candidate(&mut self, index: usize) {
+        if let ViewMode::Compare(ref mut cmp) = self.view_mode {
+            cmp.candidate_index = index;
+        }
+        self.zoom_compare(|zoom, _, photos| zoom.change_candidate(photos));
+    }
+
     /// Enter compare mode with the given layout.
     /// Uses current preview/focused index as select, next image as candidate.
     fn enter_compare_mode(&mut self, layout: compare::Layout) {
@@ -114,9 +109,7 @@ impl Ferrocull {
             select_index: select,
             candidate_index: candidate,
             active_pane: compare::Pane::Select,
-            sync_zoom: true,
-            select_view_state: crate::widgets::ViewState::new(),
-            candidate_view_state: crate::widgets::ViewState::new(),
+            zoom: Panes::default(),
             layout,
         });
     }
@@ -147,6 +140,7 @@ impl Ferrocull {
             cmp.candidate_index = new_candidate;
             cmp.active_pane = compare::Pane::Select;
         }
+        self.zoom_compare(|zoom, _, photos| zoom.promote(photos));
     }
 
     /// Navigate the candidate pane (select stays as reference).
@@ -156,10 +150,8 @@ impl Ferrocull {
             _ => return,
         };
 
-        if let Some(new_idx) = self.adjacent_index(current_idx, forward)
-            && let ViewMode::Compare(ref mut cmp) = self.view_mode
-        {
-            cmp.candidate_index = new_idx;
+        if let Some(new_idx) = self.adjacent_index(current_idx, forward) {
+            self.set_candidate(new_idx);
         }
     }
 

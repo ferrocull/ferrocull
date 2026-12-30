@@ -4,7 +4,10 @@
 use ferrocull_core::faces::{Face, Faces, Gap, PhotoSize, Reference, find_match};
 use iced::{Point, Vector};
 
-use crate::widgets::{Event, ViewState};
+use crate::{
+    messages::compare,
+    widgets::{Event, ViewState},
+};
 
 /// What the search for faces in a photo gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,11 +89,15 @@ impl Pane {
 
     /// Zoom to the eyes, or back to the fitted photo.
     pub(crate) fn toggle(&mut self, detected: Option<&Detected>) {
+        self.start_or_end();
+        self.settle(detected);
+    }
+
+    fn start_or_end(&mut self) {
         *self = match self {
             Self::Fitted => Self::Waiting,
             Self::Waiting | Self::Free(_) | Self::Following(_) => Self::Fitted,
         };
-        self.settle(detected);
     }
 
     /// Apply a wheel step or a drag.
@@ -141,19 +148,37 @@ impl Pane {
 
     /// Show another photo, taken `in_quick_succession` with the one shown or not.
     pub(crate) fn step(&mut self, in_quick_succession: bool, detected: Option<&Detected>) {
-        if let Self::Following(following) = self {
-            following.placement = Placement::Pending;
-            if !in_quick_succession {
-                following.person = None;
-                following.drag = Vector::ZERO;
-            }
+        self.look_again();
+        if let Self::Following(following) = self
+            && !in_quick_succession
+        {
+            following.person = None;
+            following.drag = Vector::ZERO;
         }
         self.settle(detected);
+    }
+
+    /// The face followed is to be found again, in this photo or another.
+    const fn look_again(&mut self) {
+        if let Self::Following(following) = self {
+            following.placement = Placement::Pending;
+        }
     }
 
     /// Put a view that waits for the faces of the photo on one of them, once they
     /// are known.
     pub(crate) fn settle(&mut self, detected: Option<&Detected>) {
+        let choice = match self {
+            Self::Following(Following {
+                person: Some(person),
+                ..
+            }) => Choice::Nearest(person.clone(), Gap::QuickSuccession),
+            _ => Choice::Largest,
+        };
+        self.settle_on(&choice, detected);
+    }
+
+    fn settle_on(&mut self, choice: &Choice, detected: Option<&Detected>) {
         let Some(detected) = detected else {
             return;
         };
@@ -163,9 +188,37 @@ impl Pane {
         if let Self::Following(following) = self
             && following.placement == Placement::Pending
         {
-            following.settle(detected);
+            following.settle_on(choice, detected);
         }
     }
+
+    /// Take the scale and the drag of `other`, if both follow a face.
+    fn align(&mut self, other: &Self) {
+        if let (Self::Following(following), Self::Following(other)) = (self, other) {
+            following.view.scale = other.view.scale;
+            following.drag = other.drag;
+            following.center();
+        }
+    }
+
+    /// The person whose eyes the view is on.
+    const fn person(&self) -> Option<&Reference> {
+        match self {
+            Self::Following(Following {
+                placement: Placement::OnEyes,
+                person,
+                ..
+            }) => person.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+/// Which face of a photo to go to.
+enum Choice {
+    Largest,
+    /// The one nearest to a face of a photo taken this far apart.
+    Nearest(Reference, Gap),
 }
 
 impl Following {
@@ -179,7 +232,7 @@ impl Following {
         }
     }
 
-    fn settle(&mut self, detected: &Detected) {
+    fn settle_on(&mut self, choice: &Choice, detected: &Detected) {
         let found = match detected {
             Detected::Found(found) if found.faces.is_empty() => {
                 self.placement = Placement::Lost(Lost::NoFace);
@@ -191,9 +244,10 @@ impl Following {
                 return;
             }
         };
-        let index = self.person.as_ref().map_or(Some(0), |person| {
-            find_match(person, found, Gap::QuickSuccession)
-        });
+        let index = match choice {
+            Choice::Largest => Some(0),
+            Choice::Nearest(person, gap) => find_match(person, found, *gap),
+        };
         match index {
             Some(index) => self.place(found, index),
             None => self.placement = Placement::Lost(Lost::NotFound),
@@ -202,12 +256,17 @@ impl Following {
 
     /// Follow the face at `index`, at the kept drag from its eyes.
     fn place(&mut self, found: &Faces, index: usize) {
-        let person = found.reference(index);
-        self.view = self
-            .view
-            .centered(eyes(&person.face) + from_longer_side(self.drag, person.photo_size));
-        self.person = Some(person);
+        self.person = Some(found.reference(index));
         self.placement = Placement::OnEyes;
+        self.center();
+    }
+
+    /// Put the eyes at the kept drag from the centre, if the view is on them.
+    fn center(&mut self) {
+        if let (Placement::OnEyes, Some(person)) = (self.placement, &self.person) {
+            let drag = from_longer_side(self.drag, person.photo_size);
+            self.view = self.view.centered(eyes(&person.face) + drag);
+        }
     }
 
     /// Take the view that a wheel step or a drag gave. Its distance from the eyes
@@ -217,6 +276,196 @@ impl Following {
         if let (Placement::OnEyes, Some(person)) = (self.placement, &self.person) {
             self.drag = in_longer_side(view.center - eyes(&person.face), person.photo_size);
         }
+    }
+}
+
+/// The zoom of both panes of Compare.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Panes {
+    pub(crate) select: Pane,
+    pub(crate) candidate: Pane,
+    /// Whether both have the same scale and the same drag.
+    pub(crate) is_locked: bool,
+}
+
+/// What is known of the two photos in Compare.
+#[derive(Clone, Copy)]
+pub(crate) struct Pair<'a> {
+    pub(crate) select: Option<&'a Detected>,
+    /// Whether the select did not load, so that nothing will be known of it.
+    pub(crate) select_is_unreadable: bool,
+    pub(crate) candidate: Option<&'a Detected>,
+    pub(crate) gap: Gap,
+}
+
+impl Default for Panes {
+    fn default() -> Self {
+        Self {
+            select: Pane::Fitted,
+            candidate: Pane::Fitted,
+            is_locked: true,
+        }
+    }
+}
+
+impl Panes {
+    /// The pane `side` and the other one.
+    const fn sides(&mut self, side: compare::Pane) -> (&mut Pane, &mut Pane) {
+        match side {
+            compare::Pane::Select => (&mut self.select, &mut self.candidate),
+            compare::Pane::Candidate => (&mut self.candidate, &mut self.select),
+        }
+    }
+
+    /// Zoom to the eyes, or back to the fitted photo.
+    pub(crate) fn toggle(&mut self, active: compare::Pane, photos: Pair) {
+        let is_locked = self.is_locked;
+        let (this, other) = self.sides(active);
+        this.start_or_end();
+        if is_locked {
+            other.clone_from(this);
+        }
+        self.settle(photos);
+    }
+
+    /// Apply a wheel step or a drag made in the pane `side`.
+    pub(crate) fn apply(&mut self, side: compare::Pane, event: Event) {
+        let is_locked = self.is_locked;
+        let (this, other) = self.sides(side);
+        if !is_locked {
+            this.apply(event);
+            return;
+        }
+        match (&*this, &*other) {
+            (Pane::Following(_), Pane::Following(_)) => {
+                this.apply(event);
+                other.apply(event);
+                // A pane that lost the person only moves its view: the distance
+                // from the eyes comes from the other one.
+                if this.person().is_none() && other.person().is_some() {
+                    this.align(other);
+                } else {
+                    other.align(this);
+                }
+            }
+            // The pane that waits takes the scale and the drag when it opens.
+            (Pane::Following(_), Pane::Waiting) => {
+                this.apply(event);
+                if *this == Pane::Fitted {
+                    *other = Pane::Fitted;
+                }
+            }
+            (Pane::Waiting, Pane::Following(_)) => {
+                other.apply(event);
+                if *other == Pane::Fitted {
+                    *this = Pane::Fitted;
+                }
+            }
+            _ => {
+                this.apply(event);
+                other.clone_from(this);
+            }
+        }
+    }
+
+    /// Go to the next face in the active pane. The candidate follows a change of
+    /// the select, and not the reverse.
+    pub(crate) fn next_face(&mut self, active: compare::Pane, photos: Pair) {
+        let both_start = self.is_locked && matches!(self.select, Pane::Free(_));
+        if active == compare::Pane::Select || both_start {
+            let before = self.select.clone();
+            self.select.next_face(photos.select);
+            if self.select == before {
+                return;
+            }
+            if let (true, Pane::Free(view)) = (both_start, &self.candidate) {
+                self.candidate = Pane::Following(Following::at(*view));
+            }
+            if self.is_locked {
+                self.candidate.align(&self.select);
+            }
+            self.candidate.look_again();
+        } else if let Pane::Free(view) = self.candidate {
+            if photos.candidate.is_some() && self.choice(photos).is_some() {
+                self.candidate = Pane::Following(Following::at(view));
+            }
+        } else {
+            self.candidate.next_face(photos.candidate);
+            if self.is_locked {
+                self.candidate.align(&self.select);
+            }
+        }
+        self.settle(photos);
+    }
+
+    /// Show another candidate.
+    pub(crate) fn change_candidate(&mut self, photos: Pair) {
+        self.candidate.look_again();
+        self.settle(photos);
+    }
+
+    /// The candidate became the select, and `photos` has the new candidate.
+    pub(crate) fn promote(&mut self, photos: Pair) {
+        let person = self.candidate.person().cloned();
+        if let Pane::Following(select) = &mut self.select {
+            select.person = person;
+        }
+        self.select.look_again();
+        self.change_candidate(photos);
+    }
+
+    /// Turn the lock on or off. The other pane takes the zoom of the active one.
+    pub(crate) fn toggle_lock(&mut self, active: compare::Pane, photos: Pair) {
+        self.is_locked = !self.is_locked;
+        if !self.is_locked {
+            return;
+        }
+        let (this, other) = self.sides(active);
+        match (&*this, &mut *other) {
+            (Pane::Following(_), Pane::Following(_)) => other.align(this),
+            (Pane::Following(this), _) => {
+                *other = Pane::Following(Following {
+                    drag: this.drag,
+                    ..Following::at(this.view)
+                });
+            }
+            _ => other.clone_from(this),
+        }
+        self.settle(photos);
+    }
+
+    /// Put each pane that waits for the faces of its photo on one of them, once it
+    /// is known which.
+    pub(crate) fn settle(&mut self, photos: Pair) {
+        let [select_waited, candidate_waited] =
+            [&self.select, &self.candidate].map(|pane| *pane == Pane::Waiting);
+        self.select.settle(photos.select);
+        if let Some(choice) = self.choice(photos) {
+            self.candidate.settle_on(&choice, photos.candidate);
+        }
+        // A pane that opens late takes what was done in the other one meanwhile.
+        if self.is_locked && candidate_waited {
+            self.candidate.align(&self.select);
+        }
+        if self.is_locked && select_waited {
+            self.select.align(&self.candidate);
+        }
+    }
+
+    /// The face the candidate goes to: that of the person in the select. `None`
+    /// until the faces of the select are known.
+    fn choice(&self, photos: Pair) -> Option<Choice> {
+        let found = match photos.select {
+            Some(Detected::Found(found)) if !found.faces.is_empty() => found,
+            Some(_) => return Some(Choice::Largest),
+            None => return photos.select_is_unreadable.then_some(Choice::Largest),
+        };
+        let person = self
+            .select
+            .person()
+            .cloned()
+            .unwrap_or_else(|| found.reference(0));
+        Some(Choice::Nearest(person, photos.gap))
     }
 }
 
@@ -532,5 +781,264 @@ pub(crate) mod tests {
         assert_view(&pane, 4.0, 0.5, 1.0);
         pane.apply(drag(0.0, -0.02));
         assert_view(&pane, 4.0, 0.5, 0.98);
+    }
+
+    use compare::Pane::{Candidate, Select};
+
+    const PERSON: (f32, f32, f32) = (0.3, 0.4, 0.1);
+    const FRIEND: (f32, f32, f32) = (0.6, 0.4, 0.08);
+    const STRANGER: (f32, f32, f32) = (0.9, 0.8, 0.15);
+
+    fn pair<'a>(select: Option<&'a Detected>, candidate: Option<&'a Detected>) -> Pair<'a> {
+        Pair {
+            select,
+            select_is_unreadable: false,
+            candidate,
+            gap: Gap::QuickSuccession,
+        }
+    }
+
+    /// Both panes zoomed with `Z` on the person, with the friend in both photos.
+    fn both_zoomed(photos: Pair) -> Panes {
+        let mut panes = Panes::default();
+        panes.toggle(Select, photos);
+        panes
+    }
+
+    /// The person and the friend, moved to the right.
+    fn two_faces(moved: f32) -> Detected {
+        let [person, friend] = [PERSON, FRIEND].map(|(x, y, width)| (x + moved, y, width));
+        found(&[person, friend])
+    }
+
+    #[test]
+    fn both_panes_open_on_the_same_person() {
+        let (select, candidate) = (two_faces(0.0), found(&[STRANGER, (0.32, 0.4, 0.1)]));
+        for gap in [Gap::QuickSuccession, Gap::Longer] {
+            let panes = both_zoomed(Pair {
+                gap,
+                ..pair(Some(&select), Some(&candidate))
+            });
+            assert_view(&panes.select, 4.0, 0.3, 0.4);
+            assert_view(&panes.candidate, 4.0, 0.32, 0.4);
+        }
+    }
+
+    #[test]
+    fn after_a_longer_gap_the_candidate_shows_its_nearest_face() {
+        let (select, candidate) = (two_faces(0.0), found(&[STRANGER]));
+        let photos = pair(Some(&select), Some(&candidate));
+        let quick = both_zoomed(photos);
+        assert_eq!(quick.candidate.lost(), Some(Lost::NotFound));
+        let longer = both_zoomed(Pair {
+            gap: Gap::Longer,
+            ..photos
+        });
+        assert_view(&longer.candidate, 4.0, 0.9, 0.8);
+    }
+
+    #[test]
+    fn a_candidate_that_opens_late_takes_the_zoom_made_meanwhile() {
+        let (select, candidate) = (two_faces(0.0), two_faces(0.02));
+        let mut panes = both_zoomed(pair(Some(&select), None));
+        assert_view(&panes.select, 4.0, 0.3, 0.4);
+        assert_view(&panes.candidate, 1.0, 0.5, 0.5);
+        panes.apply(Select, drag(0.1, 0.0));
+        panes.apply(Candidate, wheel(Direction::In));
+        panes.settle(pair(Some(&select), Some(&candidate)));
+        assert_view(&panes.select, 5.0, 0.4, 0.4);
+        assert_view(&panes.candidate, 5.0, 0.42, 0.4);
+    }
+
+    #[test]
+    fn a_fitted_select_ends_the_wait_of_the_candidate() {
+        let (select, candidate) = (two_faces(0.0), two_faces(0.0));
+        let mut panes = both_zoomed(pair(Some(&select), None));
+        for _ in 0..7 {
+            panes.apply(Select, wheel(Direction::Out));
+        }
+        panes.settle(pair(Some(&select), Some(&candidate)));
+        assert_eq!(panes, Panes::default());
+    }
+
+    #[test]
+    fn the_candidate_waits_for_the_faces_of_the_select() {
+        let (select, candidate) = (two_faces(0.0), found(&[STRANGER, (0.32, 0.4, 0.1)]));
+        let mut panes = both_zoomed(pair(None, Some(&candidate)));
+        assert_view(&panes.candidate, 1.0, 0.5, 0.5);
+        panes.settle(pair(Some(&select), Some(&candidate)));
+        assert_view(&panes.select, 4.0, 0.3, 0.4);
+        assert_view(&panes.candidate, 4.0, 0.32, 0.4);
+    }
+
+    #[test]
+    fn a_select_that_did_not_load_does_not_hold_the_candidate_back() {
+        let candidate = two_faces(0.0);
+        let photos = pair(None, Some(&candidate));
+        let unreadable = Pair {
+            select_is_unreadable: true,
+            ..photos
+        };
+        let mut waiting = both_zoomed(photos);
+        waiting.settle(unreadable);
+        assert_view(&waiting.candidate, 4.0, 0.3, 0.4);
+        assert_eq!(waiting.select, Pane::Waiting);
+
+        waiting.change_candidate(photos);
+        assert_eq!(waiting.candidate.view(), None);
+        waiting.settle(unreadable);
+        assert_view(&waiting.candidate, 4.0, 0.3, 0.4);
+    }
+
+    #[test]
+    fn a_free_view_becomes_the_same_person_in_both_panes() {
+        let (select, candidate) = (two_faces(0.0), two_faces(0.02));
+        let photos = pair(Some(&select), Some(&candidate));
+        for active in [Select, Candidate] {
+            let mut panes = Panes::default();
+            panes.apply(active, wheel(Direction::In));
+            panes.next_face(active, photos);
+            assert_view(&panes.select, 1.25, 0.3, 0.4);
+            assert_view(&panes.candidate, 1.25, 0.32, 0.4);
+        }
+    }
+
+    #[test]
+    fn a_free_candidate_follows_alone_without_the_lock() {
+        let (select, candidate) = (two_faces(0.0), found(&[STRANGER, (0.32, 0.4, 0.1)]));
+        let mut panes = Panes {
+            is_locked: false,
+            ..Panes::default()
+        };
+        panes.apply(Candidate, wheel(Direction::In));
+        panes.next_face(Candidate, pair(Some(&select), Some(&candidate)));
+        assert_eq!(panes.select, Pane::Fitted);
+        assert_view(&panes.candidate, 1.25, 0.32, 0.4);
+    }
+
+    #[test]
+    fn a_failed_search_of_the_candidate_leaves_it_on_its_center() {
+        let select = two_faces(0.0);
+        let panes = both_zoomed(pair(Some(&select), Some(&Detected::Failed)));
+        assert_view(&panes.select, 4.0, 0.3, 0.4);
+        assert_view(&panes.candidate, 4.0, 0.5, 0.5);
+        assert_eq!(panes.candidate.lost(), Some(Lost::DetectionFailed));
+    }
+
+    #[test]
+    fn locked_panes_move_together_each_from_its_own_eyes() {
+        let (select, candidate) = (two_faces(0.0), two_faces(0.02));
+        let mut panes = both_zoomed(pair(Some(&select), Some(&candidate)));
+        panes.apply(Candidate, drag(0.1, 0.0));
+        assert_view(&panes.select, 4.0, 0.4, 0.4);
+        assert_view(&panes.candidate, 4.0, 0.42, 0.4);
+        panes.apply(Select, wheel(Direction::In));
+        assert_view(&panes.select, 5.0, 0.4, 0.4);
+        assert_view(&panes.candidate, 5.0, 0.42, 0.4);
+    }
+
+    /// The drag of the pane that lost the person is not a distance from any eyes.
+    #[test]
+    fn a_drag_is_kept_while_the_candidate_is_lost() {
+        let (select, none, next) = (two_faces(0.0), found(&[]), two_faces(0.02));
+        for dragged in [Select, Candidate] {
+            let mut panes = both_zoomed(pair(Some(&select), Some(&none)));
+            panes.apply(dragged, drag(0.1, 0.0));
+            assert_view(&panes.select, 4.0, 0.4, 0.4);
+            assert_view(&panes.candidate, 4.0, 0.6, 0.5);
+            panes.change_candidate(pair(Some(&select), Some(&next)));
+            assert_view(&panes.candidate, 4.0, 0.42, 0.4);
+        }
+    }
+
+    #[test]
+    fn the_next_face_of_the_candidate_changes_that_pane_only() {
+        let (select, candidate) = (two_faces(0.0), two_faces(0.02));
+        let photos = pair(Some(&select), Some(&candidate));
+        for (is_locked, kept) in [(true, 0.1), (false, 0.0)] {
+            let mut panes = both_zoomed(photos);
+            panes.apply(Select, drag(0.1, 0.0));
+            panes.is_locked = is_locked;
+            panes.next_face(Candidate, photos);
+            assert_view(&panes.select, 4.0, 0.4, 0.4);
+            assert_view(&panes.candidate, 4.0, 0.62 + kept, 0.4);
+
+            panes.change_candidate(photos);
+            assert_view(&panes.candidate, 4.0, 0.32 + kept, 0.4);
+        }
+    }
+
+    #[test]
+    fn the_next_face_of_the_select_changes_both_panes() {
+        let (select, candidate) = (two_faces(0.0), two_faces(0.02));
+        let photos = pair(Some(&select), Some(&candidate));
+        let mut panes = both_zoomed(photos);
+        panes.apply(Select, drag(0.1, 0.0));
+        panes.next_face(Select, photos);
+        assert_view(&panes.select, 4.0, 0.6, 0.4);
+        assert_view(&panes.candidate, 4.0, 0.62, 0.4);
+    }
+
+    #[test]
+    fn a_promoted_candidate_keeps_its_person() {
+        let (select, candidate, next) = (two_faces(0.0), two_faces(0.02), two_faces(0.04));
+        let photos = pair(Some(&select), Some(&candidate));
+        let mut panes = both_zoomed(photos);
+        panes.next_face(Candidate, photos);
+        panes.promote(pair(Some(&candidate), Some(&next)));
+        assert_view(&panes.select, 4.0, 0.62, 0.4);
+        assert_view(&panes.candidate, 4.0, 0.64, 0.4);
+    }
+
+    #[test]
+    fn a_promoted_candidate_without_the_person_shows_its_largest_face() {
+        let (select, candidate, next) = (two_faces(0.0), found(&[STRANGER]), found(&[STRANGER]));
+        let mut panes = both_zoomed(pair(Some(&select), Some(&candidate)));
+        assert_eq!(panes.candidate.lost(), Some(Lost::NotFound));
+        panes.promote(pair(Some(&candidate), Some(&next)));
+        assert_view(&panes.select, 4.0, 0.9, 0.8);
+        assert_view(&panes.candidate, 4.0, 0.9, 0.8);
+    }
+
+    #[test]
+    fn without_the_lock_only_the_active_pane_zooms() {
+        let (select, candidate) = (two_faces(0.0), found(&[STRANGER, (0.32, 0.4, 0.1)]));
+        let mut panes = Panes {
+            is_locked: false,
+            ..Panes::default()
+        };
+        panes.toggle(Candidate, pair(Some(&select), Some(&candidate)));
+        assert_eq!(panes.select, Pane::Fitted);
+        assert_view(&panes.candidate, 4.0, 0.32, 0.4);
+    }
+
+    #[test]
+    fn the_lock_gives_the_zoom_of_the_active_pane_to_the_other() {
+        let (select, candidate) = (two_faces(0.0), two_faces(0.02));
+        let photos = pair(Some(&select), Some(&candidate));
+        let mut unlocked = Panes {
+            is_locked: false,
+            ..Panes::default()
+        };
+        unlocked.toggle(Candidate, photos);
+        unlocked.apply(Candidate, drag(0.1, 0.0));
+
+        let mut following = unlocked.clone();
+        following.toggle_lock(Candidate, photos);
+        assert_view(&following.select, 4.0, 0.4, 0.4);
+        assert_view(&following.candidate, 4.0, 0.42, 0.4);
+
+        unlocked.toggle_lock(Select, photos);
+        assert_eq!(unlocked, Panes::default());
+    }
+
+    #[test]
+    fn the_same_photo_in_both_panes_shows_the_same_face() {
+        let photo = two_faces(0.0);
+        let photos = pair(Some(&photo), Some(&photo));
+        let mut panes = both_zoomed(photos);
+        panes.next_face(Select, photos);
+        assert_view(&panes.select, 4.0, 0.6, 0.4);
+        assert_eq!(panes.select.view(), panes.candidate.view());
     }
 }

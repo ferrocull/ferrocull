@@ -6,11 +6,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ferrocull_core::faces::{self, Faces};
+use ferrocull_core::{
+    faces::{self, Faces, Gap},
+    media::Item,
+};
 use iced::{Task, widget::image::Handle};
 
 use super::{Ferrocull, ViewMode};
-use crate::{messages::Message, zoom::Detected};
+use crate::{
+    messages::Message,
+    zoom::{Detected, Pair},
+};
 
 /// Photos searched at the same time. Each one decodes a preview, so this bounds
 /// the memory they take.
@@ -25,6 +31,8 @@ pub(super) struct Visit {
     known: HashMap<PathBuf, Detected>,
     /// Searches that have not ended, those of earlier visits included.
     running: HashSet<(u64, PathBuf)>,
+    /// Photos whose preview did not load.
+    unreadable: HashSet<PathBuf>,
 }
 
 impl Visit {
@@ -35,6 +43,31 @@ impl Visit {
     pub(super) fn end(&mut self) {
         self.number = self.number.wrapping_add(1);
         self.known.clear();
+        self.unreadable.clear();
+    }
+
+    pub(super) fn set_unreadable(&mut self, path: PathBuf) {
+        self.unreadable.insert(path);
+    }
+
+    pub(super) fn set_readable(&mut self, path: &Path) {
+        self.unreadable.remove(path);
+    }
+
+    pub(super) fn of_pair(&self, select: &Item, candidate: &Item) -> Pair<'_> {
+        let is_quick = select
+            .capture_time
+            .within_burst_threshold(&candidate.capture_time);
+        Pair {
+            select: self.of(&select.path),
+            select_is_unreadable: self.unreadable.contains(&select.path),
+            candidate: self.of(&candidate.path),
+            gap: if is_quick {
+                Gap::QuickSuccession
+            } else {
+                Gap::Longer
+            },
+        }
     }
 
     /// The first of `wanted` to search now, if there is room for one more.
@@ -116,10 +149,17 @@ impl Ferrocull {
         if visit == self.faces.number {
             self.faces.known.insert(path, detected);
         }
-        if let ViewMode::Preview(ref mut p) = self.view_mode {
-            p.zoom.settle(self.faces.of(&self.media.item(p.index).path));
-        }
+        self.settle_zoom();
         self.detect_faces(None)
+    }
+
+    /// Place the photos shown that wait for what is known now.
+    pub(super) fn settle_zoom(&mut self) {
+        match &mut self.view_mode {
+            ViewMode::Grid => {}
+            ViewMode::Preview(p) => p.zoom.settle(self.faces.of(&self.media.item(p.index).path)),
+            ViewMode::Compare(_) => self.zoom_compare(|zoom, _, photos| zoom.settle(photos)),
+        }
     }
 }
 
@@ -150,7 +190,7 @@ mod tests {
         media_view::MediaView,
         messages::{Message, compare, grid, preview},
         zoom::{
-            Detected, Lost, Pane,
+            Detected, Lost, Pane, Panes,
             tests::{assert_view, drag, found},
         },
     };
@@ -363,6 +403,93 @@ mod tests {
         ));
         arrive(&mut state, "c", &[(0.3, 0.4, 0.1)]);
         assert!(state.faces.of(&PathBuf::from("/src/c")).is_some());
+    }
+
+    fn in_compare(dir: &tempfile::TempDir) -> Ferrocull {
+        let mut state = shoot(dir);
+        send_compare(&mut state, compare::Message::EnterHorizontal);
+        state
+    }
+
+    fn send_compare(state: &mut Ferrocull, message: compare::Message) {
+        drop(update(state, Message::Compare(message)));
+    }
+
+    fn panes(state: &Ferrocull) -> &Panes {
+        let ViewMode::Compare(cmp) = &state.view_mode else {
+            panic!("no compare");
+        };
+        &cmp.zoom
+    }
+
+    #[tokio::test]
+    async fn compare_shows_the_person_of_the_select_whatever_the_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = in_compare(&dir);
+        arrive(&mut state, "b", &[(0.7, 0.5, 0.09), (0.32, 0.4, 0.05)]);
+        send_compare(&mut state, compare::Message::ToggleZoom);
+        assert_view(&panes(&state).candidate, 1.0, 0.5, 0.5);
+        arrive(&mut state, "a", &[(0.3, 0.4, 0.05)]);
+        assert_view(&panes(&state).select, 4.0, 0.3, 0.4);
+        assert_view(&panes(&state).candidate, 4.0, 0.32, 0.4);
+
+        // `c` was taken 3.2 s after the select.
+        send_compare(&mut state, compare::Message::CandidateNext);
+        assert_eq!(panes(&state).candidate.view(), None);
+        arrive(&mut state, "c", &[(0.9, 0.8, 0.3), (0.7, 0.5, 0.05)]);
+        assert_view(&panes(&state).candidate, 4.0, 0.7, 0.5);
+    }
+
+    #[tokio::test]
+    async fn a_rating_in_compare_keeps_the_drag_on_the_next_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = in_compare(&dir);
+        for name in ["a", "b", "c"] {
+            arrive(&mut state, name, &[(0.3, 0.4, 0.05)]);
+        }
+        send_compare(&mut state, compare::Message::ToggleZoom);
+        send_compare(
+            &mut state,
+            compare::Message::ViewStateChanged(compare::Pane::Select, drag(0.1, 0.0)),
+        );
+        send_compare(&mut state, compare::Message::CandidateNavigateTo(2));
+        assert_view(&panes(&state).candidate, 4.0, 0.4, 0.4);
+    }
+
+    #[tokio::test]
+    async fn the_next_face_acts_on_the_active_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = in_compare(&dir);
+        for name in ["a", "b", "c"] {
+            arrive(&mut state, name, &[(0.3, 0.4, 0.06), (0.6, 0.4, 0.05)]);
+        }
+        send_compare(&mut state, compare::Message::ToggleZoom);
+        send_compare(
+            &mut state,
+            compare::Message::ActivePaneChanged(compare::Pane::Candidate),
+        );
+        send_compare(&mut state, compare::Message::NextFace);
+        assert_view(&panes(&state).select, 4.0, 0.3, 0.4);
+        assert_view(&panes(&state).candidate, 4.0, 0.6, 0.4);
+        send_compare(&mut state, compare::Message::Promote);
+        assert_view(&panes(&state).select, 4.0, 0.6, 0.4);
+        assert_view(&panes(&state).candidate, 4.0, 0.6, 0.4);
+    }
+
+    #[tokio::test]
+    async fn a_select_that_does_not_load_frees_the_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = in_compare(&dir);
+        arrive(&mut state, "b", &[(0.3, 0.4, 0.1)]);
+        send_compare(&mut state, compare::Message::ToggleZoom);
+        assert_view(&panes(&state).candidate, 1.0, 0.5, 0.5);
+        let failed = Message::PreviewLoaded(
+            state.preview_generation,
+            PathBuf::from("/src/a"),
+            Err("no preview".into()),
+        );
+        drop(update(&mut state, failed));
+        assert_view(&panes(&state).candidate, 4.0, 0.3, 0.4);
     }
 
     /// Such a photo sends no message that would start it.

@@ -43,8 +43,10 @@ pub(crate) mod compare {
         CandidateNavigateTo(usize),
         /// View state changed (zoom/pan from `Viewer`) for a pane.
         ViewStateChanged(Pane, widgets::Event),
-        /// Reset zoom to fit (Z key)
-        ResetZoom,
+        /// Zoom to the eyes, or back to the fitted photo (Z key)
+        ToggleZoom,
+        /// Zoom to the eyes of the next face (K key)
+        NextFace,
     }
 }
 
