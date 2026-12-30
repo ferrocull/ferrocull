@@ -323,6 +323,8 @@ The file name chip carries the frame's marks. It is always there, so tagging or 
 
 Compare mode keeps its two photographs between opaque bars, because here every part of both must show. Each pane has its own chip, and the active pane a 2px outline in the focus color. Values that differ between the two frames take full ink.
 
+*Z* zooms to the eyes and *K* goes to the next face. When a zoomed view that follows a person is not on a face, a short note in the secondary ink says why: after the position in the preview, after the chip in a compare pane. It never wraps and never moves the picture. Nothing about faces is drawn on a photograph: no box, no mark, no score.
+
 ### Settings
 One page in one dialog, as high as its content. Changes apply at once; the two that rebuild or move files ask first, in place.
 

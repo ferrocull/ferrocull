@@ -18,6 +18,7 @@ use crate::{
     theme::{Surface, spacing, tokens},
     views::{self, status},
     widgets::{self, ViewState},
+    zoom::Lost,
 };
 
 /// What happened in an image pane (no pane identity: the parent knows which pane).
@@ -65,6 +66,7 @@ pub(crate) fn image_pane(
     label: &'static str,
     item: &Item,
     is_tagged: bool,
+    lost: Option<Lost>,
     info: Option<Element<'static, PaneEvent>>,
 ) -> Element<'static, PaneEvent> {
     let photograph = views::photograph(preview, Padding::ZERO, PaneEvent::ViewStateChanged);
@@ -77,6 +79,7 @@ pub(crate) fn image_pane(
     let heading = row![
         kit::quiet_in(text(label).size(kit::TEXT), label_ink).on_press(PaneEvent::Clicked),
         status::chip(item, is_tagged, tokens().ink_on_table),
+        views::note(lost, is_active, tokens().ink_secondary_on_table),
     ]
     .spacing(spacing::XS)
     .align_y(Alignment::Center);
@@ -178,7 +181,7 @@ pub(crate) fn compose(
 mod tests {
     use iced::{Color, Point, Size};
 
-    use super::{PaneEvent, image_pane};
+    use super::{Lost, PaneEvent, image_pane};
     use crate::{headless, styles, theme::themes, views::status::tests::item};
 
     #[test]
@@ -193,7 +196,15 @@ mod tests {
 
     #[test]
     fn pressing_a_pane_label_picks_the_pane() {
-        let pane = image_pane(None, false, "Select", &item(0, false), false, None);
+        let pane = image_pane(
+            None,
+            false,
+            "Select",
+            &item(0, false),
+            false,
+            Some(Lost::NotFound),
+            None,
+        );
         let events = headless::press(
             &headless::renderer(),
             pane,
@@ -201,5 +212,27 @@ mod tests {
             Point::new(20.0, 20.0),
         );
         assert!(matches!(events[..], [PaneEvent::Clicked]));
+    }
+
+    #[test]
+    fn a_note_stays_in_the_heading_of_a_narrow_pane() {
+        let renderer = headless::renderer();
+        let layout = |lost| {
+            let pane = image_pane(None, false, "Candidate", &item(0, false), true, lost, None);
+            let laid_out = headless::lay_out(&renderer, pane, Size::new(430.0, 400.0));
+            let content = &laid_out.children()[0];
+            let [heading, photograph, ..] = content.children() else {
+                panic!("a heading and a photograph");
+            };
+            let note = heading.children()[2].bounds();
+            let end = content.bounds().x + heading.bounds().x + note.x + note.width;
+            (heading.size().height, photograph.bounds(), note.width, end)
+        };
+        let clean = layout(None);
+        assert_eq!(clean.2, 0.0);
+        let noted = layout(Some(Lost::NotFound));
+        assert_eq!((noted.0, noted.1), (clean.0, clean.1));
+        assert!(noted.2 > 100.0, "the note shows");
+        assert!(noted.3 <= 430.0, "the note ends at {}", noted.3);
     }
 }

@@ -18,6 +18,7 @@ use crate::{
     theme::{height, spacing, tokens},
     views::{self, info, status},
     widgets::{ViewState, glass::Pane},
+    zoom::Lost,
 };
 
 /// Height of the pieces of the top bar.
@@ -33,6 +34,7 @@ pub(crate) fn top_bar(
     is_tagged: bool,
     position: Option<usize>,
     total: usize,
+    lost: Option<Lost>,
 ) -> Element<'static, Message> {
     let close =
         kit::icon(icons::close(), false).on_press(Message::Preview(preview::Message::Close));
@@ -47,7 +49,12 @@ pub(crate) fn top_bar(
     row![
         container(piece(
             Pane::PreviewPosition,
-            views::position(position, total)
+            row![
+                views::position(position, total),
+                views::note(lost, true, tokens().ink_secondary),
+            ]
+            .align_y(Center)
+            .into()
         ))
         .width(Fill),
         piece(
@@ -147,7 +154,13 @@ mod tests {
     use iced::Size;
 
     use super::{PIECE, top_bar};
-    use crate::{headless, views::status::tests::item};
+    use crate::{
+        headless,
+        messages::Message,
+        theme::spacing,
+        views::{self, status::tests::item},
+        zoom::Lost,
+    };
 
     /// Tagging and rejecting while looking at a frame must not shift the
     /// photograph under the bar.
@@ -157,7 +170,7 @@ mod tests {
         let bar = |rating, is_ingested, is_tagged| {
             let node = headless::lay_out(
                 &renderer,
-                top_bar(&item(rating, is_ingested), is_tagged, Some(0), 12),
+                top_bar(&item(rating, is_ingested), is_tagged, Some(0), 12, None),
                 Size::new(1000.0, 700.0),
             );
             let chip = node.children()[1].bounds();
@@ -177,6 +190,36 @@ mod tests {
                 "{mark}"
             );
             assert!(marked.3 > clean.3, "the chip shows {mark}");
+        }
+    }
+
+    #[test]
+    fn a_note_widens_the_position_and_moves_nothing_else() {
+        let renderer = headless::renderer();
+        let bar = |lost| {
+            let node = headless::lay_out(
+                &renderer,
+                top_bar(&item(0, false), false, Some(0), 12, lost),
+                Size::new(900.0, 600.0),
+            );
+            let [position, chip, _] = node.children() else {
+                panic!("three pieces");
+            };
+            let position = position.children()[0].bounds();
+            (node.size().height, chip.bounds(), position)
+        };
+        let clean = bar(None);
+        let alone = headless::lay_out(
+            &renderer,
+            views::position::<Message>(Some(0), 12),
+            Size::new(900.0, 600.0),
+        );
+        assert_eq!(clean.2.width, alone.size().width + 2.0 * spacing::XS);
+        for lost in [Lost::NoFace, Lost::NotFound, Lost::DetectionFailed] {
+            let noted = bar(Some(lost));
+            assert_eq!((noted.0, noted.1), (clean.0, clean.1), "{lost:?}");
+            assert!(noted.2.width > clean.2.width, "{lost:?} shows");
+            assert!(noted.2.x + noted.2.width < noted.1.x, "{lost:?} fits");
         }
     }
 }

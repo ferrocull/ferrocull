@@ -425,6 +425,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         "Select",
         select_item,
         state.selected.contains(&cmp.select_index),
+        cmp.zoom.select.lost(),
         select_info,
     );
     let candidate_pane = views::compare::image_pane(
@@ -433,6 +434,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         "Candidate",
         candidate_item,
         state.selected.contains(&cmp.candidate_index),
+        cmp.zoom.candidate.lost(),
         candidate_info,
     );
     let bottom = views::compare::bottom_bar(
@@ -476,6 +478,7 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
         is_tagged,
         state.ordinal_position(p.index),
         state.media.visible_len(),
+        p.zoom.lost(),
     );
     views::preview::compose(top, state.photograph(p.index, &p.zoom), info, item_ctrl)
 }
