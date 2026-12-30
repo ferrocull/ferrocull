@@ -51,6 +51,25 @@ impl ViewState {
         Self::default()
     }
 
+    /// Zoomed as `Z` does, on the centre of the photo.
+    #[must_use]
+    pub const fn zoomed() -> Self {
+        Self {
+            scale: Self::TOGGLE_ZOOM,
+            center: Point::new(0.5, 0.5),
+        }
+    }
+
+    /// The same zoom with `center`, or the nearest point of the photo, in the
+    /// middle.
+    #[must_use]
+    pub const fn centered(self, center: Point) -> Self {
+        Self {
+            center: Point::new(center.x.clamp(0.0, 1.0), center.y.clamp(0.0, 1.0)),
+            ..self
+        }
+    }
+
     /// Toggle between fit-to-screen and zoomed in (Z key behavior).
     pub fn toggle_zoom(&mut self) {
         if self.is_fitted() {
@@ -74,24 +93,16 @@ impl ViewState {
                     return Self::new();
                 }
                 // The point under the cursor is `center + cursor / scale`.
-                zoomed.moved(cursor * (1.0 / self.scale - 1.0 / scale))
+                zoomed.centered(self.center + cursor * (1.0 / self.scale - 1.0 / scale))
             }
             Event::Panned { .. } if self.is_fitted() => self,
-            Event::Panned { movement } => self.moved(movement),
+            Event::Panned { movement } => self.centered(self.center + movement),
         }
     }
 
-    fn is_fitted(self) -> bool {
+    #[must_use]
+    pub fn is_fitted(self) -> bool {
         self.scale <= Self::FITTED
-    }
-
-    /// The centre moved by a fraction of the photo, and kept on the photo.
-    fn moved(self, movement: Vector) -> Self {
-        let center = self.center + movement;
-        Self {
-            center: Point::new(center.x.clamp(0.0, 1.0), center.y.clamp(0.0, 1.0)),
-            ..self
-        }
     }
 }
 
