@@ -511,6 +511,7 @@ fn settings_overlay<'a>(state: &'a Ferrocull, s: &'a SettingsState) -> Element<'
             .display()
             .to_string(),
         state.scan_in_flight(),
+        state.cache_move_in_flight,
     )
     .map(Message::Settings);
     let card = column![

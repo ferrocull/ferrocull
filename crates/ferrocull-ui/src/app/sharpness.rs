@@ -17,7 +17,11 @@ use iced::Task;
 use tokio::sync::Semaphore;
 
 use super::{Ferrocull, ViewMode, preview::load_kept_preview, sources::find_storage_device};
-use crate::{media_view::is_in_sources, messages::Message, sharpness::Check};
+use crate::{
+    media_view::is_in_sources,
+    messages::Message,
+    sharpness::{Check, MeasureError},
+};
 
 /// Photos measured at the same time. Each one decodes a preview and looks for
 /// faces in it, which itself takes several threads.
@@ -100,7 +104,7 @@ impl Ferrocull {
     pub(super) fn handle_sharpness_measured(
         &mut self,
         idx: usize,
-        result: Result<Measurement, String>,
+        result: Result<Measurement, Arc<MeasureError>>,
     ) {
         self.sharpness.running.remove(&idx);
         let check = match result {
@@ -243,9 +247,13 @@ impl Ferrocull {
             .count()
     }
 
-    /// Reading a card and decoding photos would slow these down.
+    /// Reading a card and decoding photos would slow these down, and what is measured
+    /// while the caches move would be kept in the old place.
     fn has_more_urgent_work(&self) -> bool {
-        self.ingest_progress.is_some() || self.scan_in_flight() || !self.preview_loading.is_empty()
+        self.cache_move_in_flight
+            || self.ingest_progress.is_some()
+            || self.scan_in_flight()
+            || !self.preview_loading.is_empty()
     }
 
     fn measure(&self, idx: usize) -> Task<Message> {
@@ -253,7 +261,7 @@ impl Ferrocull {
         let previews = Arc::clone(&self.preview_disk_cache);
         let cache = Arc::clone(&self.sharpness_cache);
         Task::perform(measure_photo(previews, cache, path), move |result| {
-            Message::SharpnessMeasured(idx, result)
+            Message::SharpnessMeasured(idx, result.map_err(Arc::new))
         })
     }
 }
@@ -284,39 +292,38 @@ async fn measure_photo(
     previews: Arc<PreviewCache>,
     cache: Arc<SharpnessCache>,
     path: PathBuf,
-) -> Result<Measurement, String> {
+) -> Result<Measurement, MeasureError> {
     let read = {
         let path = path.clone();
         move || {
-            let key = cache_key_from_disk(&path).map_err(|e| e.to_string())?;
+            let key = cache_key_from_disk(&path).map_err(|source| MeasureError::Lookup {
+                path: path.clone(),
+                source,
+            })?;
             let preview = match load_kept_preview(&previews, &key, &path) {
                 Some(preview) => preview,
-                None => extract_largest_preview(&path).map_err(|e| e.to_string())?,
+                None => extract_largest_preview(&path)?,
             };
-            Ok::<_, String>((key, preview))
+            Ok::<_, MeasureError>((key, preview))
         }
     };
     let (key, preview) = {
-        let _turn = READS.acquire().await.map_err(|e| e.to_string())?;
-        tokio::task::spawn_blocking(read)
-            .await
-            .map_err(|e| e.to_string())??
+        let _turn = READS.acquire().await.expect("acquire a turn to read");
+        tokio::task::spawn_blocking(read).await??
     };
     let measure = move || {
-        let measurement = sharpness::measure(&preview).map_err(|e| e.to_string())?;
+        let measurement = sharpness::measure(&preview)?;
         if let Err(e) = cache.put(&key, &measurement) {
             tracing::warn!(path = %path.display(), "sharpness cache write failed: {e}");
         }
         Ok(measurement)
     };
-    tokio::task::spawn_blocking(measure)
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(measure).await?
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{path::PathBuf, sync::Arc};
+    use std::{io::ErrorKind, path::PathBuf, sync::Arc};
 
     use ferrocull_core::{
         cache::{PreviewCache, SharpnessCache, cache_key_from_disk},
@@ -335,8 +342,15 @@ mod tests {
     };
     use crate::{
         messages::{Message, filters, grid, preview, sources},
-        sharpness::Check,
+        sharpness::{Check, MeasureError},
     };
+
+    fn unreadable() -> Arc<MeasureError> {
+        Arc::new(MeasureError::Lookup {
+            path: PathBuf::from("/src/a"),
+            source: ErrorKind::NotFound.into(),
+        })
+    }
 
     fn measured(detail: f32, contrast: f32) -> Measurement {
         Measurement {
@@ -429,7 +443,7 @@ mod tests {
 
         // One that cannot be read makes room as well.
         let ended = *state.sharpness.running.iter().next().unwrap();
-        let failure = Message::SharpnessMeasured(ended, Err("unreadable".to_owned()));
+        let failure = Message::SharpnessMeasured(ended, Err(unreadable()));
         drop(update(&mut state, failure));
         assert_eq!(state.sharpness.running.len(), MAX_MEASURED);
         assert!(!state.sharpness.running.contains(&ended));
@@ -441,6 +455,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
         find_nothing_kept(&mut state);
+
+        state.cache_move_in_flight = true;
+        drop(update(&mut state, Message::Noop));
+        assert!(state.sharpness.running.is_empty(), "with a cache move");
+        state.cache_move_in_flight = false;
 
         state.thumbnail_jobs_in_flight = 1;
         drop(update(&mut state, Message::Noop));
@@ -566,7 +585,7 @@ mod tests {
         drop(update(&mut state, Message::KeptSharpness(kept)));
         assert_eq!(state.unchecked(), 2, "one is still to be read");
         for idx in [1, 2] {
-            let result = Message::SharpnessMeasured(idx, Err("unreadable".to_owned()));
+            let result = Message::SharpnessMeasured(idx, Err(unreadable()));
             drop(update(&mut state, result));
         }
         assert_eq!(state.unchecked(), 0);

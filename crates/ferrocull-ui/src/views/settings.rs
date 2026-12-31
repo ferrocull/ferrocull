@@ -26,6 +26,7 @@ pub(crate) fn settings(
     thumbnail_resolution: u32,
     cache_display: String,
     scan_in_flight: bool,
+    cache_move_in_flight: bool,
 ) -> Element<'static, Message> {
     let themes = kit::choices(ThemePreference::ALL.map(|preference| {
         kit::choice(
@@ -92,8 +93,8 @@ pub(crate) fn settings(
     .spacing(spacing::SM);
 
     if let Some(pending) = &state.pending_cache_dir {
-        let busy = scan_in_flight || state.cache_move_in_flight;
-        let note = if state.cache_move_in_flight {
+        let busy = scan_in_flight || cache_move_in_flight;
+        let note = if cache_move_in_flight {
             "Moving cache\u{2026}"
         } else {
             "Waiting for the current scan to finish\u{2026}"

@@ -5,15 +5,30 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    iter,
-    path::Path,
+    io, iter,
+    path::{Path, PathBuf},
 };
 
 use ferrocull_core::{
-    FileCategory,
+    FileCategory, faces,
     media::Item,
     sharpness::{self, Measurement, Score},
+    thumbnail,
 };
+use tokio::task::JoinError;
+
+/// Why a photo could not be measured.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MeasureError {
+    #[error("cannot look up {}: {source}", path.display())]
+    Lookup { path: PathBuf, source: io::Error },
+    #[error("cannot read a preview: {0}")]
+    Preview(#[from] thumbnail::Error),
+    #[error("cannot measure the preview: {0}")]
+    Measure(#[from] faces::Error),
+    #[error("the measurement stopped: {0}")]
+    Stopped(#[from] JoinError),
+}
 
 /// How far the check of a photo is.
 #[derive(Debug, Clone, PartialEq)]

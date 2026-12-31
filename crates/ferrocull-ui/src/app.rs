@@ -187,9 +187,6 @@ pub(crate) struct SettingsState {
     pub(crate) pending_thumbnail_resolution: Option<u32>,
     /// Cache directory staged awaiting confirmation (destructive: moves files).
     pub(crate) pending_cache_dir: Option<PathBuf>,
-    /// A cache relocation is running; its confirm control stays disabled until
-    /// the move settles.
-    pub(crate) cache_move_in_flight: bool,
 }
 
 impl SettingsState {
@@ -197,7 +194,6 @@ impl SettingsState {
         Self {
             pending_thumbnail_resolution: None,
             pending_cache_dir: None,
-            cache_move_in_flight: false,
         }
     }
 }
@@ -367,6 +363,9 @@ struct Ferrocull {
     preview_disk_cache: Arc<PreviewCache>,
     /// Sharpness measured in earlier checks, opened once at startup.
     sharpness_cache: Arc<SharpnessCache>,
+    /// The caches are moving to another place, which goes on after Settings is
+    /// closed.
+    cache_move_in_flight: bool,
     loaded_thumbs: HashMap<PathBuf, iced::widget::image::Handle>,
     /// Item indices whose thumbnails are currently in the load window (viewport
     /// plus overscan). Drives which thumbnails load and which are evicted as the
@@ -559,6 +558,7 @@ impl Ferrocull {
             thumbnail_cache,
             preview_disk_cache,
             sharpness_cache,
+            cache_move_in_flight: false,
             loaded_thumbs: HashMap::new(),
             thumb_window: HashSet::new(),
             thumb_generation_dirty: false,

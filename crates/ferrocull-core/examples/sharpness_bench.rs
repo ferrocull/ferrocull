@@ -12,6 +12,7 @@
 use std::{
     collections::BTreeMap,
     f32::consts::PI,
+    ffi::OsStr,
     io::Cursor,
     path::{Path, PathBuf},
     sync::{
@@ -21,7 +22,7 @@ use std::{
 };
 
 use ferrocull_core::{
-    is_media_file,
+    FileCategory, categorize_extension,
     sharpness::{Measurement, measure},
     thumbnail::extract_largest_preview,
 };
@@ -193,7 +194,13 @@ fn main() {
     let mut photos: Vec<_> = std::fs::read_dir(dir)
         .expect("read bench directory")
         .map(|entry| entry.expect("read bench directory entry").path())
-        .filter(|path| is_media_file(path))
+        .filter(|path| {
+            let extension = path.extension().and_then(OsStr::to_str);
+            matches!(
+                extension.and_then(categorize_extension),
+                Some(FileCategory::Photo | FileCategory::Raw)
+            )
+        })
         .collect();
     photos.sort();
     match mode.as_str() {

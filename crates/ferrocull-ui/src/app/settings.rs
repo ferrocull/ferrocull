@@ -112,14 +112,12 @@ fn confirm_cache_dir(state: &mut Ferrocull) -> Task<Message> {
     let Some(new_dir) = state.settings().and_then(|s| s.pending_cache_dir.clone()) else {
         return Task::none();
     };
-    if state.scan_in_flight() {
+    if state.scan_in_flight() || state.cache_move_in_flight {
         return Task::none();
     }
     let old_root = state.cache_root().expect("cache root unresolved");
 
-    if let Some(s) = state.settings_mut() {
-        s.cache_move_in_flight = true;
-    }
+    state.cache_move_in_flight = true;
 
     Task::perform(
         tokio::task::spawn_blocking(move || {
@@ -141,9 +139,7 @@ fn handle_cache_moved(
     state: &mut Ferrocull,
     result: Result<std::path::PathBuf, Arc<cache::Error>>,
 ) {
-    if let Some(s) = state.settings_mut() {
-        s.cache_move_in_flight = false;
-    }
+    state.cache_move_in_flight = false;
 
     let new_root = match result {
         Ok(root) => root,

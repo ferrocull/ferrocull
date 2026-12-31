@@ -304,7 +304,7 @@ pub(crate) mod settings {
     }
 }
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use ferrocull_core::{
     Hook,
@@ -315,6 +315,8 @@ use ferrocull_core::{
 };
 use ferrocull_devices::ScannedFile;
 use iced::keyboard::{Key, Modifiers};
+
+use crate::sharpness::MeasureError;
 
 /// One unit of scan progress, drained from the pipeline in batches (see
 /// [`Message::ScanBatch`]). The pipeline emits two of these per file — EXIF
@@ -459,7 +461,7 @@ pub(crate) enum Message {
     /// For each of these photos, the sharpness measured when it was checked before.
     KeptSharpness(Vec<(usize, Option<Measurement>)>),
     /// The sharpness of a photo, or why it could not be measured.
-    SharpnessMeasured(usize, Result<Measurement, String>),
+    SharpnessMeasured(usize, Result<Measurement, Arc<MeasureError>>),
     HooksComplete,
     SourcesRefreshed(Result<Vec<ferrocull_devices::StorageDevice>, ferrocull_devices::ScanError>),
     MountResult(PathBuf, Result<PathBuf, String>),
