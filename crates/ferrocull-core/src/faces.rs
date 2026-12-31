@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use image::{DynamicImage, RgbImage};
 use rten::{Model, NodeId};
 use rten_tensor::{NdTensor, prelude::*};
+use serde::{Deserialize, Serialize};
 
 use crate::thumbnail::{self, decode_upright, resize_fast};
 
@@ -27,7 +28,7 @@ pub enum Error {
 
 /// A point of a photo as it is displayed: from 0 at the left or top edge to 1 at
 /// the right or bottom one.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
@@ -35,7 +36,7 @@ pub struct Point {
 
 /// A rectangle in the units of [`Point`]. It can reach past the edges of the
 /// photo, for a face that they cut.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {
     pub x: f32,
     pub y: f32,
@@ -43,7 +44,7 @@ pub struct Bounds {
     pub height: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Face {
     pub bounds: Bounds,
     /// The point between the two eyes. It can lie past the edges of the photo, as
@@ -52,7 +53,7 @@ pub struct Face {
 }
 
 /// Size of a photo as it is displayed, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhotoSize {
     pub width: u32,
     pub height: u32,

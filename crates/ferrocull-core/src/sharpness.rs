@@ -19,6 +19,7 @@ use std::{
 
 use ferrocull_media::FileCategory;
 use image::RgbImage;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     faces::{self, Bounds, Error, Face, Faces, Gap, PhotoSize},
@@ -73,7 +74,7 @@ const AS_SHARP: f32 = 0.90;
 const CLEARLY_SOFTER: u8 = 70;
 
 /// Sharpness of a part of a photo.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Reading {
     /// Part of the fine detail that is lost when the picture is blurred again, in
     /// the direction in which it loses the least: 0 for a blurred picture, and
@@ -84,7 +85,7 @@ pub struct Reading {
     pub contrast: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MeasuredFace {
     pub face: Face,
     /// None for a face that is too small or too plain to be judged.
@@ -93,7 +94,7 @@ pub struct MeasuredFace {
 
 /// What is known of the sharpness of one photo. It holds no verdict, so that it
 /// stays valid when a limit changes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Measurement {
     /// None when the photo cannot be judged.
     pub photo: Option<Reading>,
