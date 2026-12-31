@@ -16,9 +16,8 @@ use crate::{
     messages::{Message, preview},
     styles,
     theme::{height, spacing, tokens},
-    views::{self, info, status},
+    views::{self, Remark, info, status},
     widgets::{ViewState, glass::Pane},
-    zoom::Lost,
 };
 
 /// Height of the pieces of the top bar.
@@ -34,7 +33,7 @@ pub(crate) fn top_bar(
     is_tagged: bool,
     position: Option<usize>,
     total: usize,
-    lost: Option<Lost>,
+    remark: Option<Remark>,
 ) -> Element<'static, Message> {
     let close =
         kit::icon(icons::close(), false).on_press(Message::Preview(preview::Message::Close));
@@ -51,7 +50,7 @@ pub(crate) fn top_bar(
             Pane::PreviewPosition,
             row![
                 views::position(position, total),
-                views::note(lost, true, tokens().ink_secondary),
+                views::note(remark, true, tokens().ink_secondary),
             ]
             .align_y(Center)
             .into()
@@ -158,8 +157,7 @@ mod tests {
         headless,
         messages::Message,
         theme::spacing,
-        views::{self, status::tests::item},
-        zoom::Lost,
+        views::{self, status::tests::item, tests::remarks},
     };
 
     /// Tagging and rejecting while looking at a frame must not shift the
@@ -196,10 +194,10 @@ mod tests {
     #[test]
     fn a_note_widens_the_position_and_moves_nothing_else() {
         let renderer = headless::renderer();
-        let bar = |lost| {
+        let bar = |remark| {
             let node = headless::lay_out(
                 &renderer,
-                top_bar(&item(0, false), false, Some(0), 12, lost),
+                top_bar(&item(0, false), false, Some(0), 12, remark),
                 Size::new(900.0, 600.0),
             );
             let [position, chip, _] = node.children() else {
@@ -215,11 +213,11 @@ mod tests {
             Size::new(900.0, 600.0),
         );
         assert_eq!(clean.2.width, alone.size().width + 2.0 * spacing::XS);
-        for lost in [Lost::NoFace, Lost::NotFound, Lost::DetectionFailed] {
-            let noted = bar(Some(lost));
-            assert_eq!((noted.0, noted.1), (clean.0, clean.1), "{lost:?}");
-            assert!(noted.2.width > clean.2.width, "{lost:?} shows");
-            assert!(noted.2.x + noted.2.width < noted.1.x, "{lost:?} fits");
+        for remark in remarks() {
+            let noted = bar(Some(remark));
+            assert_eq!((noted.0, noted.1), (clean.0, clean.1), "{remark:?}");
+            assert!(noted.2.width > clean.2.width, "{remark:?} shows");
+            assert!(noted.2.x + noted.2.width < noted.1.x, "{remark:?} fits");
         }
     }
 }

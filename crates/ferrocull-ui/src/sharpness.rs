@@ -197,7 +197,7 @@ impl SharpnessIndex {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
     use ferrocull_core::{
@@ -243,7 +243,7 @@ mod tests {
     }
 
     /// A photo that is not blurred by itself, with edges of this contrast.
-    fn sharp(contrast: f32) -> Check {
+    pub(crate) fn sharp(contrast: f32) -> Check {
         Check::Measured(Measurement {
             photo: Some(Reading {
                 detail: 0.9,
@@ -255,6 +255,16 @@ mod tests {
                 height: 4000,
             },
         })
+    }
+
+    /// The verdicts on photos taken at the same time.
+    pub(crate) fn verdicts<const N: usize>(checks: [Check; N]) -> [Verdict; N] {
+        let photos: [Item; N] = std::array::from_fn(|idx| photo(&idx.to_string(), 0));
+        let mut index = index_of(&photos);
+        for (idx, check) in checks.into_iter().enumerate() {
+            index.record(idx, check);
+        }
+        std::array::from_fn(|idx| index.verdict(idx))
     }
 
     fn percents(index: &SharpnessIndex, photos: usize) -> Vec<Option<u8>> {
@@ -318,7 +328,8 @@ mod tests {
         assert_eq!(index.deciding_on(0).collect::<Vec<_>>(), [1]);
     }
 
-    fn blurred() -> Check {
+    /// A photo that is blurred whatever the others are.
+    pub(crate) fn blurred() -> Check {
         let Check::Measured(mut measurement) = sharp(0.5) else {
             unreachable!()
         };

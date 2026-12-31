@@ -4,7 +4,7 @@
 //! bar float over it on glass. Full-screen views and dialogs are drawn over all
 //! of that, so opening one never disturbs the grid beneath.
 
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
 
 use iced::{
     Center, Element, Fill, Function, Length, Size,
@@ -26,7 +26,7 @@ use crate::{
     },
     styles,
     theme::{Surface, height, radius, spacing, tokens},
-    views::{self, collapsible_section, thumbnails::Insets, toolbar::Toolbar},
+    views::{self, Remark, collapsible_section, thumbnails::Insets, toolbar::Toolbar},
     widgets::{Slide, Splitter, ViewState, glass::Pane, splitter::Side},
 };
 
@@ -133,6 +133,7 @@ fn middle(state: &Ferrocull) -> Element<'_, Message> {
         view: &state.config.view,
         ratings: &state.config.selected_ratings,
         labels: &state.config.selected_color_labels,
+        blurred_only: state.config.blurred_only.then(|| state.unchecked()),
         has_photographs: !state.media.is_empty(),
         sources_shown: state.panel(Panel::Left).is_shown(),
         ingest_shown: state.panel(Panel::Right).is_shown(),
@@ -174,30 +175,39 @@ fn nothing_to_show(state: &Ferrocull) -> Element<'_, Message> {
                 .on_press(Message::Sources(sources_msg::Message::AddDirectoryClicked));
             (
                 "No photographs yet",
-                Some("Insert a memory card and it appears under Sources, or add a directory."),
+                Some(
+                    "Insert a memory card and it appears under Sources, or add a directory.".into(),
+                ),
                 Some(add),
             )
         } else {
             (
                 "No source is selected",
-                Some("Select one under Sources to see its photographs."),
+                Some("Select one under Sources to see its photographs.".into()),
                 None,
             )
         }
     } else if !state.media.is_empty() && state.config.has_active_filters() {
         let clear = kit::button("Clear Filters", Surface::Sheet)
             .on_press(Message::Filters(filters_msg::Message::ClearAll));
-        (
-            "No photographs match the filters",
-            Some("Clear them to see everything from the selected sources."),
-            Some(clear),
-        )
+        let (heading, hint) = match state.unchecked() {
+            // The next one checked may be what the photographer looks for.
+            left if state.config.blurred_only && left > 0 => (
+                "No blurred photographs found yet",
+                Cow::from(format!("{left} still to check.")),
+            ),
+            _ => (
+                "No photographs match the filters",
+                Cow::from("Clear them to see everything from the selected sources."),
+            ),
+        };
+        (heading, Some(hint), Some(clear))
     } else if state.scan_in_flight() {
         ("Looking for photographs\u{2026}", None, None)
     } else {
         (
             "No photographs here",
-            Some("The selected sources hold no photograph or video that Ferrocull reads."),
+            Some("The selected sources hold no photograph or video that Ferrocull reads.".into()),
             None,
         )
     };
@@ -425,7 +435,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         "Select",
         select_item,
         state.selected.contains(&cmp.select_index),
-        cmp.zoom.select.lost(),
+        state.remark(cmp.select_index, &cmp.zoom.select),
         select_info,
     );
     let candidate_pane = views::compare::image_pane(
@@ -434,7 +444,7 @@ fn compare_overlay(state: &Ferrocull, cmp: &CompareState) -> Element<'static, Me
         "Candidate",
         candidate_item,
         state.selected.contains(&cmp.candidate_index),
-        cmp.zoom.candidate.lost(),
+        state.remark(cmp.candidate_index, &cmp.zoom.candidate),
         candidate_info,
     );
     let bottom = views::compare::bottom_bar(
@@ -455,6 +465,10 @@ impl Ferrocull {
     ) -> Option<(&iced::widget::image::Handle, ViewState)> {
         let loaded = self.preview_cache.get(&self.media.item(index).path)?;
         Some((loaded.handle(), zoom.view()?))
+    }
+
+    fn remark(&self, index: usize, zoom: &crate::zoom::Pane) -> Option<Remark> {
+        Remark::of(zoom.lost(), self.media.checks().verdict(index))
     }
 }
 
@@ -478,7 +492,7 @@ fn preview_overlay(state: &Ferrocull, p: &PreviewState) -> Element<'static, Mess
         is_tagged,
         state.ordinal_position(p.index),
         state.media.visible_len(),
-        p.zoom.lost(),
+        state.remark(p.index, &p.zoom),
     );
     views::preview::compose(top, state.photograph(p.index, &p.zoom), info, item_ctrl)
 }
@@ -608,6 +622,10 @@ fn thumbnail_grid(state: &Ferrocull) -> Element<'_, Message> {
         state.media.items(),
         state.media.sorted_view(),
         |idx| state.tag_state(idx),
+        |idx| {
+            let group_bursts = state.config.view.group_bursts;
+            state.media.blur_state(idx, group_bursts)
+        },
         |idx| state.files_behind(idx),
         |idx| state.burst_status(idx),
         &state.loaded_thumbs,
@@ -894,6 +912,14 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
             fraction,
             styles::Progress::Ingest,
         ));
+    }
+
+    if state.config.blurred_only {
+        let left = state.unchecked();
+        if left > 0 {
+            items =
+                items.push(kit::note(format!("{left} to check for blur")).wrapping(Wrapping::None));
+        }
     }
 
     let failures = state.failures_to_retry().count();

@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     fonts, icons, kit,
-    media_view::{BurstStatus, TagState},
+    media_view::{BlurState, BurstStatus, TagState},
     styles,
     theme::{radius, tokens},
 };
@@ -57,13 +57,13 @@ mod width {
 
     pub(super) const GAP: u32 = tenths(super::GAP);
     pub(super) const ICON: u32 = tenths(super::TEXT);
+    pub(super) const GLYPH_GAP: u32 = tenths(super::GLYPH_GAP);
     pub(super) const CHARACTER: u32 = tenths(super::CHARACTER);
     /// The label comes on top.
-    pub(super) const BURST: u32 =
-        2 * tenths(kit::CAPTION_BUTTON_PADDING) + ICON + tenths(super::GLYPH_GAP);
+    pub(super) const BURST: u32 = 2 * tenths(kit::CAPTION_BUTTON_PADDING) + ICON + GLYPH_GAP;
     pub(super) const PAIR: u32 = 3 * CHARACTER;
     pub(super) const LABEL: u32 = tenths(super::SWATCH);
-    pub(super) const RATING: u32 = ICON + tenths(super::GLYPH_GAP) + CHARACTER;
+    pub(super) const RATING: u32 = ICON + GLYPH_GAP + CHARACTER;
     pub(super) const STARS: u32 = 5 * ICON + 4 * tenths(star_spacing(super::TEXT));
 
     #[expect(
@@ -83,6 +83,7 @@ mod width {
 #[derive(Clone, Copy)]
 struct Content<'a> {
     marks: &'a [Mark],
+    blur: BlurState,
     burst: Option<BurstStatus>,
     rating: i8,
     label: Option<ColorLabel>,
@@ -96,6 +97,8 @@ struct Content<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
     Mark(Mark),
+    /// With the number of blurred photos where they are only some of a burst.
+    Blurred(Option<usize>),
     FileName(String),
     Burst {
         key: Timestamp,
@@ -155,6 +158,14 @@ fn fit(content: Content<'_>, inner: u32) -> Vec<Part> {
     let is_ingested = |mark: &&Mark| **mark == Mark::Ingested;
     let culling = content.marks.iter().filter(|mark| !is_ingested(mark));
     let ingested = content.marks.iter().find(is_ingested).map(state);
+    let blurred = match content.blur {
+        BlurState::Clear => None,
+        BlurState::All => Some((Part::Blurred(None), width::ICON)),
+        BlurState::Some(count) => {
+            let width = width::ICON + width::GLYPH_GAP + width::text(&count.to_string());
+            Some((Part::Blurred(Some(count)), width))
+        }
+    };
     let burst = content.burst.map(|status| {
         let label = burst::cell_label(status);
         let width = width::BURST + width::text(&label);
@@ -177,6 +188,7 @@ fn fit(content: Content<'_>, inner: u32) -> Vec<Part> {
     let mut shown: Vec<Part> = has_stars.then_some(Part::Stars).into_iter().collect();
     for (part, width) in culling
         .map(state)
+        .chain(blurred)
         .chain(third)
         .chain(fourth)
         .chain(rating)
@@ -222,9 +234,14 @@ pub(super) fn shorten(file_name: &str, most: u32) -> Option<String> {
 }
 
 /// The caption of `item` in `caption_width`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "card render state has no domain grouping"
+)]
 pub(crate) fn caption(
     item: &Item,
     tag: TagState,
+    blur: BlurState,
     burst: Option<BurstStatus>,
     is_pair: bool,
     is_hovered: bool,
@@ -240,6 +257,7 @@ pub(crate) fn caption(
     let parts = fit(
         Content {
             marks: &marks,
+            blur,
             burst,
             rating: item.rating,
             label: item.color_label,
@@ -258,6 +276,7 @@ pub(crate) fn caption(
     for part in parts {
         match part {
             Part::Mark(mark) => left = left.push(status::icon(mark, paint).size(TEXT)),
+            Part::Blurred(count) => left = left.push(blurred_mark(count, ink)),
             Part::FileName(name) => left = left.push(file_name_text(name, ink)),
             Part::Burst { key, label } => {
                 right = right.push(burst_control(label, ink, Event::BurstToggle(key)));
@@ -326,6 +345,17 @@ fn burst_control(label: String, ink: Color, on_press: Event) -> Element<'static,
         .into()
 }
 
+fn blurred_mark(count: Option<usize>, ink: Color) -> Element<'static, Event> {
+    let glyph = icons::blurred().size(TEXT).color(ink);
+    let Some(count) = count else {
+        return glyph.into();
+    };
+    row![glyph, mono(count.to_string()).color(ink)]
+        .spacing(GLYPH_GAP)
+        .align_y(iced::Alignment::Center)
+        .into()
+}
+
 fn rating_mark(rating: i8, ink: Color) -> Element<'static, Event> {
     row![
         icons::star_filled().size(TEXT).color(ink),
@@ -358,7 +388,7 @@ mod tests {
     use jiff::Timestamp;
 
     use super::{
-        BurstStatus, Content, Event, GAP, Mark, PADDING,
+        BlurState, BurstStatus, Content, Event, GAP, Mark, PADDING,
         Part::{self, Label, Pair, Rating, Stars},
         TagState, caption, fit,
     };
@@ -387,6 +417,7 @@ mod tests {
 
     const CLEAN: Content<'static> = Content {
         marks: &[],
+        blur: BlurState::Clear,
         burst: None,
         rating: 0,
         label: None,
@@ -457,6 +488,29 @@ mod tests {
                 Rating(5)
             ]
         );
+    }
+
+    #[test]
+    fn blur_gives_way_to_the_cull_and_goes_before_the_rest() {
+        let blurred = |content| Content {
+            blur: BlurState::All,
+            ..content
+        };
+        let mark = Part::Blurred(None);
+        // Room for the marks and three glyphs, but not for the count of a burst.
+        assert_eq!(
+            fit(blurred(EVERY_RATED), 550),
+            [TAGGED, INGESTED, mark.clone()]
+        );
+        assert_eq!(fit(blurred(EVERY_REJECTED), 300), [REJECTED, TAGGED]);
+
+        let some = Content {
+            blur: BlurState::Some(3),
+            burst: Some(BURST),
+            ..CLEAN
+        };
+        assert_eq!(fit(some, 200), [Part::Blurred(Some(3))]);
+        assert_eq!(fit(blurred(CLEAN), 110), [mark]);
     }
 
     #[test]
@@ -544,6 +598,7 @@ mod tests {
                 let element = caption(
                     &frame(rating),
                     TagState::Tagged,
+                    BlurState::Some(8),
                     Some(BURST),
                     true,
                     is_hovered,
@@ -575,6 +630,7 @@ mod tests {
             caption(
                 &frame(0),
                 TagState::Partial,
+                BlurState::Clear,
                 Some(BURST),
                 false,
                 true,
@@ -600,6 +656,7 @@ mod tests {
             caption(
                 &frame(0),
                 TagState::Tagged,
+                BlurState::Clear,
                 None,
                 false,
                 true,
@@ -630,7 +687,16 @@ mod tests {
             (-1, TagState::Tagged, t.tagged, t.tagged),
         ];
         for (rating, tag, edge, inside) in table {
-            let element = caption(&frame(rating), tag, None, false, false, None, size.width);
+            let element = caption(
+                &frame(rating),
+                tag,
+                BlurState::Clear,
+                None,
+                false,
+                false,
+                None,
+                size.width,
+            );
             let pixels = headless::pixels(&mut renderer, element, size, t.mount);
             let case = format!("rating {rating}, {tag:?}");
             assert_eq!(pixels(0, 11), edge.into_rgba8(), "edge, {case}");

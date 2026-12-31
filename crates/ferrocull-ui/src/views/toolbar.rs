@@ -5,7 +5,7 @@
 //! move into a popover, the widest first, and the popover's button says how many
 //! are on.
 
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use ferrocull_core::{
     ColorLabel, ViewPrefs,
@@ -26,7 +26,7 @@ use crate::{
 /// Room between two groups of controls.
 const GROUP_GAP: f32 = 12.0;
 /// The narrowest toolbar that shows every filter in the line.
-const ALL_FILTERS: f32 = 990.0;
+const ALL_FILTERS: f32 = 1180.0;
 /// The narrowest toolbar that shows the choice of file types in the line.
 const FILE_TYPES: f32 = 630.0;
 
@@ -36,6 +36,8 @@ pub(crate) struct Toolbar<'a> {
     pub(crate) view: &'a ViewPrefs,
     pub(crate) ratings: &'a BTreeSet<i8>,
     pub(crate) labels: &'a BTreeSet<Option<ColorLabel>>,
+    /// While only blurred photos show, how many are still to check.
+    pub(crate) blurred_only: Option<usize>,
     /// Without photographs there is nothing to filter or arrange.
     pub(crate) has_photographs: bool,
     pub(crate) sources_shown: bool,
@@ -93,7 +95,8 @@ impl<'a> Toolbar<'a> {
                 line = line
                     .push(rating_filter(self.ratings).map(Message::Filters))
                     .push(label_filter(self.labels).map(Message::Filters))
-                    .push(new_only(self.view.new_only).map(Message::Filters));
+                    .push(new_only(self.view.new_only).map(Message::Filters))
+                    .push(blurred_only(self.blurred_only).map(Message::Filters));
             } else {
                 line = line.push(self.filter_menu(fit));
             }
@@ -165,7 +168,11 @@ impl<'a> Toolbar<'a> {
     fn hidden_filters(self, fit: Fit) -> usize {
         let file_type =
             usize::from(fit == Fit::Nothing && self.view.filter_mode != FilterMode::All);
-        file_type + usize::from(self.view.new_only) + self.ratings.len() + self.labels.len()
+        file_type
+            + usize::from(self.view.new_only)
+            + usize::from(self.blurred_only.is_some())
+            + self.ratings.len()
+            + self.labels.len()
     }
 
     /// The filters the line has no room for.
@@ -189,6 +196,7 @@ impl<'a> Toolbar<'a> {
                 kit::heading("Color Label"),
                 label_filter(self.labels),
                 kit::flush(new_only(self.view.new_only)),
+                kit::flush(blurred_only(self.blurred_only)),
                 clear,
             ]
             .spacing(spacing::SM);
@@ -278,7 +286,7 @@ fn file_types(mode: FilterMode) -> Element<'static, filters::Message> {
 }
 
 fn toggle(
-    label: &'static str,
+    label: impl text::IntoFragment<'static>,
     is_on: bool,
     on_toggle: Option<filters::Message>,
 ) -> Element<'static, filters::Message> {
@@ -289,6 +297,20 @@ fn toggle(
 /// can also be the new ones alone.
 fn new_only(is_on: bool) -> Element<'static, filters::Message> {
     toggle("New only", is_on, Some(filters::Message::NewOnlyToggled))
+}
+
+/// With the count of photos still to check, an unfinished check does not look
+/// complete.
+fn blurred_only(unchecked: Option<usize>) -> Element<'static, filters::Message> {
+    let label = match unchecked {
+        None | Some(0) => Cow::from("Blurred only"),
+        Some(left) => Cow::from(format!("Blurred only ({left} to check)")),
+    };
+    toggle(
+        label,
+        unchecked.is_some(),
+        Some(filters::Message::BlurredOnlyToggled),
+    )
 }
 
 fn rating_filter(selected: &BTreeSet<i8>) -> Element<'static, filters::Message> {
@@ -364,6 +386,7 @@ mod tests {
             view: &session.view,
             ratings: &session.ratings,
             labels: &session.labels,
+            blurred_only: Some(12_345),
             has_photographs: true,
             sources_shown: true,
             ingest_shown: false,
@@ -410,9 +433,10 @@ mod tests {
     #[test]
     fn a_narrow_toolbar_counts_the_filters_it_hides() {
         let session = session();
-        // New only, six ratings and eight labels, then the file type too.
-        assert_eq!(toolbar(&session).hidden_filters(Fit::Types), 15);
-        assert_eq!(toolbar(&session).hidden_filters(Fit::Nothing), 16);
+        // New only, blurred only, six ratings and eight labels, then the file type
+        // too.
+        assert_eq!(toolbar(&session).hidden_filters(Fit::Types), 16);
+        assert_eq!(toolbar(&session).hidden_filters(Fit::Nothing), 17);
         assert_eq!(Fit::of(ALL_FILTERS), Fit::All);
         assert_eq!(Fit::of(FILE_TYPES), Fit::Types);
         assert_eq!(Fit::of(FILE_TYPES - 1.0), Fit::Nothing);

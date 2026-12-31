@@ -227,6 +227,14 @@ impl Ferrocull {
         sources.any(|source| path.starts_with(source))
     }
 
+    /// Photos of the sources that are on whose marks can still change.
+    pub(super) fn unchecked(&self) -> usize {
+        let checks = self.media.checks();
+        (0..self.media.len())
+            .filter(|&idx| checks.is_unfinished(idx) && self.is_loaded(idx))
+            .count()
+    }
+
     /// Reading a card and decoding photos would slow these down.
     fn has_more_urgent_work(&self) -> bool {
         self.ingest_progress.is_some() || self.scan_in_flight() || !self.preview_loading.is_empty()
@@ -308,7 +316,7 @@ mod tests {
         MAX_MEASURED, load_kept, measure_photo,
     };
     use crate::{
-        messages::{Message, grid, preview, sources},
+        messages::{Message, filters, grid, preview, sources},
         sharpness::Check,
     };
 
@@ -492,6 +500,40 @@ mod tests {
         let failure = Message::UnmountResult(device_path, Err("busy".to_owned()));
         drop(update(&mut state, failure));
         assert!(state.sharpness.running.contains(&1), "the check goes on");
+    }
+
+    /// The last result folds the photos that the filter shows into one card.
+    #[tokio::test]
+    async fn the_focus_moves_to_the_card_that_a_result_folds_it_into() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        add_burst(&mut state, 0, &["d", "e"]);
+        let toggle = Message::Filters(filters::Message::BlurredOnlyToggled);
+        drop(update(&mut state, toggle));
+        let blurred = |idx| Message::SharpnessMeasured(idx, Ok(measured(0.1, 0.5)));
+        drop(update(&mut state, blurred(0)));
+        drop(update(&mut state, blurred(3)));
+        state.focused_index = Some(3);
+
+        drop(update(&mut state, blurred(4)));
+        assert_eq!(state.media.visible_len(), 1);
+        assert_eq!(state.focused_index, Some(0));
+        assert!(state.status_message.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_count_of_photos_to_check_ends_at_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        assert_eq!(state.unchecked(), 3);
+        let kept = vec![(0, Some(measured(0.9, 0.5))), (1, None)];
+        drop(update(&mut state, Message::KeptSharpness(kept)));
+        assert_eq!(state.unchecked(), 2, "one is still to be read");
+        for idx in [1, 2] {
+            let result = Message::SharpnessMeasured(idx, Err("unreadable".to_owned()));
+            drop(update(&mut state, result));
+        }
+        assert_eq!(state.unchecked(), 0);
     }
 
     #[tokio::test]

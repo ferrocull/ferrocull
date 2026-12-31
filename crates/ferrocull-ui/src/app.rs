@@ -226,6 +226,8 @@ struct ViewConfig {
     selected_dates: Option<DateSelection>,
     selected_ratings: BTreeSet<i8>,
     selected_color_labels: BTreeSet<Option<ColorLabel>>,
+    /// Not kept with the durable prefs: the next card would open on an empty grid.
+    blurred_only: bool,
 }
 
 impl ViewConfig {
@@ -239,6 +241,7 @@ impl ViewConfig {
             selected_dates: None,
             selected_ratings: BTreeSet::new(),
             selected_color_labels: BTreeSet::new(),
+            blurred_only: false,
         }
     }
 
@@ -248,6 +251,7 @@ impl ViewConfig {
             sort_order: self.view.sort_order,
             filter_mode: self.view.filter_mode,
             new_only: self.view.new_only,
+            blurred_only: self.blurred_only,
             hide_rejected: self.view.hide_rejected,
             group_raw_jpeg: self.view.group_raw_jpeg,
             group_bursts: self.view.group_bursts,
@@ -265,6 +269,7 @@ impl ViewConfig {
     fn has_active_filters(&self) -> bool {
         self.view.filter_mode != FilterMode::default()
             || self.view.new_only
+            || self.blurred_only
             || self.view.hide_rejected
             || self.selected_dates.is_some()
             || !self.selected_ratings.is_empty()
@@ -274,6 +279,7 @@ impl ViewConfig {
     fn clear_filters(&mut self) {
         self.view.filter_mode = FilterMode::default();
         self.view.new_only = false;
+        self.blurred_only = false;
         self.view.hide_rejected = false;
         self.selected_dates = None;
         self.selected_ratings.clear();

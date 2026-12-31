@@ -118,6 +118,11 @@ pub(crate) fn ingested<'a>() -> Text<'a> {
     bootstrap::download()
 }
 
+/// The blurred mark: the drop that blur tools carry.
+pub(crate) fn blurred<'a>() -> Text<'a> {
+    bootstrap::droplet_fill()
+}
+
 pub(crate) fn settings<'a>() -> Text<'a> {
     bootstrap::gear()
 }

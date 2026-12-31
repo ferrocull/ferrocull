@@ -20,6 +20,9 @@ pub(crate) mod thumbnail_size;
 pub(crate) mod thumbnails;
 pub(crate) mod toolbar;
 
+use std::borrow::Cow;
+
+use ferrocull_core::sharpness::Score;
 use iced::{
     Color, Element, Fill, Padding,
     widget::{center, container, image, text, tooltip},
@@ -30,6 +33,7 @@ pub(crate) use thumbnails::{GRID_SCROLLABLE_ID, thumbnail_grid};
 
 use crate::{
     icons, kit,
+    sharpness::Verdict,
     theme::spacing,
     widgets::{self, ViewState, Viewer},
     zoom::Lost,
@@ -43,22 +47,57 @@ fn position<'a, Message: 'a>(position: Option<usize>, total: usize) -> Element<'
     container(label).padding([0.0, spacing::XS]).into()
 }
 
-/// What to say of a zoomed photo that is not on a face, or nothing. The key that
-/// goes to another face acts on the active pane.
-const fn note_text(lost: Option<Lost>, is_active: bool) -> &'static str {
-    match lost {
-        None => "",
-        Some(Lost::NoFace) => "No face found",
-        Some(Lost::NotFound) if is_active => "Person not found, K picks a face",
-        Some(Lost::NotFound) => "Person not found, Tab then K",
-        Some(Lost::DetectionFailed) => "Face detection failed",
+/// What is said of the photo shown, in one short note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Remark {
+    /// It is zoomed, but not on a face.
+    Lost(Lost),
+    /// It is the sharpest of its burst, or that much less sharp.
+    Sharpness(Score),
+    Blurred,
+    /// A photo can be both the sharpest of its burst and blurred.
+    BlurredSharpness(Score),
+}
+
+impl Remark {
+    /// A photo that is not on a face needs that said first: it explains what the
+    /// photographer is looking at.
+    pub(crate) fn of(lost: Option<Lost>, verdict: Verdict) -> Option<Self> {
+        let of_sharpness = match (verdict.score, verdict.is_blurred) {
+            (None, false) => None,
+            (None, true) => Some(Self::Blurred),
+            (Some(score), false) => Some(Self::Sharpness(score)),
+            (Some(score), true) => Some(Self::BlurredSharpness(score)),
+        };
+        lost.map(Self::Lost).or(of_sharpness)
+    }
+
+    /// The key that goes to another face acts on the active pane.
+    fn text(self, is_active: bool) -> Cow<'static, str> {
+        match self {
+            Self::Lost(Lost::NoFace) => "No face found".into(),
+            Self::Lost(Lost::NotFound) if is_active => "Person not found, K picks a face".into(),
+            Self::Lost(Lost::NotFound) => "Person not found, Tab then K".into(),
+            Self::Lost(Lost::DetectionFailed) => "Face detection failed".into(),
+            Self::Sharpness(score) => format!("Sharpness {}%", score.percent()).into(),
+            Self::Blurred => "Blurred".into(),
+            Self::BlurredSharpness(score) => {
+                format!("Sharpness {}%, blurred", score.percent()).into()
+            }
+        }
     }
 }
 
-fn note<'a, Message: 'a>(lost: Option<Lost>, is_active: bool, ink: Color) -> Element<'a, Message> {
-    let gap = if lost.is_some() { spacing::XS } else { 0.0 };
+/// `remark` in `ink`, or an empty element in its place.
+fn note<'a, Message: 'a>(
+    remark: Option<Remark>,
+    is_active: bool,
+    ink: Color,
+) -> Element<'a, Message> {
+    let gap = if remark.is_some() { spacing::XS } else { 0.0 };
+    let content = remark.map_or_else(Cow::default, |remark| remark.text(is_active));
     container(
-        text(note_text(lost, is_active))
+        text(content)
             .size(kit::TEXT)
             .color(ink)
             .wrapping(text::Wrapping::None),
@@ -98,28 +137,57 @@ fn photograph<Message: 'static>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::note_text;
-    use crate::zoom::Lost;
+pub(crate) mod tests {
+    use super::Remark;
+    use crate::{
+        sharpness::{
+            Verdict,
+            tests::{blurred, sharp, verdicts},
+        },
+        zoom::Lost,
+    };
+
+    /// Every remark, with the longest percentage.
+    pub(crate) fn remarks() -> Vec<Remark> {
+        let of_burst = |burst| Remark::of(None, verdicts(burst)[0]).unwrap();
+        let of_lone = Remark::of(None, verdicts([blurred()])[0]).unwrap();
+        vec![
+            Remark::Lost(Lost::NoFace),
+            Remark::Lost(Lost::NotFound),
+            Remark::Lost(Lost::DetectionFailed),
+            of_burst([sharp(0.5), sharp(0.5), sharp(0.5)]),
+            of_lone,
+            of_burst([blurred(), blurred(), blurred()]),
+        ]
+    }
 
     #[test]
-    fn a_note_says_why_the_view_is_not_on_a_face() {
-        for (lost, active, inactive) in [
-            (None, "", ""),
-            (Some(Lost::NoFace), "No face found", "No face found"),
+    fn a_note_says_why_the_view_is_not_on_a_face_or_how_sharp_it_is() {
+        let expected = [
+            ("No face found", "No face found"),
             (
-                Some(Lost::NotFound),
                 "Person not found, K picks a face",
                 "Person not found, Tab then K",
             ),
-            (
-                Some(Lost::DetectionFailed),
-                "Face detection failed",
-                "Face detection failed",
-            ),
-        ] {
-            assert_eq!(note_text(lost, true), active);
-            assert_eq!(note_text(lost, false), inactive);
+            ("Face detection failed", "Face detection failed"),
+            ("Sharpness 100%", "Sharpness 100%"),
+            ("Blurred", "Blurred"),
+            ("Sharpness 100%, blurred", "Sharpness 100%, blurred"),
+        ];
+        for (remark, (active, inactive)) in remarks().into_iter().zip(expected) {
+            assert_eq!(remark.text(true), active);
+            assert_eq!(remark.text(false), inactive);
         }
+    }
+
+    #[test]
+    fn a_sharp_lone_photo_gets_no_remark_and_a_lost_face_goes_first() {
+        let [sharp_alone] = verdicts([sharp(0.5)]);
+        assert_eq!(sharp_alone, Verdict::default());
+        assert_eq!(Remark::of(None, sharp_alone), None);
+
+        let [is_blurred] = verdicts([blurred()]);
+        let lost = Remark::of(Some(Lost::NoFace), is_blurred);
+        assert_eq!(lost, Some(Remark::Lost(Lost::NoFace)));
     }
 }

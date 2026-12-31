@@ -9,7 +9,7 @@
 //! The limits below were chosen on 200 public photos, to which blur was added, and
 //! on a party shoot of 282 photos taken in dim light. On 200 other public photos
 //! they mark one of the untouched ones, 84% of those blurred by a disc 13 pixels
-//! wide and 76% of those smeared over 16 pixels, at [`SIDE`]. They mark one photo
+//! wide and 76% of those smeared over 16 pixels, at `SIDE`. They mark one photo
 //! of the shoot.
 
 use std::{

@@ -222,6 +222,7 @@ Why Plex, and why statics (decided in [issue #34](https://github.com/ferrocull/f
 | Close, Remove and Reject | `x-lg` (shared deliberately; they never share a context) |
 | Tag check, ticked check box | `check-lg` |
 | Ingested | `download` |
+| Blurred | `droplet-fill` |
 | Sources panel / Ingest panel | `layout-sidebar` / `layout-sidebar-reverse` |
 | Settings | `gear` |
 | Undo | `arrow-counterclockwise` |
@@ -288,6 +289,8 @@ Keyboard focus shows on text fields only, as a border in the focus color: iced 0
 ### Toolbar
 One line, always. From the left: the Sources panel, the filters, then *View*, the settings and Ingest. *View* holds what is chosen once and left alone: the sort order, how bursts and RAW with JPEG are shown, and hiding rejects. When the line is too short, the filters move into a *Filter* menu that counts the ones in force, first the ratings and labels, then the file types. A test lays the toolbar out at every width from the narrowest one possible to 1400px and fails if a control is cut off.
 
+*Blurred only* (Shift+B) says how many photographs are still to be checked, so an unfinished check never looks complete. The status bar says it too while the filter is on, because the switch can be in a closed menu, and so does an empty grid. The filter is off again at the next start: it would open a new card on an empty grid.
+
 A press outside an open menu only closes it: it never tags or focuses the photograph under it. It holds the keyboard as well: Escape closes it, and no other key reaches the photographs, since a mark must not land on one the menu hides.
 
 ### Ingest panel
@@ -303,7 +306,7 @@ It says why it is empty and offers the one action that fills it: add a directory
 A message says what did not work and what to do instead, in the photographer's words. System error codes go to the log. A failed ingest lists each file with its reason, keeps it tagged and offers a retry.
 
 ### Grid cells and captions (signature)
-A cell holds a square image area, 6px inside its mount, and under it a 24px caption that reaches the mount's edges. Around the mount 4px are kept for the focus ring. Both lie on one mount, a neutral step from the table so faint that the photographs stay the first thing seen. The square shows portrait and landscape frames at one size, so neither wins a comparison by its shape. The mount fills what a frame leaves free, so the file name visibly belongs to the picture. The caption carries, from the left: reject cross, tag check, ingested arrow, file name; then burst count, R+J, color label and rating. Pointing at a cell offers five stars in place of the rating.
+A cell holds a square image area, 6px inside its mount, and under it a 24px caption that reaches the mount's edges. Around the mount 4px are kept for the focus ring. Both lie on one mount, a neutral step from the table so faint that the photographs stay the first thing seen. The square shows portrait and landscape frames at one size, so neither wins a comparison by its shape. The mount fills what a frame leaves free, so the file name visibly belongs to the picture. The caption carries, from the left: reject cross, tag check, ingested arrow, blur drop, file name; then burst count, R+J, color label and rating. Pointing at a cell offers five stars in place of the rating.
 
 | State | Caption |
 |---|---|
@@ -313,6 +316,8 @@ A cell holds a square image area, 6px inside its mount, and under it a 24px capt
 | Rejected | A red cross before the name, and the name in secondary ink |
 | Rejected and tagged | The tagged fill, with both the cross and the check |
 | Ingested | The arrow, in the caption's ink |
+| Blurred | The drop, in the caption's ink: it is something the app measured, not a decision |
+| Partly blurred (folded burst) | The drop with the number of blurred photographs |
 
 A narrow caption drops R+J first, then shortens the file name but keeps its last characters, which tell frames apart. The current photograph has a 2px ring around its mount, white in the dark theme and black in the light one, and a lighter mount, so focus and state never hide each other.
 
@@ -324,6 +329,8 @@ The file name chip carries the frame's marks. It is always there, so tagging or 
 Compare mode keeps its two photographs between opaque bars, because here every part of both must show. Each pane has its own chip, and the active pane a 2px outline in the focus color. Values that differ between the two frames take full ink.
 
 *Z* zooms to the eyes and *K* goes to the next face. When a zoomed view that follows a person is not on a face, a short note in the secondary ink says why: after the position in the preview, after the chip in a compare pane. It never wraps and never moves the picture. In a narrow compare pane the file name is shortened to leave it room, as in a caption. Nothing about faces is drawn on a photograph: no box, no mark, no score.
+
+The same place says how sharp the photograph is, while no such note needs it: "Sharpness 82%" of the sharpest of its burst, "Blurred", or both. A photograph outside a burst gets no percentage, because the measure compares only photographs of the same subject.
 
 ### Settings
 One page in one dialog, as high as its content. Changes apply at once; the two that rebuild or move files ask first, in place.

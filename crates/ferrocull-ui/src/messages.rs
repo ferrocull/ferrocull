@@ -201,6 +201,7 @@ pub(crate) mod filters {
         },
         FilterChanged(FilterMode),
         NewOnlyToggled,
+        BlurredOnlyToggled,
         GroupRawJpegToggled,
         GroupBurstsToggled,
         ExpandBurstsToggled,

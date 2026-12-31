@@ -43,6 +43,8 @@ pub(crate) struct ViewParams<'a> {
     pub(crate) filter_mode: FilterMode,
     /// Independent "not-yet-ingested only" axis. ANDs with `filter_mode`.
     pub(crate) new_only: bool,
+    /// Only the photos that the sharpness check found blurred.
+    pub(crate) blurred_only: bool,
     pub(crate) hide_rejected: bool,
     pub(crate) group_raw_jpeg: bool,
     pub(crate) group_bursts: bool,
@@ -79,6 +81,17 @@ impl TagState {
             Self::Untagged
         }
     }
+}
+
+/// How many of the photos a grid cell stands for are blurred. Like [`TagState`], a
+/// collapsed burst speaks for all of its members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlurState {
+    /// None that the check knows of.
+    Clear,
+    /// This many of a collapsed burst, but not all.
+    Some(usize),
+    All,
 }
 
 /// What a frame's burst membership means for the view showing it: how many
@@ -456,6 +469,20 @@ impl MediaView {
             .unwrap_or_else(|| SortKey::from_item(&self.items[idx], sort_order))
     }
 
+    /// Which of the photos that `idx` stands for are blurred.
+    #[must_use]
+    pub(crate) fn blur_state(&self, idx: usize, group_bursts: bool) -> BlurState {
+        let photos = self
+            .collapsed_burst_members(idx, group_bursts)
+            .unwrap_or_else(|| std::slice::from_ref(&idx));
+        let is_blurred = |photo: &&usize| self.checks.verdict(**photo).is_blurred;
+        match photos.iter().filter(is_blurred).count() {
+            0 => BlurState::Clear,
+            blurred if blurred == photos.len() => BlurState::All,
+            blurred => BlurState::Some(blurred),
+        }
+    }
+
     /// Adjacent item in display order, or `None` at a boundary. Falls back to a
     /// computed key when `current` is being viewed but filtered out of the view.
     #[must_use]
@@ -592,7 +619,7 @@ impl MediaView {
             .burst_order
             .contains(&(self.items[idx].capture_time, idx));
         let was_shown = self.is_visible(idx);
-        let now_passing = passes(&self.items[idx], params, &self.hidden_jpeg_paths);
+        let now_passing = self.passes(idx, params);
         if was_passing == now_passing {
             // Membership and `capture_time` unchanged → bursts untouched; only
             // this item's own sort key can have moved, so reposition it.
@@ -678,15 +705,13 @@ impl MediaView {
             self.hidden_jpeg_paths.insert(jpeg, idx);
             if let Some(jidx) = sibling {
                 let jt = self.items[jidx].capture_time;
-                if self.burst_order.contains(&(jt, jidx))
-                    && !passes(&self.items[jidx], params, &self.hidden_jpeg_paths)
-                {
+                if self.burst_order.contains(&(jt, jidx)) && !self.passes(jidx, params) {
                     self.retract(jidx, params);
                 }
             }
         }
 
-        if passes(&self.items[idx], params, &self.hidden_jpeg_paths) {
+        if self.passes(idx, params) {
             self.admit(idx, params);
         }
 
@@ -717,12 +742,8 @@ impl MediaView {
             HashMap::new()
         };
 
-        let passing: Vec<usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| passes(item, params, &self.hidden_jpeg_paths))
-            .map(|(idx, _)| idx)
+        let passing: Vec<usize> = (0..self.items.len())
+            .filter(|&idx| self.passes(idx, params))
             .collect();
 
         for &idx in &passing {
@@ -1027,33 +1048,35 @@ impl MediaView {
         }
         self.burst_map[&key].first() == Some(&idx)
     }
-}
 
-/// Whether an item passes the current filters. Free function so it borrows only
-/// the hidden set, not all of `MediaView`, letting callers hold `&mut self`.
-fn passes(item: &Item, params: &ViewParams, hidden_jpeg_paths: &HashMap<PathBuf, usize>) -> bool {
-    let from_source = params
-        .selected_sources
-        .iter()
-        .any(|s| item.path.starts_with(s));
-    let passes_mode = params.filter_mode.matches(item);
-    let passes_new = !params.new_only || !item.is_ingested;
-    let not_rejected = !(params.hide_rejected && item.rating == -1);
-    let not_hidden = !params.group_raw_jpeg || !hidden_jpeg_paths.contains_key(&item.path);
-    let passes_date = matches_date_filter(item, params.selected_dates);
-    let passes_rating =
-        params.selected_ratings.is_empty() || params.selected_ratings.contains(&item.rating);
-    let passes_color = params.selected_color_labels.is_empty()
-        || params.selected_color_labels.contains(&item.color_label);
+    /// Whether an item passes the current filters.
+    fn passes(&self, idx: usize, params: &ViewParams) -> bool {
+        let item = &self.items[idx];
+        let from_source = params
+            .selected_sources
+            .iter()
+            .any(|s| item.path.starts_with(s));
+        let passes_mode = params.filter_mode.matches(item);
+        let passes_new = !params.new_only || !item.is_ingested;
+        let passes_blurred = !params.blurred_only || self.checks.verdict(idx).is_blurred;
+        let not_rejected = !(params.hide_rejected && item.rating == -1);
+        let not_hidden = !params.group_raw_jpeg || !self.hidden_jpeg_paths.contains_key(&item.path);
+        let passes_date = matches_date_filter(item, params.selected_dates);
+        let passes_rating =
+            params.selected_ratings.is_empty() || params.selected_ratings.contains(&item.rating);
+        let passes_color = params.selected_color_labels.is_empty()
+            || params.selected_color_labels.contains(&item.color_label);
 
-    from_source
-        && passes_mode
-        && passes_new
-        && not_rejected
-        && not_hidden
-        && passes_date
-        && passes_rating
-        && passes_color
+        from_source
+            && passes_mode
+            && passes_new
+            && passes_blurred
+            && not_rejected
+            && not_hidden
+            && passes_date
+            && passes_rating
+            && passes_color
+    }
 }
 
 #[cfg(test)]
@@ -1066,7 +1089,8 @@ mod tests {
     };
     use jiff::{SignedDuration, Timestamp};
 
-    use super::{BurstStatus, MediaView, TagState, ViewParams};
+    use super::{BlurState, BurstStatus, MediaView, TagState, ViewParams};
+    use crate::sharpness::tests::{blurred, sharp};
 
     fn base_time() -> Timestamp {
         "2024-01-01T12:00:00Z".parse::<Timestamp>().unwrap()
@@ -1117,6 +1141,7 @@ mod tests {
         group_raw_jpeg: bool,
         filter_mode: FilterMode,
         new_only: bool,
+        blurred_only: bool,
     }
 
     impl Params {
@@ -1133,6 +1158,7 @@ mod tests {
                 group_raw_jpeg: true,
                 filter_mode: FilterMode::All,
                 new_only: false,
+                blurred_only: false,
             }
         }
 
@@ -1141,6 +1167,7 @@ mod tests {
                 sort_order: self.sort_order,
                 filter_mode: self.filter_mode,
                 new_only: self.new_only,
+                blurred_only: self.blurred_only,
                 hide_rejected: false,
                 group_raw_jpeg: self.group_raw_jpeg,
                 group_bursts: self.group_bursts,
@@ -1167,6 +1194,7 @@ mod tests {
         let mut view = MediaView::new();
         for item in items {
             let idx = view.items.len();
+            view.checks.push(item);
             view.items.push(item.clone());
             view.item_index.insert(item.path.clone(), idx);
         }
@@ -1429,6 +1457,62 @@ mod tests {
         mutated[3].rating = 5;
         let reb = build_rebuilt(&mutated, &params);
         assert_same_derived_state(&inc, &reb);
+    }
+
+    #[test]
+    fn a_collapsed_burst_says_how_many_of_it_are_blurred() {
+        let items: Vec<Item> = (0..9).map(|n| item_at(&n.to_string(), 0, n)).collect();
+        let params = Params::new();
+        let mut view = build_incremental(&items, &params);
+        view.regroup_for_sharpness(&params.view());
+        assert_eq!(view.blur_state(0, true), BlurState::Clear);
+        for idx in 0..9 {
+            let check = if idx < 3 { blurred() } else { sharp(0.5) };
+            view.record_check(idx, check, &params.view());
+        }
+        assert_eq!(view.blur_state(0, true), BlurState::Some(3));
+
+        for idx in 3..9 {
+            view.record_check(idx, blurred(), &params.view());
+        }
+        assert_eq!(view.blur_state(0, true), BlurState::All);
+    }
+
+    /// Photos of one burst: 0 is blurred by itself, 1 only next to the others.
+    #[test]
+    fn a_result_brings_a_photo_into_the_blurred_ones() {
+        let items = [
+            item_at("a.raw", 0, 0),
+            item_at("b.raw", 0, 1),
+            item_at("c.raw", 0, 2),
+            item_at("d.raw", 20, 0),
+        ];
+        let mut params = Params::new();
+        params.blurred_only = true;
+        let mut view = build_incremental(&items, &params);
+        view.regroup_for_sharpness(&params.view());
+        assert!(view.is_view_empty());
+
+        let shown = [vec!["a.raw"], vec!["a.raw"], vec!["a.raw", "b.raw"]];
+        let checks = [blurred(), sharp(0.1), sharp(0.8)];
+        for (idx, (check, names)) in checks.into_iter().zip(shown).enumerate() {
+            view.record_check(idx, check, &params.view());
+            assert_eq!(visible_names(&view), names, "after {idx}");
+        }
+
+        let mut rebuilt = MediaView::new();
+        std::mem::swap(&mut rebuilt.checks, &mut view.checks);
+        rebuilt.items.clone_from(&view.items);
+        rebuilt.item_index.clone_from(&view.item_index);
+        rebuilt.rebuild(&params.view());
+        assert_same_derived_state(&view, &rebuilt);
+
+        // It narrows what the other filters let through.
+        params.ratings.insert(5);
+        rebuilt.mutate_item(1, &params.view(), |item| item.rating = 5);
+        rebuilt.rebuild(&params.view());
+        assert_eq!(visible_names(&rebuilt), ["b.raw"]);
+        assert_eq!(rebuilt.blur_state(1, true), BlurState::All);
     }
 
     #[test]
