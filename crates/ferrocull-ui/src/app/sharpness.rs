@@ -325,7 +325,10 @@ async fn measure_photo(
 mod tests {
     use std::{io::ErrorKind, path::PathBuf, sync::Arc};
 
-    use ferrocull_core::cache::{PreviewCache, SharpnessCache, cache_key_from_disk};
+    use ferrocull_core::{
+        cache::{PreviewCache, SharpnessCache, cache_key_from_disk},
+        sharpness::Score,
+    };
     use ferrocull_devices::{Filesystem, Source, StorageDevice};
 
     use super::{
@@ -551,6 +554,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_card_pulled_out_before_its_unmount_is_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let card = card(Filesystem::Mounted(PathBuf::from("/src")));
+        let request = sources::Message::UnmountStorage(card.device_path.clone());
+        state.sources = vec![Source::Storage(card)];
+        state.record_check(0, Check::NotKept);
+        drop(update(&mut state, Message::Noop));
+        drop(update(&mut state, Message::Sources(request)));
+        assert_eq!(state.sharpness.unmounting.len(), 1);
+
+        state.sources.clear();
+        drop(update(
+            &mut state,
+            Message::SharpnessMeasured(0, Err(unreadable())),
+        ));
+        assert!(state.sharpness.unmounting.is_empty());
+    }
+
+    #[tokio::test]
+    async fn photos_that_a_scan_brings_are_compared_as_a_burst() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        for name in ["d", "e"] {
+            let mut photo = state.media.item(0).clone();
+            photo.path.set_file_name(name);
+            drop(rescan(&mut state, photo));
+        }
+        for (idx, contrast) in [(0, 0.5), (3, 1.0), (4, 0.8)] {
+            let result = Message::SharpnessMeasured(idx, Ok(measured(0.9, contrast)));
+            drop(update(&mut state, result));
+        }
+        let percent = |idx| {
+            let score = state.media.checks().verdict(idx).score;
+            score.map(Score::percent)
+        };
+        assert_eq!([0, 3, 4].map(percent), [Some(50), Some(100), Some(80)]);
+    }
+
+    #[tokio::test]
     async fn the_focus_moves_to_the_card_that_a_result_folds_it_into() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
@@ -572,15 +615,18 @@ mod tests {
     async fn the_count_of_photos_to_check_ends_at_zero() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
-        assert_eq!(state.unchecked(), 3);
+        assert_eq!(state.left_to_check(), None, "without the filter");
+        let toggle = Message::Filters(filters::Message::BlurredOnlyToggled);
+        drop(update(&mut state, toggle));
+        assert_eq!(state.left_to_check(), Some(3));
         let kept = vec![(0, Some(measured(0.9, 0.5))), (1, None)];
         drop(update(&mut state, Message::KeptSharpness(kept)));
-        assert_eq!(state.unchecked(), 2, "one is still to be read");
+        assert_eq!(state.left_to_check(), Some(2), "one is still to be read");
         for idx in [1, 2] {
             let result = Message::SharpnessMeasured(idx, Err(unreadable()));
             drop(update(&mut state, result));
         }
-        assert_eq!(state.unchecked(), 0);
+        assert_eq!(state.left_to_check(), Some(0));
     }
 
     #[tokio::test]

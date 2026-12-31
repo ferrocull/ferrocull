@@ -762,6 +762,18 @@ mod tests {
         assert!(photo(vec![distant], 0.4, 1.0).is_blurred());
     }
 
+    #[test]
+    fn a_face_is_as_small_in_a_portrait_as_in_a_landscape_photo() {
+        // Its width is a part of the shorter side in one, of the longer in the other.
+        let mut soft = photo(vec![face(0.4, 0.1, 0.15, 0.3)], 0.7, 1.0);
+        assert!(soft.is_blurred());
+        soft.photo_size = PhotoSize {
+            width: SIZE.height,
+            height: SIZE.width,
+        };
+        assert!(!soft.is_blurred());
+    }
+
     fn percents(burst: &[Measurement]) -> Vec<Option<u8>> {
         compare(&burst.iter().collect::<Vec<_>>())
             .into_iter()
@@ -828,6 +840,14 @@ mod tests {
             photo(vec![subject(0.45, 0.8)], 0.7, 1.0),
         ];
         assert_eq!(percents(&burst), [Some(100), Some(50), None, Some(80)]);
+
+        // The largest face decides where the search starts.
+        let largest_first = [
+            photo(vec![face(0.30, 0.11, 0.5, 1.0)], 0.7, 0.1),
+            photo(vec![subject(0.35, 0.5)], 0.7, 9.0),
+            photo(vec![subject(0.40, 0.8)], 0.7, 1.0),
+        ];
+        assert_eq!(percents(&largest_first), [Some(100), Some(50), Some(80)]);
     }
 
     #[test]

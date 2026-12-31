@@ -234,6 +234,17 @@ mod tests {
         assert!(state.settings().is_none());
         assert!(state.cache_move_in_flight, "forgotten with the dialog");
 
+        let elsewhere = settings::Message::CacheDirChosen(Some(dir.path().join("elsewhere")));
+        for message in [settings::Message::Open, elsewhere] {
+            drop(update(&mut state, Message::Settings(message)));
+        }
+        let confirm = Message::Settings(settings::Message::ConfirmCacheDir);
+        assert_eq!(
+            update(&mut state, confirm).units(),
+            0,
+            "moved twice at once"
+        );
+
         finish(&mut state, cache_move).await;
         assert!(!state.cache_move_in_flight);
         assert_eq!(state.cache_dir, Some(new_root));
