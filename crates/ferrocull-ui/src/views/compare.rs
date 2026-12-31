@@ -16,7 +16,7 @@ use crate::{
     },
     styles,
     theme::{Surface, height, spacing, tokens},
-    views::{self, status},
+    views::{self, Remark, status},
     widgets::{self, ViewState},
     zoom::Lost,
 };
@@ -54,12 +54,15 @@ pub(crate) fn top_bar(
 const LABEL_WIDTH: f32 = 76.0;
 
 /// Room for the note of a pane, in its longer wording.
-const fn note_width(lost: Option<Lost>) -> f32 {
-    match lost {
+const fn note_width(remark: Option<Remark>) -> f32 {
+    match remark {
         None => 0.0,
-        Some(Lost::NoFace) => 86.0,
-        Some(Lost::DetectionFailed) => 127.0,
-        Some(Lost::NotFound) => 191.0,
+        Some(Remark::Lost(Lost::NoFace)) => 86.0,
+        Some(Remark::Lost(Lost::DetectionFailed)) => 127.0,
+        Some(Remark::Lost(Lost::NotFound)) => 191.0,
+        Some(Remark::Sharpness(_)) => 106.0,
+        Some(Remark::Blurred) => 54.0,
+        Some(Remark::BlurredSharpness(_)) => 156.0,
     }
 }
 
@@ -79,7 +82,7 @@ pub(crate) fn image_pane(
     label: &'static str,
     item: &Item,
     is_tagged: bool,
-    lost: Option<Lost>,
+    remark: Option<Remark>,
     info: Option<Element<'static, PaneEvent>>,
 ) -> Element<'static, PaneEvent> {
     let photograph = views::photograph(preview, Padding::ZERO, PaneEvent::ViewStateChanged);
@@ -93,8 +96,8 @@ pub(crate) fn image_pane(
     let heading = responsive(move |size| {
         row![
             kit::quiet_in(text(label).size(kit::TEXT), label_ink).on_press(PaneEvent::Clicked),
-            chip.within(size.width - LABEL_WIDTH - note_width(lost) - 2.0 * spacing::XS),
-            views::note(lost, is_active, tokens().ink_secondary_on_table),
+            chip.within(size.width - LABEL_WIDTH - note_width(remark) - 2.0 * spacing::XS),
+            views::note(remark, is_active, tokens().ink_secondary_on_table),
         ]
         .spacing(spacing::XS)
         .align_y(Alignment::Center)
@@ -200,8 +203,12 @@ mod tests {
     use ferrocull_core::media::Item;
     use iced::{Color, Point, Rectangle, Size};
 
-    use super::{LABEL_WIDTH, Lost, PaneEvent, image_pane, note_width};
-    use crate::{headless, styles, theme::themes, views::status::tests::item};
+    use super::{LABEL_WIDTH, Lost, PaneEvent, Remark, image_pane, note_width};
+    use crate::{
+        headless, styles,
+        theme::themes,
+        views::{status::tests::item, tests::remarks},
+    };
 
     #[test]
     fn only_the_active_pane_shows_an_outline() {
@@ -221,7 +228,7 @@ mod tests {
             "Select",
             &item(0, false),
             false,
-            Some(Lost::NotFound),
+            Some(Remark::Lost(Lost::NotFound)),
             None,
         );
         let events = headless::press(
@@ -235,8 +242,8 @@ mod tests {
 
     /// The heading of the active candidate `width` wide: its height, the place of
     /// the photograph beneath, and the widths of the label, the chip and the note.
-    fn heading(item: &Item, lost: Option<Lost>, width: f32) -> (f32, Rectangle, [f32; 3]) {
-        let pane = image_pane(None, true, "Candidate", item, true, lost, None);
+    fn heading(item: &Item, remark: Option<Remark>, width: f32) -> (f32, Rectangle, [f32; 3]) {
+        let pane = image_pane(None, true, "Candidate", item, true, remark, None);
         let laid_out = headless::lay_out(&headless::renderer(), pane, Size::new(width, 400.0));
         let [heading, photograph, ..] = laid_out.children()[0].children() else {
             panic!("a heading and a photograph");
@@ -259,17 +266,17 @@ mod tests {
         long.path
             .set_file_name("20260704_wedding_second-shooter_DSC_0001.NEF");
         for item in [item(0, false), long] {
-            for lost in [Lost::NoFace, Lost::NotFound, Lost::DetectionFailed] {
+            for remark in remarks() {
                 let clean = heading(&item, None, 438.0);
-                let noted = heading(&item, Some(lost), 438.0);
+                let noted = heading(&item, Some(remark), 438.0);
                 assert_eq!((noted.0, noted.1), (clean.0, clean.1));
                 assert_eq!(clean.2[2], 0.0);
-                let [.., whole] = heading(&item, Some(lost), 1600.0).2;
+                let [.., whole] = heading(&item, Some(remark), 1600.0).2;
                 let [label, chip, note] = noted.2;
-                assert_eq!(note, whole, "{lost:?} is cut off");
+                assert_eq!(note, whole, "{remark:?} is cut off");
                 assert!(
-                    label <= LABEL_WIDTH && note <= note_width(Some(lost)),
-                    "{lost:?}"
+                    label <= LABEL_WIDTH && note <= note_width(Some(remark)),
+                    "{remark:?}"
                 );
                 assert!(chip > 100.0, "a name of {chip}");
             }

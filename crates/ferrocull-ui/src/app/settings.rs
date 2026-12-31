@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use ferrocull_core::cache::{self, PreviewCache, ThumbnailCache};
+use ferrocull_core::cache::{self, PreviewCache, SharpnessCache, ThumbnailCache};
 use ferrocull_devices::ScannedFile;
 use iced::Task;
 
@@ -112,14 +112,12 @@ fn confirm_cache_dir(state: &mut Ferrocull) -> Task<Message> {
     let Some(new_dir) = state.settings().and_then(|s| s.pending_cache_dir.clone()) else {
         return Task::none();
     };
-    if state.scan_in_flight() {
+    if state.scan_in_flight() || state.cache_move_in_flight {
         return Task::none();
     }
     let old_root = state.cache_root().expect("cache root unresolved");
 
-    if let Some(s) = state.settings_mut() {
-        s.cache_move_in_flight = true;
-    }
+    state.cache_move_in_flight = true;
 
     Task::perform(
         tokio::task::spawn_blocking(move || {
@@ -141,9 +139,7 @@ fn handle_cache_moved(
     state: &mut Ferrocull,
     result: Result<std::path::PathBuf, Arc<cache::Error>>,
 ) {
-    if let Some(s) = state.settings_mut() {
-        s.cache_move_in_flight = false;
-    }
+    state.cache_move_in_flight = false;
 
     let new_root = match result {
         Ok(root) => root,
@@ -160,8 +156,12 @@ fn handle_cache_moved(
     let preview = PreviewCache::open_in_root(&new_root)
         .unwrap_or_else(|e| panic!("reopen preview cache at {}: {e}", new_root.display()));
 
+    let sharpness = SharpnessCache::open_in_root(&new_root)
+        .unwrap_or_else(|e| panic!("reopen sharpness cache at {}: {e}", new_root.display()));
+
     state.thumbnail_cache = Arc::new(thumbnail);
     state.preview_disk_cache = Arc::new(preview);
+    state.sharpness_cache = Arc::new(sharpness);
     state.cache_dir = Some(new_root);
     state.persist_settings();
     if let Some(s) = state.settings_mut() {
@@ -171,8 +171,9 @@ fn handle_cache_moved(
 
 impl Ferrocull {
     /// Re-run the thumbnail pipeline over the loaded media at the current resolution.
-    /// Re-emitted `ExifLoaded` events are no-ops for items already present, so
-    /// only the thumbnails regenerate.
+    /// Re-emitted `ExifLoaded` events add nothing for items already present, so only
+    /// the thumbnails regenerate, and the photos whose sharpness could not be read
+    /// are checked again.
     fn regenerate_thumbnails(&mut self) -> Task<Message> {
         let files: Vec<ScannedFile> = self
             .media
@@ -207,5 +208,45 @@ impl Ferrocull {
             self.thumbnail_resolution,
             Arc::clone(&self.thumbnail_cache),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        tests::{app, finish},
+        update,
+    };
+    use crate::messages::{Message, settings};
+
+    #[tokio::test]
+    async fn a_cache_move_goes_on_after_settings_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let new_root = dir.path().join("moved");
+        let mut send = |message| update(&mut state, Message::Settings(message));
+        drop(send(settings::Message::Open));
+        drop(send(settings::Message::CacheDirChosen(Some(
+            new_root.clone(),
+        ))));
+        let cache_move = send(settings::Message::ConfirmCacheDir);
+        drop(send(settings::Message::Close));
+        assert!(state.settings().is_none());
+        assert!(state.cache_move_in_flight, "forgotten with the dialog");
+
+        let elsewhere = settings::Message::CacheDirChosen(Some(dir.path().join("elsewhere")));
+        for message in [settings::Message::Open, elsewhere] {
+            drop(update(&mut state, Message::Settings(message)));
+        }
+        let confirm = Message::Settings(settings::Message::ConfirmCacheDir);
+        assert_eq!(
+            update(&mut state, confirm).units(),
+            0,
+            "moved twice at once"
+        );
+
+        finish(&mut state, cache_move).await;
+        assert!(!state.cache_move_in_flight);
+        assert_eq!(state.cache_dir, Some(new_root));
     }
 }

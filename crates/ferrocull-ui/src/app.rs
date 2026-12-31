@@ -8,6 +8,7 @@ mod keys;
 mod preview;
 mod profile;
 mod settings;
+mod sharpness;
 mod shortcuts;
 mod sources;
 mod window;
@@ -23,7 +24,7 @@ use std::{
 use ferrocull_core::{
     AppSettings, ColorLabel, FileCategory, Hook, IngestConfig, JobCodeHistory, NamedProfile,
     Preferences, ViewPrefs,
-    cache::{PreviewCache, ThumbnailCache, default_cache_root},
+    cache::{PreviewCache, SharpnessCache, ThumbnailCache, default_cache_root},
     media::{DateSelection, FilterMode},
     metadata_store,
     persistence::{MediaDatabase, PanelWidths},
@@ -186,9 +187,6 @@ pub(crate) struct SettingsState {
     pub(crate) pending_thumbnail_resolution: Option<u32>,
     /// Cache directory staged awaiting confirmation (destructive: moves files).
     pub(crate) pending_cache_dir: Option<PathBuf>,
-    /// A cache relocation is running; its confirm control stays disabled until
-    /// the move settles.
-    pub(crate) cache_move_in_flight: bool,
 }
 
 impl SettingsState {
@@ -196,7 +194,6 @@ impl SettingsState {
         Self {
             pending_thumbnail_resolution: None,
             pending_cache_dir: None,
-            cache_move_in_flight: false,
         }
     }
 }
@@ -225,6 +222,8 @@ struct ViewConfig {
     selected_dates: Option<DateSelection>,
     selected_ratings: BTreeSet<i8>,
     selected_color_labels: BTreeSet<Option<ColorLabel>>,
+    /// Not kept with the durable prefs: the next card would open on an empty grid.
+    blurred_only: bool,
 }
 
 impl ViewConfig {
@@ -238,6 +237,7 @@ impl ViewConfig {
             selected_dates: None,
             selected_ratings: BTreeSet::new(),
             selected_color_labels: BTreeSet::new(),
+            blurred_only: false,
         }
     }
 
@@ -247,6 +247,7 @@ impl ViewConfig {
             sort_order: self.view.sort_order,
             filter_mode: self.view.filter_mode,
             new_only: self.view.new_only,
+            blurred_only: self.blurred_only,
             hide_rejected: self.view.hide_rejected,
             group_raw_jpeg: self.view.group_raw_jpeg,
             group_bursts: self.view.group_bursts,
@@ -264,6 +265,7 @@ impl ViewConfig {
     fn has_active_filters(&self) -> bool {
         self.view.filter_mode != FilterMode::default()
             || self.view.new_only
+            || self.blurred_only
             || self.view.hide_rejected
             || self.selected_dates.is_some()
             || !self.selected_ratings.is_empty()
@@ -273,6 +275,7 @@ impl ViewConfig {
     fn clear_filters(&mut self) {
         self.view.filter_mode = FilterMode::default();
         self.view.new_only = false;
+        self.blurred_only = false;
         self.view.hide_rejected = false;
         self.selected_dates = None;
         self.selected_ratings.clear();
@@ -358,6 +361,10 @@ struct Ferrocull {
     /// Shared on-disk cache of extracted full-screen preview JPEGs, opened once
     /// at startup. Distinct from `preview_cache` (in-memory GPU allocations).
     preview_disk_cache: Arc<PreviewCache>,
+    sharpness_cache: Arc<SharpnessCache>,
+    /// The caches are moving to another place, which goes on after Settings is
+    /// closed.
+    cache_move_in_flight: bool,
     loaded_thumbs: HashMap<PathBuf, iced::widget::image::Handle>,
     /// Item indices whose thumbnails are currently in the load window (viewport
     /// plus overscan). Drives which thumbnails load and which are evicted as the
@@ -391,6 +398,7 @@ struct Ferrocull {
     /// Monotonic generation to discard stale async preview loads.
     preview_generation: u64,
     faces: faces::Visit,
+    sharpness: sharpness::Background,
     view_mode: ViewMode,
     /// Current date for "Today"/"Yesterday" headers. Updated on each message.
     today: jiff::civil::Date,
@@ -505,6 +513,10 @@ impl Ferrocull {
             PreviewCache::open_in_root(&cache_root)
                 .unwrap_or_else(|e| panic!("cannot open preview cache: {e}")),
         );
+        let sharpness_cache = Arc::new(
+            SharpnessCache::open_in_root(&cache_root)
+                .unwrap_or_else(|e| panic!("cannot open sharpness cache: {e}")),
+        );
 
         Self {
             media: MediaView::new(),
@@ -544,6 +556,8 @@ impl Ferrocull {
             expanded_months: BTreeSet::new(),
             thumbnail_cache,
             preview_disk_cache,
+            sharpness_cache,
+            cache_move_in_flight: false,
             loaded_thumbs: HashMap::new(),
             thumb_window: HashSet::new(),
             thumb_generation_dirty: false,
@@ -564,6 +578,7 @@ impl Ferrocull {
             preview_loading: HashMap::new(),
             preview_generation: 0,
             faces: faces::Visit::default(),
+            sharpness: sharpness::Background::default(),
             view_mode: ViewMode::Grid,
             today: jiff::ZonedDateTime::now().date(),
             window_scale: 1.0,
@@ -998,7 +1013,8 @@ fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
     // after the state has settled. It is a cheap no-op when nothing relevant
     // changed (no cells entered or left the window).
     let sync = state.reconcile_thumbnail_window();
-    Task::batch([task, sync])
+    let check = state.check_sharpness();
+    Task::batch([task, sync, check])
 }
 
 #[expect(
@@ -1075,6 +1091,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
         }
 
         Message::ScanBatch(events) => {
+            let mut arrived = Vec::new();
             for event in events {
                 match event {
                     ScanEvent::ExifLoaded {
@@ -1083,12 +1100,12 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                         capture_settings,
                         xmp,
                     } => {
-                        state.handle_exif_loaded(
+                        arrived.extend(state.handle_exif_loaded(
                             *file,
                             capture_time,
                             *capture_settings,
                             xmp.as_ref(),
-                        );
+                        ));
                     }
                     ScanEvent::ThumbnailCached(path, result) => {
                         if let Err(error) = result {
@@ -1101,7 +1118,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                     }
                 }
             }
-            Task::none()
+            state.take_arrivals_for_sharpness(arrived)
         }
         Message::ScanComplete(files) => state.handle_scan_complete(files),
         Message::ThumbnailsComplete => {
@@ -1211,6 +1228,14 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             state.popover = None;
             Task::none()
         }
+        Message::KeptSharpness(kept) => {
+            state.handle_kept_sharpness(kept);
+            Task::none()
+        }
+        Message::SharpnessMeasured(idx, result) => {
+            state.handle_sharpness_measured(idx, result);
+            Task::none()
+        }
         Message::HooksComplete | Message::Frame | Message::Noop => Task::none(),
         Message::SourcesRefreshed(storage_devices) => {
             state.handle_sources_refreshed(storage_devices);
@@ -1239,6 +1264,7 @@ mod tests {
         xmp::Metadata,
     };
     use ferrocull_devices::ScannedFile;
+    use iced::{Task, futures::StreamExt};
 
     use super::{ArrivalsWindow, Ferrocull, dispatch, update};
     use crate::messages::{Message, Popover, ScanEvent, grid, settings};
@@ -1265,7 +1291,10 @@ mod tests {
                 size: 0,
                 media_type: FileCategory::Raw,
                 capture_time: CaptureTime::new(jiff::Timestamp::from_second(second).unwrap(), 0),
-                capture_settings: CaptureSettings::default(),
+                capture_settings: CaptureSettings {
+                    model: Some("Z 9".to_owned()),
+                    ..CaptureSettings::default()
+                },
                 is_ingested: false,
                 jpeg_pair: None,
                 paired: Vec::new(),
@@ -1281,6 +1310,14 @@ mod tests {
 
     /// Delivers `item` as a scan does, with what its XMP sidecar holds.
     pub(super) fn arrive(state: &mut Ferrocull, item: Item, xmp: Option<Metadata>) {
+        drop(scan_batch(state, item, xmp));
+    }
+
+    pub(super) fn rescan(state: &mut Ferrocull, item: Item) -> Task<Message> {
+        scan_batch(state, item, None)
+    }
+
+    fn scan_batch(state: &mut Ferrocull, item: Item, xmp: Option<Metadata>) -> Task<Message> {
         let event = ScanEvent::ExifLoaded {
             file: Box::new(ScannedFile {
                 path: item.path,
@@ -1294,7 +1331,26 @@ mod tests {
             capture_settings: Box::new(item.capture_settings),
             xmp,
         };
-        drop(dispatch(state, Message::ScanBatch(vec![event])));
+        dispatch(state, Message::ScanBatch(vec![event]))
+    }
+
+    pub(super) async fn run(state: &mut Ferrocull, message: Message) {
+        let task = update(state, message);
+        finish(state, task).await;
+    }
+
+    pub(super) async fn finish(state: &mut Ferrocull, first: Task<Message>) {
+        let mut tasks = vec![first];
+        while let Some(task) = tasks.pop() {
+            let Some(mut actions) = iced_runtime::task::into_stream(task) else {
+                continue;
+            };
+            while let Some(action) = actions.next().await {
+                if let iced_runtime::Action::Output(next) = action {
+                    tasks.push(update(state, next));
+                }
+            }
+        }
     }
 
     #[test]

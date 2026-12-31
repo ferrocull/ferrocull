@@ -106,6 +106,11 @@ pub(super) fn shortcuts_overlay(shown: f32) -> Element<'static, Message> {
         ],
     );
 
+    let filter = shortcut_group(
+        "Filter",
+        vec![shortcut_row(&["Shift", "B"], "Show blurred only / all")],
+    );
+
     let general = shortcut_group(
         "General",
         vec![
@@ -119,7 +124,7 @@ pub(super) fn shortcuts_overlay(shown: f32) -> Element<'static, Message> {
     );
 
     let left = column![navigate, rate, tag].spacing(spacing::LG);
-    let right = column![bursts, compare, general].spacing(spacing::LG);
+    let right = column![bursts, filter, compare, general].spacing(spacing::LG);
     let columns =
         row![container(left).width(Fill), container(right).width(Fill),].spacing(spacing::LG);
 

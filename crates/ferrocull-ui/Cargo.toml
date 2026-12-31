@@ -23,6 +23,7 @@ rayon = "1.12"
 rfd = "0.18"
 ferrocull-core.workspace = true
 ferrocull-devices.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

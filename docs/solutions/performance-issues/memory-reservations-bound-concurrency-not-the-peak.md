@@ -1,6 +1,7 @@
 ---
 title: Memory reservations bound how many decodes run, not the peak
 date: 2026-12-26
+last_updated: 2026-12-31
 category: performance-issues
 module: ferrocull-core memory budgets and thumbnails
 problem_type: performance_issue
@@ -16,6 +17,7 @@ applies_when:
   - Changing how much memory a decode reserves, or how long it holds it
   - Changing the window through which a RAW file is searched
   - Changing how a large buffer grows
+  - Decoding or measuring many photos outside the reservations
 tags: [memory-budget, reservation, raw, preview, benchmark, allocator]
 ---
 
@@ -45,6 +47,14 @@ On a Ryzen 9 9950X, 64 RAW files of 200 MB with the preview last went from about
 ## Why This Works
 
 A reservation is an admission rule. It says how many files may run, and the peak follows from that number, what each one really allocates, and what the allocator keeps. Lowering a reservation raises the first and leaves the other two as they were. The last one is large: glibc serves a buffer that grows through medium sizes from its heaps and keeps much of what is freed, for each thread.
+
+## What the Allocator Keeps, and the Fixed Threshold
+
+The app itself no longer lets glibc do that for large buffers: `return_freed_memory` in `crates/ferrocull/src/main.rs` fixes the size from which a buffer goes back to the system. By default glibc raises that size, up to 32 MB, each time such a buffer is freed, so after a few photos every thread keeps the pictures it decoded.
+
+The background sharpness check showed it: checking 286 RAW files peaked at 2.0 GB, against 0.2 GB for the scan alone, and 1.8 GB stayed in use. An estimate from the buffers in the code had given 55 MB a photo. Neither fewer photos at once nor fewer model threads lowered it, which rules out what the code holds. `GLIBC_TUNABLES=glibc.malloc.mmap_threshold=1048576` did, without a rebuild: 0.6 GB, on 286 and on 1144 files. Setting the threshold cost some time, about 20 s against 14 for the 286 files.
+
+The numbers in the sections above were measured before that, with the default. Benchmarks under `crates/ferrocull-core/examples/` do not run `main.rs`, so they still have it.
 
 ## Prevention
 

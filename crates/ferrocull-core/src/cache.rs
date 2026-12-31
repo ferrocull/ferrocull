@@ -1,10 +1,11 @@
-//! Disk caching for generated JPEGs, in two namespaces under the
+//! Disk caching for what is derived from media files, in namespaces under the
 //! platform-appropriate cache root (`ferrocull/` on Linux, `Ferrocull/`
 //! elsewhere):
 //! - [`ThumbnailCache`] — grid thumbnails, in `thumbnails/`
 //! - [`PreviewCache`] — full-screen previews, in `previews/`
+//! - [`SharpnessCache`]: sharpness measurements, in `sharpness/`
 //!
-//! Both are keyed by a hash of canonical path, file size, and mtime
+//! All are keyed by a hash of canonical path, file size, and mtime
 //! ([`cache_key_from_disk`]), so cached entries are invalidated when file
 //! content changes at the same path.
 //!
@@ -22,7 +23,10 @@ use std::{
 use jiff::Timestamp;
 use twox_hash::XxHash3_128;
 
-use crate::media::{CaptureSettings, CaptureTime};
+use crate::{
+    media::{CaptureSettings, CaptureTime},
+    sharpness::Measurement,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -223,6 +227,50 @@ impl PreviewCache {
     }
 }
 
+/// Disk cache for sharpness measurements. It holds what was measured and no
+/// verdict, so a changed limit applies to photos measured before.
+pub struct SharpnessCache {
+    cache_dir: PathBuf,
+}
+
+impl SharpnessCache {
+    /// Opens or creates the cache under `root` (in its `sharpness/` namespace).
+    ///
+    /// # Errors
+    /// Returns `Error::Io` if directory creation fails.
+    pub fn open_in_root(root: &Path) -> Result<Self, Error> {
+        Ok(Self {
+            cache_dir: open_namespace_dir(root.join(SHARPNESS_NAMESPACE))?,
+        })
+    }
+
+    /// Loads the measurement of a photo. A missing or an unparseable one is a miss
+    /// (`Ok(None)`).
+    ///
+    /// # Errors
+    /// Returns `Error::Io` if a read fails for a reason other than the file
+    /// being absent.
+    pub fn load(&self, key: &str) -> Result<Option<Measurement>, Error> {
+        let entry = read_if_present(self.path_of(key))?;
+        // A write that was cut short leaves a part of the entry.
+        Ok(entry.and_then(|json| serde_json::from_slice(&json).ok()))
+    }
+
+    /// Stores the measurement of a photo by content key.
+    ///
+    /// # Errors
+    /// Returns `Error::Io` if writing fails.
+    pub fn put(&self, key: &str, measurement: &Measurement) -> Result<(), Error> {
+        let json = serde_json::to_vec(measurement).expect("serialize measurement");
+        write_entry(self.path_of(key), &json)?;
+        Ok(())
+    }
+
+    fn path_of(&self, key: &str) -> PathBuf {
+        self.cache_dir.join(format!("{key}.json"))
+    }
+}
+
 /// Creates a cache namespace directory, returning it ready for use.
 fn open_namespace_dir(cache_dir: PathBuf) -> Result<PathBuf, Error> {
     fs::create_dir_all(&cache_dir).map_err(|source| Error::Io {
@@ -356,9 +404,10 @@ pub fn cache_key_from_canonical(canonical: &Path) -> io::Result<String> {
 /// Namespace directory names under a cache root.
 const THUMBNAIL_NAMESPACE: &str = "thumbnails";
 const PREVIEW_NAMESPACE: &str = "previews";
+const SHARPNESS_NAMESPACE: &str = "sharpness";
 
-/// The default cache root — the parent of the `thumbnails/` and `previews/`
-/// namespace directories — under the platform-appropriate cache location
+/// The default cache root (the parent of the namespace directories) under the
+/// platform-appropriate cache location
 /// (`ferrocull/` on Linux, `Ferrocull/` elsewhere). `None` when no platform
 /// cache directory can be determined.
 #[must_use]
@@ -372,27 +421,23 @@ pub fn default_cache_root() -> Option<PathBuf> {
     dirs::cache_dir().map(|p| p.join(root))
 }
 
-/// Moves the thumbnail and preview cache namespaces from `old_root` to
+/// Moves the cache namespaces from `old_root` to
 /// `new_root`. Prefers `fs::rename`, falling back to copy+delete per file when
 /// the move crosses filesystems. A namespace with nothing cached yet is skipped.
 ///
 /// # Errors
 /// Returns `Error::Io` if reading, creating, copying, or removing an entry fails.
 pub fn relocate(old_root: &Path, new_root: &Path) -> Result<(), Error> {
-    move_namespace(
-        &old_root.join(THUMBNAIL_NAMESPACE),
-        &new_root.join(THUMBNAIL_NAMESPACE),
-    )?;
-    move_namespace(
-        &old_root.join(PREVIEW_NAMESPACE),
-        &new_root.join(PREVIEW_NAMESPACE),
-    )
+    for namespace in [THUMBNAIL_NAMESPACE, PREVIEW_NAMESPACE, SHARPNESS_NAMESPACE] {
+        move_namespace(&old_root.join(namespace), &new_root.join(namespace))?;
+    }
+    Ok(())
 }
 
 /// Moves every file in `from` into `to`, creating `to` first. Renames each
 /// entry, falling back to copy+delete across filesystems, then drops the emptied
-/// source directory (best effort). Cache namespaces are flat (only `{key}.jpg`
-/// and `{key}.meta` files), so a single-level walk suffices.
+/// source directory (best effort). Cache namespaces are flat (only files named
+/// after a key), so a single-level walk suffices.
 fn move_namespace(from: &Path, to: &Path) -> Result<(), Error> {
     if !from.is_dir() {
         return Ok(());
@@ -424,6 +469,10 @@ fn move_namespace(from: &Path, to: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        faces::{Bounds, Face, PhotoSize, Point},
+        sharpness::{MeasuredFace, Reading},
+    };
 
     #[test]
     fn cache_key_rejects_an_mtime_before_the_unix_epoch() {
@@ -495,6 +544,60 @@ mod tests {
         assert!(!has_meta, "preview cache writes no metadata sidecar");
     }
 
+    fn measurement() -> Measurement {
+        let bounds = Bounds {
+            x: 0.123_456_79,
+            y: -0.01,
+            width: 0.1,
+            height: 0.2,
+        };
+        let face = |reading| MeasuredFace {
+            face: Face {
+                bounds,
+                eyes: Point { x: 0.3, y: 0.7 },
+            },
+            reading,
+        };
+        let reading = Reading {
+            detail: 0.612_345_7,
+            contrast: 1.0 / 3.0,
+        };
+        Measurement {
+            photo: Some(reading),
+            faces: vec![face(Some(reading)), face(None)],
+            photo_size: PhotoSize {
+                width: 6000,
+                height: 4000,
+            },
+        }
+    }
+
+    #[test]
+    fn a_measurement_is_loaded_as_it_was_stored() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let cache = SharpnessCache::open_in_root(dir.path()).expect("open cache");
+        let not_judged = Measurement {
+            photo: None,
+            faces: Vec::new(),
+            ..measurement()
+        };
+        assert_eq!(cache.load("key").expect("load miss"), None);
+        for stored in [measurement(), not_judged] {
+            cache.put("key", &stored).expect("put measurement");
+            assert_eq!(cache.load("key").expect("load hit"), Some(stored));
+        }
+    }
+
+    #[test]
+    fn a_measurement_cut_short_is_a_miss() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let cache = SharpnessCache::open_in_root(dir.path()).expect("open cache");
+        cache.put("key", &measurement()).expect("put measurement");
+        let json = fs::read(cache.path_of("key")).expect("read entry");
+        fs::write(cache.path_of("key"), &json[..json.len() - 1]).expect("cut entry");
+        assert_eq!(cache.load("key").expect("load entry"), None);
+    }
+
     #[test]
     fn clear_drops_entries_but_keeps_cache_usable() {
         let dir = tempfile::tempdir().expect("create tempdir");
@@ -522,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn relocate_moves_both_namespaces() {
+    fn relocate_moves_every_namespace() {
         let old = tempfile::tempdir().expect("old root");
         let new = tempfile::tempdir().expect("new root");
         let capture = CaptureTime::new(Timestamp::from_second(1).expect("valid timestamp"), 0);
@@ -533,7 +636,9 @@ mod tests {
             .put("t", b"thumb", capture, &CaptureSettings::default())
             .expect("put thumb");
         previews.put("p", b"preview").expect("put preview");
-        drop((thumbs, previews));
+        let sharpness = SharpnessCache::open_in_root(old.path()).expect("open sharpness");
+        sharpness.put("s", &measurement()).expect("put measurement");
+        drop((thumbs, previews, sharpness));
 
         relocate(old.path(), new.path()).expect("relocate");
 
@@ -546,6 +651,11 @@ mod tests {
         assert!(
             moved_previews.load("p").expect("load preview").is_some(),
             "preview followed the move"
+        );
+        let moved_sharpness = SharpnessCache::open_in_root(new.path()).expect("reopen sharpness");
+        assert_eq!(
+            moved_sharpness.load("s").expect("load measurement"),
+            Some(measurement())
         );
 
         assert!(

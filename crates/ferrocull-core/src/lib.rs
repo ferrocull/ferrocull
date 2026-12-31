@@ -19,6 +19,7 @@ pub mod pattern;
 pub mod persistence;
 pub mod profiles;
 pub mod scan;
+pub mod sharpness;
 pub mod thumbnail;
 pub mod xmp;
 
@@ -30,7 +31,7 @@ use jiff::Timestamp;
 /// Scans and ingest copies are I/O-bound, and storage throughput collapses
 /// when many reads interleave, so a few near-sequential streams beat a full
 /// fan-out. Interleaving costs most on SD cards.
-pub(crate) const READ_CONCURRENCY: usize = 2;
+pub const READ_CONCURRENCY: usize = 2;
 pub use copy::Error as CopyError;
 pub use ferrocull_media::{FileCategory, categorize_extension, is_media_file};
 pub use fingerprint::ingest_fingerprint;

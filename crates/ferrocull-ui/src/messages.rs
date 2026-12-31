@@ -201,6 +201,7 @@ pub(crate) mod filters {
         },
         FilterChanged(FilterMode),
         NewOnlyToggled,
+        BlurredOnlyToggled,
         GroupRawJpegToggled,
         GroupBurstsToggled,
         ExpandBurstsToggled,
@@ -303,16 +304,19 @@ pub(crate) mod settings {
     }
 }
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use ferrocull_core::{
     Hook,
     faces::Faces,
     media::{CaptureSettings, CaptureTime},
+    sharpness::Measurement,
     xmp::Metadata,
 };
 use ferrocull_devices::ScannedFile;
 use iced::keyboard::{Key, Modifiers};
+
+use crate::sharpness::MeasureError;
 
 /// One unit of scan progress, drained from the pipeline in batches (see
 /// [`Message::ScanBatch`]). The pipeline emits two of these per file — EXIF
@@ -454,6 +458,9 @@ pub(crate) enum Message {
     /// The faces of a photo, or why they could not be searched for, with the
     /// number of the visit to the preview that asked.
     FacesDetected(u64, PathBuf, Result<Faces, String>),
+    /// For each of these photos, the sharpness measured when it was checked before.
+    KeptSharpness(Vec<(usize, Option<Measurement>)>),
+    SharpnessMeasured(usize, Result<Measurement, Arc<MeasureError>>),
     HooksComplete,
     SourcesRefreshed(Result<Vec<ferrocull_devices::StorageDevice>, ferrocull_devices::ScanError>),
     MountResult(PathBuf, Result<PathBuf, String>),

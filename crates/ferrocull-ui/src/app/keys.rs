@@ -11,7 +11,7 @@ use ferrocull_core::ColorLabel;
 use iced::keyboard::{Key, Modifiers, key::Named};
 
 use super::{Ferrocull, Modal, ViewMode};
-use crate::messages::{Message, Panel, compare, grid, preview, settings};
+use crate::messages::{Message, Panel, compare, filters, grid, preview, settings};
 
 const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.union(Modifiers::SHIFT);
 
@@ -233,6 +233,11 @@ impl Ferrocull {
             // Photo Mechanic's Ingest. The full-screen views cover the panel.
             Modifiers::COMMAND if letter == 'g' => match self.view_mode {
                 ViewMode::Grid => vec![Message::TogglePanel(Panel::Right)],
+                ViewMode::Compare(_) | ViewMode::Preview(_) => Vec::new(),
+            },
+            // The full-screen views show one photo whatever the filters say.
+            Modifiers::SHIFT if letter == 'b' => match self.view_mode {
+                ViewMode::Grid => vec![Message::Filters(filters::Message::BlurredOnlyToggled)],
                 ViewMode::Compare(_) | ViewMode::Preview(_) => Vec::new(),
             },
             _ => handle_command_chord(letter, modifiers),
@@ -1037,9 +1042,13 @@ mod tests {
         for view_mode in every_view() {
             state.view_mode = view_mode;
             for letter in ["t", "x", "h", "v", "b", "i", "o", "g", "l"] {
-                // Ctrl+G is a shortcut of its own: Photo Mechanic's Ingest.
-                let is_bound =
-                    |held| held == Modifiers::NONE || (letter == "g" && held == Modifiers::COMMAND);
+                // Two are shortcuts of their own: Ctrl+G, Photo Mechanic's Ingest,
+                // and Shift+B, the filter for blurred photos.
+                let is_bound = |held| {
+                    held == Modifiers::NONE
+                        || (letter == "g" && held == Modifiers::COMMAND)
+                        || (letter == "b" && held == Modifiers::SHIFT)
+                };
                 for held in all_modifiers().filter(|held| !is_bound(*held)) {
                     assert_presses(&mut state, [(character(letter).holding(held), &[])]);
                 }
@@ -1422,6 +1431,7 @@ mod tests {
                 (character("h"), &["Compare(EnterHorizontal)"]),
                 (character("v"), &["Compare(EnterVertical)"]),
                 (character("b"), &["Grid(ToggleFocusedBurst)"]),
+                (shifted("b", "B"), &["Filters(BlurredOnlyToggled)"]),
                 (character("o"), &[]),
                 (character("g"), &[]),
                 (character("l"), &[]),
@@ -1438,6 +1448,7 @@ mod tests {
                 (character("h"), &["Compare(EnterHorizontal)"]),
                 (character("v"), &["Compare(EnterVertical)"]),
                 (character("b"), &["Preview(ToggleBurst)"]),
+                (shifted("b", "B"), &[]),
                 (character("z"), &["Preview(ToggleZoom)"]),
                 (character("k"), &["Preview(NextFace)"]),
                 (character("i"), &["ToggleInfoStrip"]),

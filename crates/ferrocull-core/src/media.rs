@@ -151,6 +151,20 @@ impl CaptureTime {
     }
 }
 
+/// Fewest photos of a burst: a pair is never one.
+const MIN_BURST: usize = 3;
+
+/// The bursts among `ordered`, which are indices in the order in which the photos
+/// were taken: each photo is within the burst threshold of the one before.
+pub fn burst_runs(
+    ordered: &[usize],
+    taken: impl Fn(usize) -> CaptureTime,
+) -> impl Iterator<Item = &[usize]> {
+    ordered
+        .chunk_by(move |&a, &b| taken(a).within_burst_threshold(&taken(b)))
+        .filter(|run| run.len() >= MIN_BURST)
+}
+
 impl Ord for CaptureTime {
     fn cmp(&self, other: &Self) -> Ordering {
         self.second

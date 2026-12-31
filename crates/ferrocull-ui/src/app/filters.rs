@@ -53,6 +53,9 @@ pub(super) fn update(state: &mut Ferrocull, msg: filters::Message) -> Task<Messa
             state.config.view.new_only = !state.config.view.new_only;
             state.persist_settings();
         }
+        filters::Message::BlurredOnlyToggled => {
+            state.config.blurred_only = !state.config.blurred_only;
+        }
         filters::Message::GroupRawJpegToggled => {
             state.config.view.group_raw_jpeg = !state.config.view.group_raw_jpeg;
             state.persist_settings();
@@ -207,6 +210,19 @@ mod tests {
         update,
     };
     use crate::messages::{filters::Message, grid};
+
+    #[test]
+    fn clear_filters_shows_the_sharp_photos_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        drop(update(&mut state, Message::BlurredOnlyToggled));
+        assert!(state.media.is_view_empty());
+        assert!(state.config.has_active_filters());
+
+        drop(update(&mut state, Message::ClearAll));
+        assert_eq!(state.media.visible_len(), 3);
+        assert!(!state.config.has_active_filters());
+    }
 
     #[test]
     fn choosing_what_is_already_shown_keeps_the_place() {

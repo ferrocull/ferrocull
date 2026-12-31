@@ -18,7 +18,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use crate::{
     app::file_count,
     kit,
-    media_view::{BurstStatus, TagState},
+    media_view::{BlurState, BurstStatus, TagState},
     styles,
     theme::{spacing, tokens},
     views::caption,
@@ -765,10 +765,11 @@ pub(crate) struct Insets {
 
 /// Visual interaction state for a thumbnail cell.
 #[derive(Clone, Copy)]
-struct CellState {
-    tag: TagState,
-    is_hovered: bool,
-    is_focused: bool,
+pub(super) struct CellState {
+    pub(super) tag: TagState,
+    pub(super) blur: BlurState,
+    pub(super) is_hovered: bool,
+    pub(super) is_focused: bool,
 }
 
 /// Renders a virtualized thumbnail grid: only the rows intersecting the viewport
@@ -797,6 +798,7 @@ pub(crate) fn thumbnail_grid<'a>(
     items: &'a [Item],
     sorted_view: &'a BTreeMap<SortKey, usize>,
     tag_state: impl Fn(usize) -> TagState + 'a,
+    blur_state: impl Fn(usize) -> BlurState + 'a,
     files_behind: impl Fn(usize) -> usize + 'a,
     burst_status: impl Fn(usize) -> Option<BurstStatus> + 'a,
     loaded_thumbs: &'a HashMap<PathBuf, image::Handle>,
@@ -838,6 +840,7 @@ pub(crate) fn thumbnail_grid<'a>(
             let cell_hovered_star = if is_hovered { hovered_star } else { None };
             let state = CellState {
                 tag: tag_state(idx),
+                blur: blur_state(idx),
                 is_hovered,
                 is_focused: focused_index == Some(idx),
             };
@@ -1110,10 +1113,9 @@ fn thumbnail_card(
     });
     let caption = caption::caption(
         item,
-        state.tag,
+        state,
         burst,
         show_pair,
-        state.is_hovered,
         hovered_star,
         parts.image.width + 2.0 * parts.mat,
     )
@@ -1184,7 +1186,7 @@ mod tests {
 
     use crate::{
         headless,
-        media_view::TagState,
+        media_view::{BlurState, TagState},
         theme::{spacing, tokens},
     };
 
@@ -2150,6 +2152,7 @@ mod tests {
             items,
             view,
             |_| TagState::Untagged,
+            |_| BlurState::Clear,
             move |_| files,
             |_| None,
             thumbs,
@@ -2226,6 +2229,7 @@ mod tests {
         let white = iced::widget::image::Handle::from_rgba(120, 180, vec![255; 120 * 180 * 4]);
         let state = CellState {
             tag: TagState::Untagged,
+            blur: BlurState::Clear,
             is_hovered: false,
             is_focused: false,
         };

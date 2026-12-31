@@ -118,6 +118,10 @@ pub(crate) fn ingested<'a>() -> Text<'a> {
     bootstrap::download()
 }
 
+pub(crate) fn blurred<'a>() -> Text<'a> {
+    bootstrap::droplet_fill()
+}
+
 pub(crate) fn settings<'a>() -> Text<'a> {
     bootstrap::gear()
 }

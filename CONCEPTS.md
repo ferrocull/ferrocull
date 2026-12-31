@@ -62,6 +62,12 @@ A run of consecutive **Media files**, each captured within a short threshold of 
 
 A collapsed burst behaves as one photo everywhere the grid's order is navigated, the **Preview** included: it is shown as its representative, the earliest-captured member, and rating, labelling or tagging any member applies to all of them. Clicking a star or a color label, or rejecting, gives every member that value, and clears it only when every member already has it. The tag toggle works the same way: it tags every member, and untags them only when all are already tagged.
 
+### Blurred
+What the background check says of a photo that is obviously out of focus or shaken, or clearly softer than the sharpest of its **Burst**. It is a measurement, not a decision: it never rejects, tags or rates anything, and is not written to XMP.
+*Avoid:* Soft, bad, unusable
+
+For this check a burst is made of all loaded photos that one camera took into one folder in quick succession, whatever the filters show. The photos of a burst also have a **Sharpness**: a percentage of its sharpest photo, measured on the same person when one is followed through the burst. Photos too close to tell apart all have 100%. A photo that cannot be judged, such as a video or one with a small embedded preview, gets neither.
+
 ### Preview
 The full-size single-photo view opened from the grid, navigating the same filtered, sorted order the grid shows.
 *Avoid:* Loupe, viewer

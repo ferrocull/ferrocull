@@ -26,6 +26,8 @@ Compare mode puts two frames side by side and locks zoom and pan together.
 
 ![Compare mode, two frames of the same scene side by side, both zoomed to the same region](assets/screenshots/compare.jpg)
 
+Once the thumbnails are there, Ferrocull checks every photo for missed focus and motion blur, on your machine. Blurred photos get a mark and a filter, and the photos of a burst show how sharp they are next to the sharpest one. It never rejects a photo for you.
+
 **Ingest.** Copy from a card or a folder to a primary destination plus as many backups as you want, renamed by pattern, verified with SHA256, videos routed somewhere of their own, post-copy hooks, and XMP sidecars written on the way out.
 
 A hook is a shell command that runs after an ingest. It gets the photo destination in `FERROCULL_DEST_DIR` and the video destination in `FERROCULL_VIDEOS_DEST_DIR`, which is set even when the ingest had no videos. `FERROCULL_FILE_LIST` is the path of a text file that names the copied photos and videos, one per line, and `FERROCULL_FILE_COUNT` is their number. Only the primary file of each is listed, not a JPEG paired with a RAW or a sidecar. A photo or video that missed a destination or a backup is left out, and hooks do not run when none is left.
@@ -51,6 +53,7 @@ Alpha. There are no tagged releases yet, so Ferrocull is built from source. It i
 What is not there yet:
 
 - RAW previews come from the JPEG the camera embedded in the file. That makes a card load fast, and the cost is that zoom stops where the camera's preview stops.
+- The blur check is cautious, so it misses part of the blurred photos. It does not judge a photo whose embedded preview is under 1600 pixels.
 - Videos are copied and renamed on ingest, but they are not thumbnailed and they do not play.
 - Tethered cameras are not detected. A camera plugged in over USB is listed on its own only when it shows up as a removable drive, the way a card does.
 - The app is untested on Windows. CI builds and tests the device backend and the culling engine there, but not the UI.
