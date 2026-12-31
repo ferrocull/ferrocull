@@ -261,6 +261,8 @@ enum Choice {
     /// The one nearest to the face last seen of a person, in a photo taken this far
     /// apart.
     Nearest(Reference, Gap),
+    /// The same, or the largest face if none is the person's.
+    NearestOrLargest(Reference, Gap),
 }
 
 impl Following {
@@ -289,6 +291,9 @@ impl Following {
         let index = match choice {
             Choice::Largest => Some(0),
             Choice::Nearest(person, gap) => find_match(person, found, *gap),
+            Choice::NearestOrLargest(person, gap) => {
+                Some(find_match(person, found, *gap).unwrap_or(0))
+            }
         };
         match index {
             Some(index) => self.place(found, index),
@@ -497,10 +502,13 @@ impl Panes {
                 select.choice = Choice::Nearest(person.clone(), Gap::QuickSuccession);
             } else if self.candidate.lost().is_some() {
                 select.choice = Choice::Largest;
-            } else if let (Choice::Nearest(_, kept), Gap::Longer) = (&mut select.choice, gap) {
-                // A candidate that follows nobody yet is to show the person of the
-                // select, whatever the gap.
-                *kept = gap;
+            } else if let Choice::Nearest(person, kept) | Choice::NearestOrLargest(person, kept) =
+                &select.choice
+            {
+                // Nobody looked for the person in this photo yet. Once somebody does,
+                // it ends as if the candidate had been searched before.
+                let gap = if gap == Gap::Longer { gap } else { *kept };
+                select.choice = Choice::NearestOrLargest(person.clone(), gap);
             }
         }
         self.select.look_again();
@@ -1241,6 +1249,24 @@ pub(crate) mod tests {
         panes.promote(longer.gap, pair(None, None));
         panes.settle(pair(Some(&candidate), None));
         assert_view(&panes.select, 4.0, 0.9, 0.8);
+    }
+
+    #[test]
+    fn a_candidate_promoted_early_without_the_person_shows_its_largest_face() {
+        let (select, candidate) = (two_faces(0.0), found(&[STRANGER]));
+        let mut panes = both_zoomed(pair(Some(&select), None));
+        panes.promote(Gap::QuickSuccession, pair(None, None));
+        panes.settle(pair(Some(&candidate), None));
+        assert_view(&panes.select, 4.0, 0.9, 0.8);
+        assert_eq!(panes.select.lost(), None);
+
+        let mut unlocked = Panes {
+            is_locked: false,
+            ..Panes::default()
+        };
+        unlocked.toggle(Select, pair(Some(&select), Some(&candidate)));
+        unlocked.promote(Gap::QuickSuccession, pair(Some(&candidate), None));
+        assert_view(&unlocked.select, 4.0, 0.9, 0.8);
     }
 
     #[test]
