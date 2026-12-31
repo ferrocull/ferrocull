@@ -45,6 +45,8 @@ enum Placement {
     Pending,
     /// On the face of the person, in the photo shown.
     OnEyes,
+    /// On the largest face for want of the select, to go to the person if it loads.
+    StandingIn,
     Lost(Lost),
 }
 
@@ -65,7 +67,9 @@ impl Pane {
             Self::Free(view) => Some(*view),
             Self::Following(following) => match following.placement {
                 Placement::Pending => None,
-                Placement::OnEyes | Placement::Lost(_) => Some(following.view),
+                Placement::OnEyes | Placement::StandingIn | Placement::Lost(_) => {
+                    Some(following.view)
+                }
             },
         }
     }
@@ -114,9 +118,9 @@ impl Pane {
     pub(crate) fn next_face(&mut self, detected: Option<&Detected>) {
         match self {
             Self::Fitted | Self::Waiting => {}
-            Self::Free(view) => {
+            Self::Free(_) => {
                 if detected.is_some() {
-                    *self = Self::Following(Following::at(*view));
+                    self.follow_from_here();
                     self.settle(detected);
                 }
             }
@@ -124,19 +128,26 @@ impl Pane {
                 let Some(Detected::Found(found)) = detected else {
                     return;
                 };
-                let next = match (following.placement, &following.choice) {
-                    (Placement::OnEyes, Choice::Nearest(person, _)) => found
+                let next = match (following.placement, following.person_shown()) {
+                    (_, Some(person)) => found
                         .faces
                         .iter()
                         .position(|face| *face == person.face)
                         .map(|index| (index + 1) % found.faces.len())
                         .expect("the face followed is not one of the photo's"),
-                    (Placement::Lost(_), _) if !found.faces.is_empty() => 0,
+                    (Placement::Lost(_), None) if !found.faces.is_empty() => 0,
                     _ => return,
                 };
                 following.drag = Vector::ZERO;
                 following.place(found, next);
             }
+        }
+    }
+
+    /// Make a free view follow a face, at its scale.
+    fn follow_from_here(&mut self) {
+        if let Self::Free(view) = self {
+            *self = Self::Following(Following::at(*view));
         }
     }
 
@@ -157,6 +168,32 @@ impl Pane {
         if let Self::Following(following) = self {
             following.placement = Placement::Pending;
         }
+    }
+
+    /// Show the eyes themselves on the next face.
+    const fn forget_drag(&mut self) {
+        if let Self::Following(following) = self {
+            following.drag = Vector::ZERO;
+        }
+    }
+
+    /// The face the view is on was taken for want of the select.
+    fn stand_in(&mut self) {
+        if let Self::Following(following) = self
+            && following.placement == Placement::OnEyes
+        {
+            following.placement = Placement::StandingIn;
+        }
+    }
+
+    const fn is_standing_in(&self) -> bool {
+        matches!(
+            self,
+            Self::Following(Following {
+                placement: Placement::StandingIn,
+                ..
+            })
+        )
     }
 
     /// Put a view that waits for the faces of the photo on one of them, once they
@@ -269,7 +306,7 @@ impl Following {
     /// The person, if the view is on their eyes.
     const fn person_shown(&self) -> Option<&Reference> {
         match (self.placement, &self.choice) {
-            (Placement::OnEyes, Choice::Nearest(person, _)) => Some(person),
+            (Placement::OnEyes | Placement::StandingIn, Choice::Nearest(person, _)) => Some(person),
             _ => None,
         }
     }
@@ -307,9 +344,6 @@ pub(crate) struct Panes {
     pub(crate) candidate: Pane,
     /// Whether both have the same scale and the same drag.
     pub(crate) is_locked: bool,
-    /// Whether the candidate is on its largest face because the select did not
-    /// load, and is to go to the person if it does.
-    is_candidate_provisional: bool,
 }
 
 /// What is known of the two photos in Compare.
@@ -344,7 +378,6 @@ impl Default for Panes {
             select: Pane::Fitted,
             candidate: Pane::Fitted,
             is_locked: true,
-            is_candidate_provisional: false,
         }
     }
 }
@@ -411,26 +444,32 @@ impl Panes {
     /// the select, and not the reverse.
     pub(crate) fn next_face(&mut self, active: compare::Pane, photos: Pair) {
         let both_start = self.is_locked && matches!(self.select, Pane::Free(_));
-        if active == compare::Pane::Select || both_start {
+        if both_start && matches!(photos.select, Select::Unreadable) {
+            if photos.candidate.is_none() {
+                return;
+            }
+            self.select.follow_from_here();
+            self.candidate.follow_from_here();
+        } else if active == compare::Pane::Select || both_start {
             let before = self.select.clone();
             self.select.next_face(photos.select.known());
             if self.select == before {
                 return;
             }
-            if let (true, Pane::Free(view)) = (both_start, &self.candidate) {
-                self.candidate = Pane::Following(Following::at(*view));
+            if both_start {
+                self.candidate.follow_from_here();
             }
+            self.candidate.forget_drag();
             if self.is_locked {
                 self.candidate.align(&self.select);
             }
             self.candidate.look_again();
-        } else if let Pane::Free(view) = self.candidate {
+        } else if matches!(self.candidate, Pane::Free(_)) {
             if photos.candidate.is_some() && self.choice(photos).is_some() {
-                self.candidate = Pane::Following(Following::at(view));
+                self.candidate.follow_from_here();
             }
         } else {
             self.candidate.next_face(photos.candidate);
-            self.is_candidate_provisional = false;
             if self.is_locked {
                 self.candidate.align(&self.select);
             }
@@ -454,12 +493,12 @@ impl Panes {
             }
         }
         if let Pane::Following(select) = &mut self.select {
-            if !self.candidate.is_undecided() {
-                select.choice = self.candidate.person().map_or(Choice::Largest, |person| {
-                    Choice::Nearest(person.clone(), Gap::QuickSuccession)
-                });
+            if let Some(person) = self.candidate.person() {
+                select.choice = Choice::Nearest(person.clone(), Gap::QuickSuccession);
+            } else if self.candidate.lost().is_some() {
+                select.choice = Choice::Largest;
             } else if let (Choice::Nearest(_, kept), Gap::Longer) = (&mut select.choice, gap) {
-                // A candidate still without a place was to show the person of the
+                // A candidate that follows nobody yet is to show the person of the
                 // select, whatever the gap.
                 *kept = gap;
             }
@@ -494,15 +533,15 @@ impl Panes {
         let [select_waited, candidate_waited] =
             [&self.select, &self.candidate].map(|pane| *pane == Pane::Waiting);
         self.select.settle(photos.select.known());
-        if self.is_candidate_provisional && photos.select.known().is_some() {
+        if self.candidate.is_standing_in() && photos.select.known().is_some() {
             self.candidate.look_again();
         }
         let was_undecided = self.candidate.is_undecided();
         if let Some(choice) = self.choice(photos) {
             self.candidate.settle_on(&choice, photos.candidate);
         }
-        if was_undecided && !self.candidate.is_undecided() {
-            self.is_candidate_provisional = matches!(photos.select, Select::Unreadable);
+        if was_undecided && matches!(photos.select, Select::Unreadable) {
+            self.candidate.stand_in();
         }
         // A pane that opens late takes what was done in the other one meanwhile.
         if self.is_locked && candidate_waited {
@@ -1018,6 +1057,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_free_view_finds_a_face_beside_a_select_that_did_not_load() {
+        let (select, candidate) = (found(&[FRIEND]), two_faces(0.0));
+        let beside_unreadable = |detected| Pair {
+            select: super::Select::Unreadable,
+            ..pair(None, detected)
+        };
+        for active in [Select, Candidate] {
+            let mut panes = Panes::default();
+            panes.apply(Candidate, wheel(Direction::In));
+            let free = panes.clone();
+            panes.next_face(active, beside_unreadable(None));
+            assert_eq!(panes, free, "the faces are not known yet");
+
+            panes.next_face(active, beside_unreadable(Some(&candidate)));
+            assert_view(&panes.candidate, 1.25, 0.3, 0.4);
+            assert_eq!(panes.select.view(), None);
+
+            panes.settle(pair(Some(&select), Some(&candidate)));
+            assert_view(&panes.select, 1.25, 0.6, 0.4);
+            assert_view(&panes.candidate, 1.25, 0.6, 0.4);
+        }
+    }
+
+    #[test]
     fn a_free_candidate_follows_alone_without_the_lock() {
         let (select, candidate) = (two_faces(0.0), found(&[STRANGER, (0.32, 0.4, 0.1)]));
         let mut panes = Panes {
@@ -1130,6 +1193,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_next_face_of_the_select_forgets_the_drag_of_an_unlocked_candidate() {
+        let (select, candidate) = (two_faces(0.0), two_faces(0.02));
+        let photos = pair(Some(&select), Some(&candidate));
+        let mut panes = both_zoomed(photos);
+        panes.toggle_lock(Select, photos);
+        panes.apply(Candidate, wheel(Direction::In));
+        panes.apply(Candidate, drag(0.1, 0.0));
+        panes.next_face(Select, photos);
+        assert_view(&panes.select, 4.0, 0.6, 0.4);
+        assert_view(&panes.candidate, 5.0, 0.62, 0.4);
+    }
+
+    #[test]
     fn a_promoted_candidate_keeps_its_person() {
         let (select, candidate, next) = (two_faces(0.0), two_faces(0.02), two_faces(0.04));
         let photos = pair(Some(&select), Some(&candidate));
@@ -1195,6 +1271,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_promoted_candidate_that_followed_nobody_shows_the_person_of_the_select() {
+        let (select, candidate, next) = (two_faces(0.0), two_faces(0.02), two_faces(0.04));
+        let photos = pair(Some(&select), Some(&candidate));
+        for gesture in [None, Some(wheel(Direction::In))] {
+            let mut panes = Panes {
+                is_locked: false,
+                ..Panes::default()
+            };
+            panes.toggle(Select, photos);
+            panes.next_face(Select, photos);
+            if let Some(gesture) = gesture {
+                panes.apply(Candidate, gesture);
+            }
+            let before = panes.candidate.clone();
+            panes.promote(photos.gap, pair(Some(&candidate), Some(&next)));
+            assert_view(&panes.select, 4.0, 0.62, 0.4);
+            assert_eq!(panes.candidate, before);
+        }
+    }
+
+    #[test]
     fn without_the_lock_only_the_active_pane_zooms() {
         let (select, candidate) = (two_faces(0.0), found(&[STRANGER, (0.32, 0.4, 0.1)]));
         let mut panes = Panes {
@@ -1224,6 +1321,20 @@ pub(crate) mod tests {
 
         unlocked.toggle_lock(Select, photos);
         assert_eq!(unlocked, Panes::default());
+    }
+
+    #[test]
+    fn the_lock_aligns_panes_that_both_follow() {
+        let (select, candidate) = (two_faces(0.0), two_faces(0.02));
+        let photos = pair(Some(&select), Some(&candidate));
+        let mut panes = both_zoomed(photos);
+        panes.toggle_lock(Candidate, photos);
+        panes.apply(Candidate, wheel(Direction::In));
+        panes.apply(Candidate, drag(0.1, 0.0));
+        assert_view(&panes.select, 4.0, 0.3, 0.4);
+        panes.toggle_lock(Candidate, photos);
+        assert_view(&panes.select, 5.0, 0.38, 0.4);
+        assert_view(&panes.candidate, 5.0, 0.4, 0.4);
     }
 
     #[test]
