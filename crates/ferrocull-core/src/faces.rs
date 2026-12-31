@@ -189,13 +189,22 @@ impl Placed {
 /// Find the faces of a photo in its preview, as
 /// [`extract_largest_preview`](thumbnail::extract_largest_preview) returns it.
 pub fn detect(preview: &[u8]) -> Result<Faces, Error> {
-    let (fine, (width, height)) = decode_upright(preview, FINE.side)?;
     // The memory reserved for the decode is given back by now: the model runs on
     // rayon threads.
+    let (fine, photo_size) = decode_upright(preview, FINE.side)?;
+    detect_in(fine, photo_size)
+}
+
+/// Find the faces in a photo decoded upright, whose full size is `photo_size`.
+/// It must not be called while the thread holds a memory reservation.
+pub(crate) fn detect_in(image: RgbImage, (width, height): (u32, u32)) -> Result<Faces, Error> {
+    let shrink = |larger: RgbImage, side: u32| {
+        let side = side.min(larger.width().max(larger.height()));
+        resize_fast(DynamicImage::ImageRgb8(larger), side)
+    };
+    let fine = shrink(image, FINE.side)?;
     let mut detections = FINE.run(&fine)?;
-    let side = COARSE.side.min(fine.width().max(fine.height()));
-    let coarse = resize_fast(DynamicImage::ImageRgb8(fine), side)?;
-    detections.extend(COARSE.run(&coarse)?);
+    detections.extend(COARSE.run(&shrink(fine, COARSE.side)?)?);
     Ok(Faces {
         faces: merge(detections),
         photo_size: PhotoSize { width, height },

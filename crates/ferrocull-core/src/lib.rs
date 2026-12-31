@@ -19,6 +19,7 @@ pub mod pattern;
 pub mod persistence;
 pub mod profiles;
 pub mod scan;
+pub mod sharpness;
 pub mod thumbnail;
 pub mod xmp;
 
