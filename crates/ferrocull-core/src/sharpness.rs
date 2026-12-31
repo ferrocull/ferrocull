@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     faces::{self, Bounds, Error, Face, Faces, Gap, PhotoSize},
-    media::Item,
+    media::{Item, burst_runs},
     thumbnail::decode_upright,
 };
 
@@ -50,6 +50,10 @@ const MIN_TILE: usize = 6;
 
 /// Lowest mean squared gradient of a tile with something to measure in it.
 const MIN_ENERGY: f32 = 10.0;
+
+/// Brightness added to that of a part, which keeps the noise of a nearly black one
+/// from counting as contrast.
+const NOISE_FLOOR: f32 = 10.0;
 
 /// Below it, the sharpest tiles of a photo are blurred.
 const BLURRED_PHOTO: f32 = 0.50;
@@ -220,13 +224,13 @@ impl Score {
 /// Compare the photos of a burst, given in the order in which they were taken. A
 /// photo without the subject that the others are compared on has no score.
 ///
-/// The subject is a face that at least half of the photos show, and the sharpest
-/// parts of the photos otherwise.
+/// The subject is a face that at least half of the photos show, and no fewer than
+/// two, or else the sharpest parts of the photos.
 #[must_use]
 pub fn compare(burst: &[&Measurement]) -> Vec<Option<Score>> {
     let of_subject = follow_subject(burst);
     let shown = of_subject.iter().flatten().count();
-    let contrasts = if shown * 2 >= burst.len() {
+    let contrasts = if shown >= 2 && shown * 2 >= burst.len() {
         of_subject
     } else {
         burst.iter().map(|photo| photo.photo).collect()
@@ -371,8 +375,7 @@ impl Gradients {
         let amplitude = amplitudes.into_iter().fold(f32::INFINITY, f32::min);
         Some(Reading {
             detail,
-            // The constant keeps the noise of a nearly black part from counting.
-            contrast: amplitude / (self.brightness_in(&tiles) + 10.0),
+            contrast: amplitude / (self.brightness_in(&tiles) + NOISE_FLOOR),
         })
     }
 
@@ -522,8 +525,8 @@ fn smooth(raw: &[f32], width: usize) -> Vec<f32> {
     smoothed
 }
 
-/// The pixel at `position` along a side, from 0 to 1. Positions past the edges
-/// give the edge.
+/// The pixel at `position` along a side, from 0 to 1. A position past the end
+/// gives a pixel past the end.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -541,14 +544,13 @@ const fn count(number: usize) -> f32 {
     number as f32
 }
 
-/// Fewest photos of a burst.
-const MIN_BURST: usize = 3;
-
 /// The bursts among `items`, as indices in the order in which the photos were
 /// taken. Filters and grouping have no part in it.
 ///
 /// Photos of one burst come from one folder and one camera, each within a second
-/// of the one before. A JPEG next to its RAW is left out: the RAW stands for it.
+/// of the one before. A JPEG next to its RAW is left out: the RAW stands for it. So
+/// is a photo that names no camera: it often has no capture time either, and files
+/// written together would pass for a burst.
 #[must_use]
 pub fn bursts(items: &[Item]) -> Vec<Vec<usize>> {
     let with_raw: HashSet<_> = items
@@ -557,8 +559,10 @@ pub fn bursts(items: &[Item]) -> Vec<Vec<usize>> {
         .collect();
     let mut cameras: BTreeMap<_, Vec<usize>> = BTreeMap::new();
     for (index, item) in items.iter().enumerate() {
-        if item.media_type != FileCategory::Video && !with_raw.contains(&item.path) {
-            let settings = &item.capture_settings;
+        let settings = &item.capture_settings;
+        let names_camera = settings.make.is_some() || settings.model.is_some();
+        if item.media_type != FileCategory::Video && names_camera && !with_raw.contains(&item.path)
+        {
             cameras
                 .entry((item.path.parent(), &settings.make, &settings.model))
                 .or_default()
@@ -570,9 +574,7 @@ pub fn bursts(items: &[Item]) -> Vec<Vec<usize>> {
         .into_values()
         .flat_map(|mut photos| {
             photos.sort_by_key(|&index| taken(index));
-            photos
-                .chunk_by(|&a, &b| taken(a).within_burst_threshold(&taken(b)))
-                .filter(|burst| burst.len() >= MIN_BURST)
+            burst_runs(&photos, taken)
                 .map(<[usize]>::to_vec)
                 .collect::<Vec<_>>()
         })
@@ -795,6 +797,15 @@ mod tests {
     }
 
     #[test]
+    fn a_face_that_only_one_photo_shows_is_nothing_to_compare() {
+        let with_face = photo(vec![face(0.3, 0.2, 0.7, 0.2)], 0.7, 1.0);
+        assert_eq!(
+            percents(&[with_face, photo(vec![], 0.7, 0.6)]),
+            [Some(100), Some(60)]
+        );
+    }
+
+    #[test]
     fn the_best_of_a_blurred_burst_is_both_the_best_and_blurred() {
         let burst = [0.5, 1.0, 0.6].map(|contrast| photo(vec![], 0.3, contrast));
         assert!(burst.iter().all(Measurement::is_blurred));
@@ -842,7 +853,10 @@ mod tests {
                 Timestamp::UNIX_EPOCH + Duration::from_secs(millis.as_secs()),
                 millis.subsec_nanos(),
             ),
-            capture_settings: CaptureSettings::default(),
+            capture_settings: CaptureSettings {
+                model: Some("Z 9".to_owned()),
+                ..CaptureSettings::default()
+            },
             is_ingested: false,
             jpeg_pair: None,
             paired: Vec::new(),
@@ -876,6 +890,15 @@ mod tests {
         items.push(item("/a/5", 170));
         items[5].media_type = FileCategory::Video;
         assert_eq!(bursts(&items), [[0, 1, 2]]);
+    }
+
+    #[test]
+    fn files_that_name_no_camera_are_no_burst() {
+        let items = [0, 1, 2].map(|at| Item {
+            capture_settings: CaptureSettings::default(),
+            ..item(&format!("/a/{at}"), 0)
+        });
+        assert_eq!(bursts(&items), Vec::<Vec<usize>>::new());
     }
 
     #[test]

@@ -190,9 +190,9 @@ impl Placed {
 /// Find the faces of a photo in its preview, as
 /// [`extract_largest_preview`](thumbnail::extract_largest_preview) returns it.
 pub fn detect(preview: &[u8]) -> Result<Faces, Error> {
+    let (fine, photo_size) = decode_upright(preview, FINE.side)?;
     // The memory reserved for the decode is given back by now: the model runs on
     // rayon threads.
-    let (fine, photo_size) = decode_upright(preview, FINE.side)?;
     detect_in(fine, photo_size)
 }
 

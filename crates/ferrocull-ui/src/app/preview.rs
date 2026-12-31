@@ -210,15 +210,22 @@ fn decode_thumbnail(jpeg: &[u8], path: &Path) -> Option<iced::widget::image::Han
     }
 }
 
+/// The preview of `path` that the disk cache holds under `key`. One that cannot be
+/// read is logged and counts as none, since the photo itself still has it.
+pub(super) fn load_kept_preview(cache: &PreviewCache, key: &str, path: &Path) -> Option<Vec<u8>> {
+    cache.load(key).unwrap_or_else(|e| {
+        tracing::warn!(path = %path.display(), "preview cache read failed: {e}");
+        None
+    })
+}
+
 /// Load an extracted preview JPEG from the disk cache, extracting and caching it
 /// on a miss. The disk cache is a performance optimization, not a source of
 /// truth, so read/write failures degrade to a fresh extraction (logged).
 fn load_or_extract_preview(cache: &PreviewCache, path: &Path) -> Result<Vec<u8>, String> {
     let key = cache_key_from_disk(path).map_err(|e| e.to_string())?;
-    match cache.load(&key) {
-        Ok(Some(jpeg)) => return Ok(jpeg),
-        Ok(None) => {}
-        Err(e) => tracing::warn!(path = %path.display(), "preview cache read failed: {e}"),
+    if let Some(jpeg) = load_kept_preview(cache, &key, path) {
+        return Ok(jpeg);
     }
 
     let jpeg = extract_largest_preview(path).map_err(|e| e.to_string())?;

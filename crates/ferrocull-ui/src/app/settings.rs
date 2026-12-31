@@ -175,8 +175,9 @@ fn handle_cache_moved(
 
 impl Ferrocull {
     /// Re-run the thumbnail pipeline over the loaded media at the current resolution.
-    /// Re-emitted `ExifLoaded` events are no-ops for items already present, so
-    /// only the thumbnails regenerate.
+    /// Re-emitted `ExifLoaded` events add nothing for items already present, so only
+    /// the thumbnails regenerate, and the photos whose sharpness could not be read
+    /// are checked again.
     fn regenerate_thumbnails(&mut self) -> Task<Message> {
         let files: Vec<ScannedFile> = self
             .media

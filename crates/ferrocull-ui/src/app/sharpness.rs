@@ -7,20 +7,24 @@ use std::{
 };
 
 use ferrocull_core::{
-    FileCategory,
+    READ_CONCURRENCY,
     cache::{PreviewCache, SharpnessCache, cache_key_from_disk},
     sharpness::{self, Measurement},
     thumbnail::extract_largest_preview,
 };
 use ferrocull_devices::{UnmountOptions, unmount};
 use iced::Task;
+use tokio::sync::Semaphore;
 
-use super::{Ferrocull, ViewMode, sources::find_storage_device};
-use crate::{messages::Message, sharpness::Check};
+use super::{Ferrocull, ViewMode, preview::load_kept_preview, sources::find_storage_device};
+use crate::{media_view::is_in_sources, messages::Message, sharpness::Check};
 
 /// Photos measured at the same time. Each one decodes a preview and looks for
 /// faces in it, which itself takes several threads.
 const MAX_MEASURED: usize = 4;
+
+/// Of the photos being measured, those whose files may be read now.
+static READS: Semaphore = Semaphore::const_new(READ_CONCURRENCY);
 
 #[derive(Default)]
 pub(super) struct Queue {
@@ -31,14 +35,16 @@ pub(super) struct Queue {
 }
 
 struct Unmount {
-    mount_point: PathBuf,
+    /// None for a card that the system cannot read, which holds no photo.
+    mount_point: Option<PathBuf>,
     /// False while photos are read from it, which would make it fail.
     is_sent: bool,
 }
 
 impl Unmount {
     fn holds(&self, path: &Path) -> bool {
-        path.starts_with(&self.mount_point)
+        let mount_point = self.mount_point.as_ref();
+        mount_point.is_some_and(|mount_point| path.starts_with(mount_point))
     }
 }
 
@@ -76,7 +82,12 @@ impl Ferrocull {
                     .map(|(idx, path)| (idx, load_kept(&cache, &path)))
                     .collect()
             },
-            |result| Message::KeptSharpness(result.unwrap_or(missing)),
+            |result| {
+                Message::KeptSharpness(result.unwrap_or_else(|e| {
+                    tracing::error!("sharpness cache task failed: {e}");
+                    missing
+                }))
+            },
         )
     }
 
@@ -107,7 +118,6 @@ impl Ferrocull {
     /// could not be read before.
     pub(super) fn is_worth_another_check(&self, idx: usize) -> bool {
         *self.media.checks().check(idx) == Check::Unreadable
-            && self.media.item(idx).media_type != FileCategory::Video
     }
 
     /// The cursor stays on the photo that the photographer looks at, as when a scan
@@ -118,7 +128,7 @@ impl Ferrocull {
     }
 
     /// Unmount a source once no photo is being read from it.
-    pub(super) fn request_unmount(&mut self, device_path: PathBuf, mount_point: PathBuf) {
+    pub(super) fn request_unmount(&mut self, device_path: PathBuf, mount_point: Option<PathBuf>) {
         self.sharpness
             .unmounting
             .entry(device_path)
@@ -174,6 +184,10 @@ impl Ferrocull {
         if self.sharpness.running.len() >= MAX_MEASURED || self.has_more_urgent_work() {
             return None;
         }
+        // This runs after every message, so a finished check must cost little.
+        if !(0..self.media.len()).any(|idx| self.can_measure(idx)) {
+            return None;
+        }
         let checks = self.media.checks();
         let viewed = match &self.view_mode {
             ViewMode::Grid => [None, None],
@@ -182,27 +196,18 @@ impl Ferrocull {
                 [Some(compare.select_index), Some(compare.candidate_index)]
             }
         };
-        let displayed = || {
-            let ascending = self.media.sorted_view().values();
-            let descending = self.media.sorted_view().values().rev();
-            let is_ascending = self.config.view.ascending;
-            ascending
-                .filter(move |_| is_ascending)
-                .chain(descending.filter(move |_| !is_ascending))
-                .copied()
-        };
-        let behind = |idx| {
-            let grouped = self.config.view.group_bursts;
-            let members = self.media.collapsed_burst_members(idx, grouped);
-            members.map_or_else(|| vec![idx], <[usize]>::to_vec)
-        };
+        let displayed = || self.media.displayed(self.config.view.ascending);
+        let grouped = self.config.view.group_bursts;
+        let mut seen = HashSet::new();
         viewed
             .into_iter()
             .flatten()
             .chain(displayed().filter(|idx| self.thumb_window.contains(idx)))
             .chain(displayed())
-            .flat_map(behind)
+            .flat_map(|idx| self.media.represented(idx, grouped))
             .chain(0..self.media.len())
+            // The first photo of a burst brings along all the others.
+            .filter(|&idx| checks.burst(idx).is_none_or(|burst| seen.insert(burst)))
             .flat_map(|idx| checks.deciding_on(idx))
             .find(|&idx| self.can_measure(idx))
     }
@@ -222,13 +227,16 @@ impl Ferrocull {
     /// Whether the photo belongs to a source that is on now. The files of the others
     /// may be gone.
     fn is_loaded(&self, idx: usize) -> bool {
-        let path = &self.media.item(idx).path;
-        let mut sources = self.config.selected_sources.iter();
-        sources.any(|source| path.starts_with(source))
+        is_in_sources(&self.media.item(idx).path, &self.config.selected_sources)
+    }
+
+    /// How many photos are still to be checked, while only the blurred ones show.
+    pub(super) fn left_to_check(&self) -> Option<usize> {
+        self.config.blurred_only.then(|| self.unchecked())
     }
 
     /// Photos of the sources that are on whose marks can still change.
-    pub(super) fn unchecked(&self) -> usize {
+    fn unchecked(&self) -> usize {
         let checks = self.media.checks();
         (0..self.media.len())
             .filter(|&idx| checks.is_unfinished(idx) && self.is_loaded(idx))
@@ -244,12 +252,9 @@ impl Ferrocull {
         let path = self.media.item(idx).path.clone();
         let previews = Arc::clone(&self.preview_disk_cache);
         let cache = Arc::clone(&self.sharpness_cache);
-        blocking(
-            move || measure_photo(&previews, &cache, &path),
-            move |result| {
-                Message::SharpnessMeasured(idx, result.unwrap_or_else(|e| Err(e.to_string())))
-            },
-        )
+        Task::perform(measure_photo(previews, cache, path), move |result| {
+            Message::SharpnessMeasured(idx, result)
+        })
     }
 }
 
@@ -275,33 +280,46 @@ fn load_kept(cache: &SharpnessCache, path: &Path) -> Option<Measurement> {
 
 /// Measure a photo in the preview that was kept of it, or in its file. That preview
 /// is not kept, since one of every photo of a card would fill the disk.
-fn measure_photo(
-    previews: &PreviewCache,
-    cache: &SharpnessCache,
-    path: &Path,
+async fn measure_photo(
+    previews: Arc<PreviewCache>,
+    cache: Arc<SharpnessCache>,
+    path: PathBuf,
 ) -> Result<Measurement, String> {
-    let key = cache_key_from_disk(path).map_err(|e| e.to_string())?;
-    let kept = previews.load(&key).unwrap_or_else(|e| {
-        tracing::warn!(path = %path.display(), "preview cache read failed: {e}");
-        None
-    });
-    let preview = match kept {
-        Some(preview) => preview,
-        None => extract_largest_preview(path).map_err(|e| e.to_string())?,
+    let read = {
+        let path = path.clone();
+        move || {
+            let key = cache_key_from_disk(&path).map_err(|e| e.to_string())?;
+            let preview = match load_kept_preview(&previews, &key, &path) {
+                Some(preview) => preview,
+                None => extract_largest_preview(&path).map_err(|e| e.to_string())?,
+            };
+            Ok::<_, String>((key, preview))
+        }
     };
-    let measurement = sharpness::measure(&preview).map_err(|e| e.to_string())?;
-    if let Err(e) = cache.put(&key, &measurement) {
-        tracing::warn!(path = %path.display(), "sharpness cache write failed: {e}");
-    }
-    Ok(measurement)
+    let (key, preview) = {
+        let _turn = READS.acquire().await.map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(read)
+            .await
+            .map_err(|e| e.to_string())??
+    };
+    let measure = move || {
+        let measurement = sharpness::measure(&preview).map_err(|e| e.to_string())?;
+        if let Err(e) = cache.put(&key, &measurement) {
+            tracing::warn!(path = %path.display(), "sharpness cache write failed: {e}");
+        }
+        Ok(measurement)
+    };
+    tokio::task::spawn_blocking(measure)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{path::PathBuf, sync::Arc};
 
     use ferrocull_core::{
-        cache::{PreviewCache, SharpnessCache},
+        cache::{PreviewCache, SharpnessCache, cache_key_from_disk},
         faces::PhotoSize,
         sharpness::{Measurement, Reading},
     };
@@ -310,7 +328,7 @@ mod tests {
     use super::{
         super::{
             Ferrocull, IngestProgress,
-            tests::{app, arrive},
+            tests::{app, arrive, rescan, run},
             update,
         },
         MAX_MEASURED, load_kept, measure_photo,
@@ -465,20 +483,37 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn an_unmount_waits_for_the_photos_being_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = app(&dir);
-        let device_path = PathBuf::from("/dev/card");
-        state.sources = vec![Source::Storage(StorageDevice {
+    fn card(filesystem: Filesystem) -> StorageDevice {
+        StorageDevice {
             name: "Card".to_owned(),
-            filesystem: Filesystem::Mounted(PathBuf::from("/src")),
-            device_path: device_path.clone(),
+            filesystem,
+            device_path: PathBuf::from("/dev/card"),
             total_bytes: None,
             used_bytes: None,
             #[cfg(target_os = "linux")]
             object_path: String::new(),
-        })];
+        }
+    }
+
+    #[tokio::test]
+    async fn a_card_that_cannot_be_read_is_unmounted_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let card = card(Filesystem::Unreadable);
+        let device_path = card.device_path.clone();
+        state.sources = vec![Source::Storage(card)];
+        let request = sources::Message::UnmountStorage(device_path.clone());
+        drop(update(&mut state, Message::Sources(request)));
+        assert!(state.sharpness.unmounting[&device_path].is_sent);
+    }
+
+    #[tokio::test]
+    async fn an_unmount_waits_for_the_photos_being_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let card = card(Filesystem::Mounted(PathBuf::from("/src")));
+        let device_path = card.device_path.clone();
+        state.sources = vec![Source::Storage(card)];
         state.record_check(0, Check::Missing);
         drop(update(&mut state, Message::Noop));
         assert!(state.sharpness.running.contains(&0));
@@ -496,6 +531,7 @@ mod tests {
             state.sharpness.running.is_empty(),
             "a new check on the card"
         );
+        assert_eq!(update(&mut state, Message::Noop).units(), 0, "sent twice");
 
         let failure = Message::UnmountResult(device_path, Err("busy".to_owned()));
         drop(update(&mut state, failure));
@@ -564,26 +600,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_scan_finds_what_was_kept_of_a_photo() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let photos = tempfile::tempdir().unwrap();
+        let path = photos.path().join("shot.jpg");
+        // Measuring it would find nothing to judge.
+        image::RgbImage::new(8, 8).save(&path).unwrap();
+        let key = cache_key_from_disk(&path).unwrap();
+        state
+            .sharpness_cache
+            .put(&key, &measured(0.1, 0.5))
+            .unwrap();
+
+        let picked = sources::Message::SourceDirectoryPicked(Some(photos.path().to_owned()));
+        run(&mut state, Message::Sources(picked)).await;
+        let idx = state.media.index_of(&path).unwrap();
+        assert!(state.media.checks().verdict(idx).is_blurred);
+    }
+
+    #[tokio::test]
     async fn a_photo_that_was_unreadable_is_checked_again_after_a_scan() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = app(&dir);
         state.record_check(0, Check::Unreadable);
         state.record_check(1, Check::Measured(measured(0.9, 0.5)));
-        assert!(state.is_worth_another_check(0));
-        assert!(!state.is_worth_another_check(1));
+        for idx in [0, 1] {
+            let found = state.media.item(idx).clone();
+            assert_eq!(rescan(&mut state, found).units(), 1 - idx, "photo {idx}");
+        }
     }
 
-    #[test]
-    fn a_photo_is_read_once_and_its_preview_is_not_kept() {
+    #[tokio::test]
+    async fn a_photo_is_read_once_and_its_preview_is_not_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let previews = PreviewCache::open_in_root(dir.path()).unwrap();
-        let cache = SharpnessCache::open_in_root(dir.path()).unwrap();
+        let previews = Arc::new(PreviewCache::open_in_root(dir.path()).unwrap());
+        let cache = Arc::new(SharpnessCache::open_in_root(dir.path()).unwrap());
         let path = dir.path().join("photo.jpg");
         assert_eq!(load_kept(&cache, &path), None, "no such file");
         image::RgbImage::new(64, 64).save(&path).unwrap();
         assert_eq!(load_kept(&cache, &path), None);
 
-        let measurement = measure_photo(&previews, &cache, &path).unwrap();
+        let measurement = measure_photo(previews, Arc::clone(&cache), path.clone())
+            .await
+            .unwrap();
         assert_eq!(load_kept(&cache, &path), Some(measurement));
         let kept = |name: &str| std::fs::read_dir(dir.path().join(name)).unwrap().count();
         assert_eq!((kept("previews"), kept("sharpness")), (0, 1));

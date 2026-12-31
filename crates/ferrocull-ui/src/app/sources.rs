@@ -44,9 +44,8 @@ pub(super) fn update(state: &mut Ferrocull, msg: sources::Message) -> Task<Messa
             );
         }
         sources::Message::UnmountStorage(device_path) => {
-            let device = find_storage_device(&state.sources, &device_path);
-            if let Some(mount_point) = device.as_ref().and_then(StorageDevice::mount_point) {
-                state.request_unmount(device_path, mount_point.to_owned());
+            if let Some(device) = find_storage_device(&state.sources, &device_path) {
+                state.request_unmount(device_path, device.mount_point().map(Path::to_owned));
             }
         }
         sources::Message::AddDirectoryClicked => {
@@ -320,11 +319,10 @@ mod tests {
         xmp::{self, Metadata},
     };
     use ferrocull_devices::Source;
-    use iced::futures::StreamExt;
 
     use super::super::{
         Ferrocull,
-        tests::{app, arrive},
+        tests::{app, arrive, run},
         update,
     };
     use crate::messages::{Message, sources};
@@ -420,17 +418,7 @@ mod tests {
         xmp::write_sidecar(&photo, &metadata).unwrap();
 
         let picked = sources::Message::SourceDirectoryPicked(Some(photos));
-        let mut tasks = vec![update(&mut state, Message::Sources(picked))];
-        while let Some(task) = tasks.pop() {
-            let Some(mut actions) = iced_runtime::task::into_stream(task) else {
-                continue;
-            };
-            while let Some(action) = actions.next().await {
-                if let iced_runtime::Action::Output(message) = action {
-                    tasks.push(update(&mut state, message));
-                }
-            }
-        }
+        run(&mut state, Message::Sources(picked)).await;
 
         let idx = state.media.index_of(&photo).expect("photo not scanned");
         let shown = state.media.item(idx);

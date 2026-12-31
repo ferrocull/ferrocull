@@ -1265,6 +1265,7 @@ mod tests {
         xmp::Metadata,
     };
     use ferrocull_devices::ScannedFile;
+    use iced::{Task, futures::StreamExt};
 
     use super::{ArrivalsWindow, Ferrocull, dispatch, update};
     use crate::messages::{Message, Popover, ScanEvent, grid, settings};
@@ -1291,7 +1292,10 @@ mod tests {
                 size: 0,
                 media_type: FileCategory::Raw,
                 capture_time: CaptureTime::new(jiff::Timestamp::from_second(second).unwrap(), 0),
-                capture_settings: CaptureSettings::default(),
+                capture_settings: CaptureSettings {
+                    model: Some("Z 9".to_owned()),
+                    ..CaptureSettings::default()
+                },
                 is_ingested: false,
                 jpeg_pair: None,
                 paired: Vec::new(),
@@ -1307,6 +1311,15 @@ mod tests {
 
     /// Delivers `item` as a scan does, with what its XMP sidecar holds.
     pub(super) fn arrive(state: &mut Ferrocull, item: Item, xmp: Option<Metadata>) {
+        drop(scan_batch(state, item, xmp));
+    }
+
+    /// Find a photo again that a scan found before.
+    pub(super) fn rescan(state: &mut Ferrocull, item: Item) -> Task<Message> {
+        scan_batch(state, item, None)
+    }
+
+    fn scan_batch(state: &mut Ferrocull, item: Item, xmp: Option<Metadata>) -> Task<Message> {
         let event = ScanEvent::ExifLoaded {
             file: Box::new(ScannedFile {
                 path: item.path,
@@ -1320,7 +1333,22 @@ mod tests {
             capture_settings: Box::new(item.capture_settings),
             xmp,
         };
-        drop(dispatch(state, Message::ScanBatch(vec![event])));
+        dispatch(state, Message::ScanBatch(vec![event]))
+    }
+
+    /// Handle `message` and all that follows from it.
+    pub(super) async fn run(state: &mut Ferrocull, message: Message) {
+        let mut tasks = vec![update(state, message)];
+        while let Some(task) = tasks.pop() {
+            let Some(mut actions) = iced_runtime::task::into_stream(task) else {
+                continue;
+            };
+            while let Some(action) = actions.next().await {
+                if let iced_runtime::Action::Output(next) = action {
+                    tasks.push(update(state, next));
+                }
+            }
+        }
     }
 
     #[test]

@@ -212,10 +212,12 @@ fn main() {
             });
             println!("{} photos", results.iter().flatten().count());
             for (path, result) in photos.iter().zip(&results) {
-                if let Ok(measured) = result
-                    && measured.is_blurred()
-                {
-                    println!("{}: {}", path.display(), describe(measured));
+                match result {
+                    Ok(measured) if measured.is_blurred() => {
+                        println!("{}: {}", path.display(), describe(measured));
+                    }
+                    Ok(_) => {}
+                    Err(error) => println!("{}: not read: {error}", path.display()),
                 }
             }
         }

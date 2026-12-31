@@ -23,13 +23,14 @@ pub(crate) enum Check {
     /// No measurement was kept, so the photo has to be read.
     Missing,
     Measured(Measurement),
-    /// It could not be read, or it is a video.
     Unreadable,
+    /// A video, which has no sharpness to check.
+    NotAPhoto,
 }
 
 impl Check {
     const fn is_done(&self) -> bool {
-        matches!(self, Self::Measured(_) | Self::Unreadable)
+        matches!(self, Self::Measured(_) | Self::Unreadable | Self::NotAPhoto)
     }
 }
 
@@ -37,7 +38,8 @@ impl Check {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Verdict {
     pub(crate) is_blurred: bool,
-    /// None outside a burst, and while photos of the burst are not checked.
+    /// None outside a burst, while photos of the burst are not checked, and for a
+    /// photo that cannot be compared with the others.
     pub(crate) score: Option<Score>,
 }
 
@@ -58,7 +60,7 @@ impl SharpnessIndex {
     pub(crate) fn push(&mut self, item: &Item) {
         self.checks.push(match item.media_type {
             FileCategory::Photo | FileCategory::Raw => Check::Unknown,
-            FileCategory::Video | FileCategory::Sidecar => Check::Unreadable,
+            FileCategory::Video | FileCategory::Sidecar => Check::NotAPhoto,
         });
         self.verdicts.push(Verdict::default());
     }
@@ -86,6 +88,12 @@ impl SharpnessIndex {
             .get(&judged)
             .map_or(&[][..], |&burst| &self.bursts[burst]);
         iter::once(judged).chain(burst.iter().copied())
+    }
+
+    /// The burst that decides on the marks of `idx`, as a number that stays the same
+    /// until the next [`Self::regroup`].
+    pub(crate) fn burst(&self, idx: usize) -> Option<usize> {
+        self.burst_of.get(&self.judged(idx)).copied()
     }
 
     fn judged(&self, idx: usize) -> usize {
@@ -169,7 +177,7 @@ impl SharpnessIndex {
             .iter()
             .map(|&photo| match &self.checks[photo] {
                 Check::Measured(measurement) => Some(measurement),
-                Check::Unknown | Check::Missing | Check::Unreadable => None,
+                Check::Unknown | Check::Missing | Check::Unreadable | Check::NotAPhoto => None,
             })
             .collect();
         // A photo that is not checked yet can be the sharpest one.
@@ -216,7 +224,10 @@ pub(crate) mod tests {
             size: 0,
             media_type: FileCategory::Raw,
             capture_time: CaptureTime::new(Timestamp::from_second(second).unwrap(), 0),
-            capture_settings: CaptureSettings::default(),
+            capture_settings: CaptureSettings {
+                model: Some("Z 9".to_owned()),
+                ..CaptureSettings::default()
+            },
             is_ingested: false,
             jpeg_pair: None,
             paired: Vec::new(),

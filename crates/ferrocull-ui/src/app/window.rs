@@ -133,7 +133,7 @@ fn middle(state: &Ferrocull) -> Element<'_, Message> {
         view: &state.config.view,
         ratings: &state.config.selected_ratings,
         labels: &state.config.selected_color_labels,
-        blurred_only: state.config.blurred_only.then(|| state.unchecked()),
+        blurred_only: state.left_to_check(),
         has_photographs: !state.media.is_empty(),
         sources_shown: state.panel(Panel::Left).is_shown(),
         ingest_shown: state.panel(Panel::Right).is_shown(),
@@ -190,9 +190,9 @@ fn nothing_to_show(state: &Ferrocull) -> Element<'_, Message> {
     } else if !state.media.is_empty() && state.config.has_active_filters() {
         let clear = kit::button("Clear Filters", Surface::Sheet)
             .on_press(Message::Filters(filters_msg::Message::ClearAll));
-        let (heading, hint) = match state.unchecked() {
+        let (heading, hint) = match state.left_to_check() {
             // The next one checked may be what the photographer looks for.
-            left if state.config.blurred_only && left > 0 => (
+            Some(left @ 1..) => (
                 "No blurred photographs found yet",
                 Cow::from(format!("{left} still to check.")),
             ),
@@ -914,12 +914,8 @@ fn status_activity(state: &Ferrocull) -> Element<'_, Message> {
         ));
     }
 
-    if state.config.blurred_only {
-        let left = state.unchecked();
-        if left > 0 {
-            items =
-                items.push(kit::note(format!("{left} to check for blur")).wrapping(Wrapping::None));
-        }
+    if let Some(left @ 1..) = state.left_to_check() {
+        items = items.push(kit::note(format!("{left} to check for blur")).wrapping(Wrapping::None));
     }
 
     let failures = state.failures_to_retry().count();

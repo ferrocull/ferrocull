@@ -19,12 +19,18 @@ use std::{
 use ferrocull_core::{
     ColorLabel,
     media::{
-        CaptureTime, DateSelection, FilterMode, Item, SortKey, SortOrder, matches_date_filter,
+        CaptureTime, DateSelection, FilterMode, Item, SortKey, SortOrder, burst_runs,
+        matches_date_filter,
     },
 };
 use jiff::Timestamp;
 
 use crate::sharpness::{Check, SharpnessIndex};
+
+/// Whether the item at `path` belongs to one of `sources`.
+pub(crate) fn is_in_sources(path: &Path, sources: &BTreeSet<PathBuf>) -> bool {
+    sources.iter().any(|source| path.starts_with(source))
+}
 
 /// The user-chosen filter/sort/grouping configuration that defines what the
 /// view shows, borrowed from the owning application state.
@@ -438,6 +444,17 @@ impl MediaView {
         }
     }
 
+    /// The items shown, in display order.
+    pub(crate) fn displayed(&self, ascending: bool) -> impl Iterator<Item = usize> {
+        let forward = ascending.then(|| self.sorted_view.values());
+        let backward = (!ascending).then(|| self.sorted_view.values().rev());
+        forward
+            .into_iter()
+            .flatten()
+            .chain(backward.into_iter().flatten())
+            .copied()
+    }
+
     /// First item index in display order.
     #[must_use]
     pub(crate) fn first_index(&self, ascending: bool) -> Option<usize> {
@@ -469,16 +486,29 @@ impl MediaView {
             .unwrap_or_else(|| SortKey::from_item(&self.items[idx], sort_order))
     }
 
+    /// The photos that the cell of `idx` stands for: those of a collapsed burst, or
+    /// itself.
+    pub(crate) fn represented(
+        &self,
+        idx: usize,
+        group_bursts: bool,
+    ) -> impl Iterator<Item = usize> + Clone {
+        let members = self.collapsed_burst_members(idx, group_bursts);
+        let alone = members.is_none().then_some(idx);
+        members.unwrap_or_default().iter().copied().chain(alone)
+    }
+
     /// Which of the photos that `idx` stands for are blurred.
     #[must_use]
     pub(crate) fn blur_state(&self, idx: usize, group_bursts: bool) -> BlurState {
-        let photos = self
-            .collapsed_burst_members(idx, group_bursts)
-            .unwrap_or_else(|| std::slice::from_ref(&idx));
-        let is_blurred = |photo: &&usize| self.checks.verdict(**photo).is_blurred;
-        match photos.iter().filter(is_blurred).count() {
+        let photos = self.represented(idx, group_bursts);
+        let total = photos.clone().count();
+        match photos
+            .filter(|&photo| self.checks.verdict(photo).is_blurred)
+            .count()
+        {
             0 => BlurState::Clear,
-            blurred if blurred == photos.len() => BlurState::All,
+            blurred if blurred == total => BlurState::All,
             blurred => BlurState::Some(blurred),
         }
     }
@@ -540,22 +570,7 @@ impl MediaView {
         len: usize,
         ascending: bool,
     ) -> Vec<usize> {
-        if ascending {
-            self.sorted_view
-                .values()
-                .skip(start)
-                .take(len)
-                .copied()
-                .collect()
-        } else {
-            self.sorted_view
-                .values()
-                .rev()
-                .skip(start)
-                .take(len)
-                .copied()
-                .collect()
-        }
+        self.displayed(ascending).skip(start).take(len).collect()
     }
 
     /// Item indices between `a` and `b` in display order, inclusive of both
@@ -998,31 +1013,11 @@ impl MediaView {
         self.sort_key_by_idx.insert(idx, key);
     }
 
-    /// Split a capture-time-ordered slice of passing indices into burst runs:
-    /// maximal ≤threshold chains of length ≥3. A pair within the threshold is
-    /// never a burst.
+    /// The bursts among passing indices that are ordered by capture time.
     fn group_bursts_in(&self, ordered: &[usize]) -> Vec<Vec<usize>> {
-        let mut bursts: Vec<Vec<usize>> = Vec::new();
-        let mut run: Vec<usize> = Vec::new();
-        let mut prev: Option<CaptureTime> = None;
-        for &idx in ordered {
-            let capture_time = self.items[idx].capture_time;
-            if let Some(p) = prev
-                && !p.within_burst_threshold(&capture_time)
-            {
-                if run.len() >= 3 {
-                    bursts.push(std::mem::take(&mut run));
-                } else {
-                    run.clear();
-                }
-            }
-            run.push(idx);
-            prev = Some(capture_time);
-        }
-        if run.len() >= 3 {
-            bursts.push(run);
-        }
-        bursts
+        burst_runs(ordered, |idx| self.items[idx].capture_time)
+            .map(<[usize]>::to_vec)
+            .collect()
     }
 
     /// Record a burst (≥3 members) in `burst_map` and `burst_of`.
@@ -1052,10 +1047,7 @@ impl MediaView {
     /// Whether an item passes the current filters.
     fn passes(&self, idx: usize, params: &ViewParams) -> bool {
         let item = &self.items[idx];
-        let from_source = params
-            .selected_sources
-            .iter()
-            .any(|s| item.path.starts_with(s));
+        let from_source = is_in_sources(&item.path, params.selected_sources);
         let passes_mode = params.filter_mode.matches(item);
         let passes_new = !params.new_only || !item.is_ingested;
         let passes_blurred = !params.blurred_only || self.checks.verdict(idx).is_blurred;
@@ -1105,7 +1097,10 @@ mod tests {
             size: 0,
             media_type: FileCategory::Raw,
             capture_time: CaptureTime::new(second, subsec_nanos),
-            capture_settings: CaptureSettings::default(),
+            capture_settings: CaptureSettings {
+                model: Some("Z 9".to_owned()),
+                ..CaptureSettings::default()
+            },
             is_ingested: false,
             jpeg_pair: None,
             paired: Vec::new(),
@@ -1479,6 +1474,20 @@ mod tests {
     }
 
     /// Photos of one burst: 0 is blurred by itself, 1 only next to the others.
+    #[test]
+    fn a_result_shows_the_jpeg_next_to_a_raw() {
+        let mut raw = item_at("a.raw", 0, 0);
+        let jpeg = item_at("a.jpg", 0, 0);
+        raw.jpeg_pair = Some(jpeg.path.clone());
+        let mut params = Params::new();
+        params.blurred_only = true;
+        params.group_raw_jpeg = false;
+        let mut view = build_incremental(&[jpeg, raw], &params);
+        view.regroup_for_sharpness(&params.view());
+        view.record_check(1, blurred(), &params.view());
+        assert_eq!(view.visible_len(), 2);
+    }
+
     #[test]
     fn a_result_brings_a_photo_into_the_blurred_ones() {
         let items = [
