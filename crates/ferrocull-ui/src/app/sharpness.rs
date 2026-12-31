@@ -96,6 +96,11 @@ impl Ferrocull {
 
     pub(super) fn handle_kept_sharpness(&mut self, kept: Vec<(usize, Option<Measurement>)>) {
         for (idx, measurement) in kept {
+            // Two scans can look up the same photo, and the second answer can come
+            // after the photo was measured.
+            if matches!(self.media.checks().check(idx), Check::Measured(_)) {
+                continue;
+            }
             self.record_check(idx, measurement.map_or(Check::NotKept, Check::Measured));
         }
     }
@@ -601,6 +606,19 @@ mod tests {
         let kept = vec![(3, Some(measured(0.1, 0.5)))];
         drop(update(&mut state, Message::KeptSharpness(kept)));
         assert!(state.media.checks().verdict(3).is_blurred);
+    }
+
+    #[tokio::test]
+    async fn a_late_lookup_does_not_erase_a_measurement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let nothing_kept = || Message::KeptSharpness(vec![(0, None)]);
+        drop(update(&mut state, nothing_kept()));
+        let result = Message::SharpnessMeasured(0, Ok(measured(0.1, 0.5)));
+        drop(update(&mut state, result));
+        drop(update(&mut state, nothing_kept()));
+        assert!(state.media.checks().verdict(0).is_blurred);
+        assert!(state.sharpness.running.is_empty(), "measured again");
     }
 
     #[tokio::test]
