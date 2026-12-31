@@ -17,6 +17,7 @@ pub(crate) mod theme;
 pub(crate) mod undo;
 pub(crate) mod views;
 pub(crate) mod widgets;
+pub(crate) mod zoom;
 
 pub use app::run;
 pub use iced::Result;

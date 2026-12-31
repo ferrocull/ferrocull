@@ -101,6 +101,26 @@ pub(crate) fn press<'a, Message: 'a>(
     available: Size,
     at: Point,
 ) -> Vec<Message> {
+    feed(
+        renderer,
+        element,
+        available,
+        [
+            mouse::Event::CursorMoved { position: at },
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ],
+    )
+}
+
+/// The messages `element` publishes for `events`, none of them handled in
+/// between, as for events that iced delivers together.
+pub(crate) fn feed<'a, Message: 'a>(
+    renderer: &Renderer,
+    element: impl Into<Element<'a, Message>>,
+    available: Size,
+    events: impl IntoIterator<Item = mouse::Event>,
+) -> Vec<Message> {
     let mut element = element.into();
     let mut tree = Tree::new(&element);
     let node =
@@ -108,14 +128,14 @@ pub(crate) fn press<'a, Message: 'a>(
             .as_widget_mut()
             .layout(&mut tree, renderer, &Limits::new(Size::ZERO, available));
     let mut messages = Vec::new();
-    for event in [
-        mouse::Event::CursorMoved { position: at },
-        mouse::Event::ButtonPressed(mouse::Button::Left),
-        mouse::Event::ButtonReleased(mouse::Button::Left),
-    ] {
+    let mut pointer = mouse::Cursor::Unavailable;
+    for event in events {
+        if let mouse::Event::CursorMoved { position } = event {
+            pointer = mouse::Cursor::Available(position);
+        }
         let event = Event::Mouse(event);
         let mut shell = Shell::new(&mut messages);
-        let mut cursor = mouse::Cursor::Available(at);
+        let mut cursor = pointer;
         let window = Rectangle::with_size(available);
         // What is open over the element hears of it first, as in a window.
         if let Some(mut overlay) = element.as_widget_mut().overlay(

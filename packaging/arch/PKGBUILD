@@ -4,7 +4,8 @@ pkgrel=1
 pkgdesc='Keyboard-driven photo culling and verified card ingest'
 arch=('x86_64')
 url='https://github.com/ferrocull/ferrocull'
-# MIT and OFL-1.1 cover the icons and fonts embedded in the binary.
+# MIT and OFL-1.1 cover the icons, the fonts and the face detection model
+# embedded in the binary.
 license=('Apache-2.0 AND MIT AND OFL-1.1')
 depends=(
   'glibc'

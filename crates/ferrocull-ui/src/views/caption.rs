@@ -201,7 +201,7 @@ fn fit(content: Content<'_>, inner: u32) -> Vec<Part> {
 /// `file_name` in at most `most` characters: whole, else without its extension,
 /// else its last characters behind an ellipsis, down to four. The end is what
 /// tells two frames of one card apart.
-fn shorten(file_name: &str, most: u32) -> Option<String> {
+pub(super) fn shorten(file_name: &str, most: u32) -> Option<String> {
     const SHORTEST_TAIL: usize = 4;
 
     let most = usize::try_from(most).unwrap_or(usize::MAX);

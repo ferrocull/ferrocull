@@ -254,9 +254,11 @@ impl Ferrocull {
             }
             (ViewMode::Compare(_), 'o') => Message::Compare(compare::Message::Exit),
             (ViewMode::Compare(_), 'g') => Message::Compare(compare::Message::Promote),
-            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleSyncZoom),
-            (ViewMode::Compare(_), 'z') => Message::Compare(compare::Message::ResetZoom),
-            (ViewMode::Preview(_), 'z') => Message::Preview(preview::Message::ResetZoom),
+            (ViewMode::Compare(_), 'l') => Message::Compare(compare::Message::ToggleLock),
+            (ViewMode::Compare(_), 'z') => Message::Compare(compare::Message::ToggleZoom),
+            (ViewMode::Compare(_), 'k') => Message::Compare(compare::Message::NextFace),
+            (ViewMode::Preview(_), 'z') => Message::Preview(preview::Message::ToggleZoom),
+            (ViewMode::Preview(_), 'k') => Message::Preview(preview::Message::NextFace),
             // I: Photo Mechanic's Info binding, here the info strip.
             (ViewMode::Compare(_) | ViewMode::Preview(_), 'i') => Message::ToggleInfoStrip,
 
@@ -398,7 +400,7 @@ mod tests {
     use super::{chord_beyond_typing, toggles_shortcuts};
     use crate::{
         messages::{Message, Popover, compare},
-        widgets::ViewState,
+        zoom::{Pane, Panes},
     };
 
     /// A key as iced reports it: the key without modifiers, the key the
@@ -458,7 +460,7 @@ mod tests {
         ViewMode::Preview(PreviewState {
             index,
             opened_at: index,
-            view_state: ViewState::new(),
+            zoom: Pane::default(),
         })
     }
 
@@ -468,9 +470,7 @@ mod tests {
             select_index: 0,
             candidate_index: 1,
             active_pane,
-            sync_zoom: true,
-            select_view_state: ViewState::new(),
-            candidate_view_state: ViewState::new(),
+            zoom: Panes::default(),
             layout: compare::Layout::Horizontal,
         })
     }
@@ -1438,7 +1438,8 @@ mod tests {
                 (character("h"), &["Compare(EnterHorizontal)"]),
                 (character("v"), &["Compare(EnterVertical)"]),
                 (character("b"), &["Preview(ToggleBurst)"]),
-                (character("z"), &["Preview(ResetZoom)"]),
+                (character("z"), &["Preview(ToggleZoom)"]),
+                (character("k"), &["Preview(NextFace)"]),
                 (character("i"), &["ToggleInfoStrip"]),
                 (character("o"), &[]),
                 (character("g"), &[]),
@@ -1454,8 +1455,9 @@ mod tests {
                 (character("v"), &["Compare(EnterVertical)"]),
                 (character("o"), &["Compare(Exit)"]),
                 (character("g"), &["Compare(Promote)"]),
-                (character("l"), &["Compare(ToggleSyncZoom)"]),
-                (character("z"), &["Compare(ResetZoom)"]),
+                (character("l"), &["Compare(ToggleLock)"]),
+                (character("z"), &["Compare(ToggleZoom)"]),
+                (character("k"), &["Compare(NextFace)"]),
                 (character("i"), &["ToggleInfoStrip"]),
                 (character("b"), &[]),
             ],

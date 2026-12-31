@@ -1220,6 +1220,12 @@ impl<'a> JpegFrame<'a> {
         self.header.width as u64 * self.header.height as u64
     }
 
+    /// Width and height as they are stored.
+    pub(super) fn dimensions(&self) -> (u32, u32) {
+        let to_u32 = |side| u32::try_from(side).expect("JPEG side over u32");
+        (to_u32(self.header.width), to_u32(self.header.height))
+    }
+
     /// Decode with libjpeg-turbo, downscaling during decode to the smallest
     /// DCT scaling factor whose output still covers `target` on its longer edge.
     ///

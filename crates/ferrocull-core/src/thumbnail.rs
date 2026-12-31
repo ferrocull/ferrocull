@@ -340,6 +340,18 @@ impl Orientation {
             _ => Self::Normal,
         }
     }
+
+    /// Width and height as displayed, from those stored.
+    const fn displayed(self, (width, height): (u32, u32)) -> (u32, u32) {
+        match self {
+            Self::Normal | Self::FlipHorizontal | Self::Rotate180 | Self::FlipVertical => {
+                (width, height)
+            }
+            Self::Transpose | Self::Rotate90 | Self::Transverse | Self::Rotate270 => {
+                (height, width)
+            }
+        }
+    }
 }
 
 /// A stored image as it is displayed, without a rotated copy of it.
@@ -352,17 +364,7 @@ impl GenericImageView for Oriented<'_> {
     type Pixel = Rgb<u8>;
 
     fn dimensions(&self) -> (u32, u32) {
-        let (width, height) = self.stored.dimensions();
-        match self.orientation {
-            Orientation::Normal
-            | Orientation::FlipHorizontal
-            | Orientation::Rotate180
-            | Orientation::FlipVertical => (width, height),
-            Orientation::Transpose
-            | Orientation::Rotate90
-            | Orientation::Transverse
-            | Orientation::Rotate270 => (height, width),
-        }
+        self.orientation.displayed(self.stored.dimensions())
     }
 
     fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
@@ -543,7 +545,7 @@ fn is_jpeg_magic(data: &[u8]) -> bool {
 ///
 /// Takes ownership so an already-`ImageRgb8` decode (the common JPEG case) is
 /// unwrapped with `into_rgb8` instead of cloned via `to_rgb8`.
-fn resize_fast(img: DynamicImage, target_size: u32) -> Result<RgbImage, Error> {
+pub(crate) fn resize_fast(img: DynamicImage, target_size: u32) -> Result<RgbImage, Error> {
     let src = img.into_rgb8();
     let (src_w, src_h) = (src.width(), src.height());
 
@@ -616,11 +618,9 @@ pub(crate) fn generate_photo_thumbnail(
     orientation: Orientation,
     size: u32,
 ) -> Result<Vec<u8>, Error> {
-    if is_jpeg_magic(data) {
-        let img = JpegFrame::open(data)?.decode_scaled(size)?;
-        return resize_orient_encode(img, orientation, size);
-    }
-    generate_thumbnail_from(&mut io::Cursor::new(data), orientation, size)
+    decode_data_to_resize(data, size, |img, _| {
+        resize_orient_encode(img, orientation, size)
+    })
 }
 
 /// Generate thumbnail JPEG bytes from a Photo that is not a JPEG, decoding it
@@ -630,10 +630,17 @@ pub(crate) fn generate_thumbnail_from(
     orientation: Orientation,
     size: u32,
 ) -> Result<Vec<u8>, Error> {
+    decode_to_resize(source, |img| resize_orient_encode(img, orientation, size))
+}
+
+/// Decode a Photo that is not a JPEG at full size, and run `work` on the image,
+/// with the memory taken for a resize too.
+fn decode_to_resize<T>(
+    source: &mut (impl BufRead + Seek),
+    work: impl FnOnce(DynamicImage) -> Result<T, Error>,
+) -> Result<T, Error> {
     if let Some(tiff) = RgbTiff::of(source)? {
-        return tiff.decode(source, |img| {
-            resize_orient_encode(img.into(), orientation, size)
-        });
+        return tiff.decode(source, |img| work(img.into()));
     }
     let full = FullSize::of(source)?;
     // The resize takes RGB, so any other image is copied.
@@ -642,9 +649,46 @@ pub(crate) fn generate_thumbnail_from(
     } else {
         full.rgb()
     };
-    full.decode(source, rgb_copy, |img, _| {
-        resize_orient_encode(img, orientation, size)
+    full.decode(source, rgb_copy, |img, _| work(img))
+}
+
+/// Decode the photo in `data` to be shrunk to `size`, and run `work` on the image
+/// and the size it is stored at. A JPEG is decoded smaller when that is enough.
+fn decode_data_to_resize<T>(
+    data: &[u8],
+    size: u32,
+    work: impl FnOnce(DynamicImage, (u32, u32)) -> Result<T, Error>,
+) -> Result<T, Error> {
+    if is_jpeg_magic(data) {
+        let frame = JpegFrame::open(data)?;
+        let stored = frame.dimensions();
+        return work(frame.decode_scaled(size)?, stored);
+    }
+    decode_to_resize(&mut io::Cursor::new(data), |img| {
+        let stored = img.dimensions();
+        work(img, stored)
     })
+}
+
+/// Decode the photo in `data` as it is displayed, upright, and shrunk to `size`
+/// pixels on its longer side if it is larger. Returns its full size with it.
+pub(crate) fn decode_upright(data: &[u8], size: u32) -> Result<(RgbImage, (u32, u32)), Error> {
+    let orientation = Orientation::of(data);
+    let resize_upright = |img, stored: (u32, u32)| {
+        let resized = resize_fast(img, size.min(stored.0.max(stored.1)))?;
+        let upright = if orientation == Orientation::Normal {
+            resized
+        } else {
+            let oriented = Oriented {
+                stored: &resized,
+                orientation,
+            };
+            let (width, height) = oriented.dimensions();
+            RgbImage::from_fn(width, height, |x, y| oriented.get_pixel(x, y))
+        };
+        Ok((upright, orientation.displayed(stored)))
+    };
+    decode_data_to_resize(data, size, resize_upright)
 }
 
 /// Shared tail of thumbnail generation: resize to `size`, apply the EXIF
@@ -665,7 +709,7 @@ fn resize_orient_encode(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         fs,
         io::{Seek, Write},
@@ -987,7 +1031,7 @@ mod tests {
     }
 
     /// `jpeg` with an EXIF segment that asks for a quarter turn.
-    fn rotated(jpeg: &[u8]) -> Vec<u8> {
+    pub(crate) fn rotated(jpeg: &[u8]) -> Vec<u8> {
         let exif = [b"Exif\0\0".to_vec(), tiff_with_orientation(3, 1, 6)].concat();
         let length = u16::try_from(exif.len() + 2).expect("EXIF fits a segment");
         let mut data = vec![0xFF, 0xD8, 0xFF, 0xE1];
@@ -1008,7 +1052,7 @@ mod tests {
         displayable_dimensions(jpeg).expect("read frame size")
     }
 
-    pub(super) fn encoded(img: &DynamicImage, format: ImageFormat) -> Vec<u8> {
+    pub(crate) fn encoded(img: &DynamicImage, format: ImageFormat) -> Vec<u8> {
         let mut data = Vec::new();
         img.write_to(&mut io::Cursor::new(&mut data), format)
             .expect("encode test image");

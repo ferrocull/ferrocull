@@ -13,6 +13,7 @@ use crate::{
     media_view::TagState,
     styles,
     theme::{Tokens, radius, tokens},
+    views::caption,
 };
 
 /// A status mark applicable to a frame, in the order marks are laid out.
@@ -102,41 +103,80 @@ pub(crate) fn icon(mark: Mark, paint: Paint) -> Text<'static> {
 /// The tag state is the frame's own: these views judge the photograph in front of
 /// you, never a hidden group, so no partial mark can appear. `plain` is the ink
 /// of an unmarked name on whatever the chip lies on.
-pub(crate) fn chip<Message: 'static>(
-    item: &Item,
-    is_tagged: bool,
-    plain: Color,
-) -> Element<'static, Message> {
+pub(crate) struct Chip {
+    marks: Vec<Mark>,
+    name: String,
+    paint: Paint,
+}
+
+impl Chip {
     const TEXT: f32 = 12.0;
     const HEIGHT: f32 = 24.0;
+    const PADDING: f32 = 6.0;
+    const GAP: f32 = 6.0;
+    /// Every character of the mono font is 0.6 em wide.
+    const CHARACTER: f32 = Self::TEXT * 0.6;
 
-    let marks = marks(item, TagState::of_frame(is_tagged));
-    let paint = paint(tokens(), &marks, plain);
-    let name = item
-        .path
-        .file_name()
-        .expect("item path has no filename")
-        .to_string_lossy()
-        .into_owned();
-    let icons = marks
-        .into_iter()
-        .map(|mark| icon(mark, paint).size(TEXT).into());
-    let content = row(icons)
-        .push(
-            text(name)
-                .size(TEXT)
-                .font(fonts::MONO)
-                .color(paint.ink)
-                .wrapping(text::Wrapping::None),
-        )
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
-    container(content)
-        .padding([0.0, 6.0])
-        .center_y(HEIGHT)
-        .clip(true)
-        .style(move |_| styles::state_fill(paint, radius::CONTROL.into()))
-        .into()
+    pub(crate) fn new(item: &Item, is_tagged: bool, plain: Color) -> Self {
+        let marks = marks(item, TagState::of_frame(is_tagged));
+        let paint = paint(tokens(), &marks, plain);
+        let name = item
+            .path
+            .file_name()
+            .expect("item path has no filename")
+            .to_string_lossy()
+            .into_owned();
+        Self { marks, name, paint }
+    }
+
+    /// The chip with its whole name.
+    pub(crate) fn whole<Message: 'static>(&self) -> Element<'static, Message> {
+        self.with_name(self.name.clone())
+    }
+
+    /// The chip in at most `width`, its name shortened like that of a caption. A
+    /// width too small for a shortened name cuts off the whole one.
+    pub(crate) fn within<Message: 'static>(&self, width: f32) -> Element<'static, Message> {
+        let name = caption::shorten(&self.name, self.characters(width));
+        container(self.with_name(name.unwrap_or_else(|| self.name.clone())))
+            .max_width(width.max(0.0))
+            .into()
+    }
+
+    /// How many characters of the name fit in a chip `width` wide.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a pane is a few thousand pixels wide, and the room is floored at zero"
+    )]
+    fn characters(&self, width: f32) -> u32 {
+        let marks: f32 = self.marks.iter().map(|_| Self::TEXT + Self::GAP).sum();
+        ((width - 2.0 * Self::PADDING - marks).max(0.0) / Self::CHARACTER) as u32
+    }
+
+    fn with_name<Message: 'static>(&self, name: String) -> Element<'static, Message> {
+        let paint = self.paint;
+        let icons = self
+            .marks
+            .iter()
+            .map(|&mark| icon(mark, paint).size(Self::TEXT).into());
+        let content = row(icons)
+            .push(
+                text(name)
+                    .size(Self::TEXT)
+                    .font(fonts::MONO)
+                    .color(paint.ink)
+                    .wrapping(text::Wrapping::None),
+            )
+            .spacing(Self::GAP)
+            .align_y(iced::Alignment::Center);
+        container(content)
+            .padding([0.0, Self::PADDING])
+            .center_y(Self::HEIGHT)
+            .clip(true)
+            .style(move |_| styles::state_fill(paint, radius::CONTROL.into()))
+            .into()
+    }
 }
 
 #[cfg(test)]

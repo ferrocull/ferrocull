@@ -78,6 +78,12 @@ A side-by-side view that narrows a run of photos down to one keeper by pairwise 
 
 The select starts as the photo that had **Focus**, or the one in the **Preview**, and the candidate as the photo after it in the grid's order; after a promotion the next photo becomes the candidate.
 
+### Following
+What the zoom does once it is on the eyes of a person: it stays on them as the photo shown changes. In the **Preview** it follows from one photo to the next as long as they are taken in quick succession, and starts again on the largest face after a longer gap. In **Compare mode** the candidate shows the person of the select, whatever the gap.
+*Avoid:* Tracking, face lock, eye lock
+
+A person is the face nearest in position and size to the last one seen. Nobody is recognized or identified.
+
 ## Ingest
 
 ### Ingest
@@ -99,6 +105,7 @@ A short user-entered label for a shoot, inserted into **Rename patterns** and re
 - "Select" (the **Compare mode** keeper) and "**Selection**" (the set of **Tagged** media files) are distinct; say "compare select" when context does not settle it.
 - "Star" means a **Rating**, never a **Tag**; "pick" is used for neither.
 - "Zoom" means the **Preview** and **Compare mode** zoom, never **Thumbnail size**.
+- "Lock" means **Compare mode**'s Lock scrolling, which gives both panes the same zoom, never **Following** a person.
 - A **Paired file** is itself a photo or video and a **Sidecar** is not, though both share a basename with a **Media file** and travel with it; neither carries culling state of its own.
 - "Representative" is a role within a **Burst**, not a separate concept.
 - "Color class" is Photo Mechanic's name for a **Color label**.

@@ -1,6 +1,7 @@
 mod compare;
 mod destination;
 mod devices;
+mod faces;
 mod filters;
 mod grid;
 mod keys;
@@ -41,7 +42,7 @@ use crate::{
         Message, Panel, Popover, ScanEvent, Section, compare as compare_msg, profile::HookId,
     },
     motion::{self, Reveal},
-    undo, views,
+    undo, views, zoom,
 };
 
 /// Transient status-bar message. Errors render in the error ink; action
@@ -156,7 +157,7 @@ struct PreviewState {
     index: usize,
     /// Used to detect navigation on close (scroll grid to new position).
     opened_at: usize,
-    view_state: crate::widgets::ViewState,
+    zoom: zoom::Pane,
 }
 
 /// State for compare mode. Created on enter, dropped on exit.
@@ -166,9 +167,7 @@ struct CompareState {
     /// Right/bottom pane -- the "challenger".
     candidate_index: usize,
     active_pane: compare_msg::Pane,
-    sync_zoom: bool,
-    select_view_state: crate::widgets::ViewState,
-    candidate_view_state: crate::widgets::ViewState,
+    zoom: zoom::Panes,
     layout: compare_msg::Layout,
 }
 
@@ -391,6 +390,7 @@ struct Ferrocull {
     preview_loading: HashMap<PathBuf, u64>,
     /// Monotonic generation to discard stale async preview loads.
     preview_generation: u64,
+    faces: faces::Visit,
     view_mode: ViewMode,
     /// Current date for "Today"/"Yesterday" headers. Updated on each message.
     today: jiff::civil::Date,
@@ -563,6 +563,7 @@ impl Ferrocull {
             preview_cache: HashMap::new(),
             preview_loading: HashMap::new(),
             preview_generation: 0,
+            faces: faces::Visit::default(),
             view_mode: ViewMode::Grid,
             today: jiff::ZonedDateTime::now().date(),
             window_scale: 1.0,
@@ -1134,14 +1135,18 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             }
             match result {
                 Ok(jpeg) => {
+                    state.faces.set_readable(&path);
                     let handle = iced::widget::image::Handle::from_bytes(jpeg);
-                    iced::widget::image::allocate(handle).map(move |alloc| {
+                    let detect = state.detect_faces(Some((&path, &handle)));
+                    let allocate = iced::widget::image::allocate(handle).map(move |alloc| {
                         Message::PreviewAllocated(generation, path.clone(), alloc)
-                    })
+                    });
+                    Task::batch([allocate, detect])
                 }
                 Err(e) => {
                     tracing::warn!(path = %path.display(), "preview extraction failed: {e}");
                     state.preview_loading.remove(&path);
+                    state.handle_unreadable_preview(path);
                     Task::none()
                 }
             }
@@ -1157,9 +1162,13 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                 }
                 Err(e) => {
                     tracing::warn!(path = %path.display(), "preview GPU allocation failed: {e}");
+                    state.handle_unreadable_preview(path);
                 }
             }
-            Task::none()
+            state.detect_faces(None)
+        }
+        Message::FacesDetected(visit, path, result) => {
+            state.handle_faces_detected(visit, path, result)
         }
         Message::ThumbnailLoaded(path, handle) => {
             state.loaded_thumbs.insert(path, handle);
