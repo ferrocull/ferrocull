@@ -2,9 +2,11 @@
 //! truth for the loaded photos and the derived structures the grid,
 //! navigation, and burst grouping depend on.
 //!
-//! Every mutation keeps all derived indices consistent and bumps the
-//! render-cache version internally, so no caller can forget to update one map
-//! or invalidate the grid cache.
+//! Every mutation keeps all derived indices consistent, so no caller can forget
+//! to update one map. One that can change the date tree or the grid rows also
+//! bumps the render-cache version. A sharpness verdict changes them only while
+//! the filter for blurred photos is on, so nothing cached by that version may
+//! hold a verdict.
 //!
 //! Data-oriented design (see `docs/data-oriented-design.md`): columnar
 //! `items`, integer indices into it, and free-standing transforms over slices
