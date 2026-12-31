@@ -523,6 +523,56 @@ mod tests {
         assert_view(&panes(&state).candidate, 4.0, 0.32, 0.4);
     }
 
+    #[tokio::test]
+    async fn a_select_without_a_face_leaves_the_candidate_on_its_largest() {
+        let dir = tempfile::tempdir().unwrap();
+        for (result, lost) in [
+            (Ok(&[][..]), Lost::NoFace),
+            (Err("bad data"), Lost::DetectionFailed),
+        ] {
+            let mut state = in_compare(&dir);
+            match result {
+                Ok(faces) => arrive(&mut state, "a", faces),
+                Err(e) => {
+                    let visit = state.faces.number;
+                    let failed =
+                        Message::FacesDetected(visit, PathBuf::from("/src/a"), Err(e.into()));
+                    drop(update(&mut state, failed));
+                }
+            }
+            arrive(&mut state, "b", &[(0.3, 0.4, 0.1)]);
+            send_compare(&mut state, compare::Message::ToggleZoom);
+            assert_eq!(panes(&state).select.lost(), Some(lost));
+            assert_view(&panes(&state).candidate, 4.0, 0.3, 0.4);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_that_ends_starts_the_one_that_had_no_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = shoot(&dir);
+        send(&mut state, preview::Message::Next);
+        for name in ["a", "b", "c"] {
+            load(&mut state, name);
+        }
+        send(&mut state, preview::Message::ToggleZoom);
+        assert_eq!(running(&state).len(), MAX_DETECTIONS);
+        arrive(&mut state, "b", &[]);
+        assert_eq!(running(&state), ["a", "c"]);
+    }
+
+    #[tokio::test]
+    async fn photos_loaded_before_the_zoom_in_compare_are_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = in_compare(&dir);
+        for name in ["a", "b"] {
+            load(&mut state, name);
+        }
+        assert_eq!(running(&state), [""; 0]);
+        send_compare(&mut state, compare::Message::ToggleZoom);
+        assert_eq!(running(&state), ["a", "b"]);
+    }
+
     /// Such a photo sends no message that would start it.
     #[tokio::test]
     async fn a_step_to_a_loaded_photo_searches_it() {
