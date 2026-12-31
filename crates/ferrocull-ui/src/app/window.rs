@@ -510,8 +510,10 @@ fn settings_overlay<'a>(state: &'a Ferrocull, s: &'a SettingsState) -> Element<'
             .expect("cache root unresolved")
             .display()
             .to_string(),
-        state.scan_in_flight(),
-        state.cache_move_in_flight,
+        views::settings::Busy {
+            scan: state.scan_in_flight(),
+            cache_move: state.cache_move_in_flight,
+        },
     )
     .map(Message::Settings);
     let card = column![

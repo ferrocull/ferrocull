@@ -17,6 +17,13 @@ use crate::{
 /// Selectable grid thumbnail resolutions (longest edge, in pixels).
 const THUMBNAIL_RESOLUTIONS: [u32; 2] = [256, 512];
 
+/// What a change of the caches has to wait for.
+#[derive(Clone, Copy)]
+pub(crate) struct Busy {
+    pub(crate) scan: bool,
+    pub(crate) cache_move: bool,
+}
+
 /// Every setting on one page. The two that rebuild or move files ask before they
 /// do it, in place.
 pub(crate) fn settings(
@@ -25,8 +32,7 @@ pub(crate) fn settings(
     reduce_motion: bool,
     thumbnail_resolution: u32,
     cache_display: String,
-    scan_in_flight: bool,
-    cache_move_in_flight: bool,
+    busy: Busy,
 ) -> Element<'static, Message> {
     let themes = kit::choices(ThemePreference::ALL.map(|preference| {
         kit::choice(
@@ -73,7 +79,7 @@ pub(crate) fn settings(
             "Apply",
             Message::ConfirmThumbnailResolution,
             Message::CancelThumbnailResolution,
-            scan_in_flight,
+            busy.scan,
             "Waiting for the current scan to finish\u{2026}",
         ));
     }
@@ -93,8 +99,7 @@ pub(crate) fn settings(
     .spacing(spacing::SM);
 
     if let Some(pending) = &state.pending_cache_dir {
-        let busy = scan_in_flight || cache_move_in_flight;
-        let note = if cache_move_in_flight {
+        let note = if busy.cache_move {
             "Moving cache\u{2026}"
         } else {
             "Waiting for the current scan to finish\u{2026}"
@@ -104,7 +109,7 @@ pub(crate) fn settings(
             "Move",
             Message::ConfirmCacheDir,
             Message::CancelCacheDir,
-            busy,
+            busy.scan || busy.cache_move,
             note,
         ));
     }

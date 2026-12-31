@@ -765,11 +765,11 @@ pub(crate) struct Insets {
 
 /// Visual interaction state for a thumbnail cell.
 #[derive(Clone, Copy)]
-struct CellState {
-    tag: TagState,
-    blur: BlurState,
-    is_hovered: bool,
-    is_focused: bool,
+pub(super) struct CellState {
+    pub(super) tag: TagState,
+    pub(super) blur: BlurState,
+    pub(super) is_hovered: bool,
+    pub(super) is_focused: bool,
 }
 
 /// Renders a virtualized thumbnail grid: only the rows intersecting the viewport
@@ -1113,11 +1113,9 @@ fn thumbnail_card(
     });
     let caption = caption::caption(
         item,
-        state.tag,
-        state.blur,
+        state,
         burst,
         show_pair,
-        state.is_hovered,
         hovered_star,
         parts.image.width + 2.0 * parts.mat,
     )

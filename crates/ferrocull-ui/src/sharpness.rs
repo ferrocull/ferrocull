@@ -17,7 +17,6 @@ use ferrocull_core::{
 };
 use tokio::task::JoinError;
 
-/// Why a photo could not be measured.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MeasureError {
     #[error("cannot look up {}: {source}", path.display())]
@@ -33,10 +32,8 @@ pub(crate) enum MeasureError {
 /// How far the check of a photo is.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Check {
-    /// It is not known yet whether a measurement was kept from an earlier check.
-    Unknown,
-    /// No measurement was kept, so the photo has to be read.
-    Missing,
+    NotLookedUp,
+    NotKept,
     Measured(Measurement),
     Unreadable,
     /// A video, which has no sharpness to check.
@@ -49,7 +46,6 @@ impl Check {
     }
 }
 
-/// What the photographer is told about the sharpness of a photo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Verdict {
     pub(crate) is_blurred: bool,
@@ -74,7 +70,7 @@ impl SharpnessIndex {
     /// Add the item that comes after those already here.
     pub(crate) fn push(&mut self, item: &Item) {
         self.checks.push(match item.media_type {
-            FileCategory::Photo | FileCategory::Raw => Check::Unknown,
+            FileCategory::Photo | FileCategory::Raw => Check::NotLookedUp,
             FileCategory::Video | FileCategory::Sidecar => Check::NotAPhoto,
         });
         self.verdicts.push(Verdict::default());
@@ -95,14 +91,15 @@ impl SharpnessIndex {
     }
 
     /// The photos on which the marks of `idx` depend, the one that decides on its
-    /// own first, then those of its burst. The first one comes twice in a burst.
+    /// own first, then the others of its burst.
     pub(crate) fn deciding_on(&self, idx: usize) -> impl Iterator<Item = usize> {
         let judged = self.judged(idx);
         let burst = self
             .burst_of
             .get(&judged)
             .map_or(&[][..], |&burst| &self.bursts[burst]);
-        iter::once(judged).chain(burst.iter().copied())
+        let others = burst.iter().copied().filter(move |&photo| photo != judged);
+        iter::once(judged).chain(others)
     }
 
     /// The burst that decides on the marks of `idx`, as a number that stays the same
@@ -192,7 +189,7 @@ impl SharpnessIndex {
             .iter()
             .map(|&photo| match &self.checks[photo] {
                 Check::Measured(measurement) => Some(measurement),
-                Check::Unknown | Check::Missing | Check::Unreadable | Check::NotAPhoto => None,
+                Check::NotLookedUp | Check::NotKept | Check::Unreadable | Check::NotAPhoto => None,
             })
             .collect();
         // A photo that is not checked yet can be the sharpest one.
@@ -268,22 +265,22 @@ pub(crate) mod tests {
         index
     }
 
-    /// A photo that is not blurred by itself, with edges of this contrast.
-    pub(crate) fn sharp(contrast: f32) -> Check {
-        Check::Measured(Measurement {
-            photo: Some(Reading {
-                detail: 0.9,
-                contrast,
-            }),
+    pub(crate) fn measured(detail: f32, contrast: f32) -> Measurement {
+        Measurement {
+            photo: Some(Reading { detail, contrast }),
             faces: Vec::new(),
             photo_size: PhotoSize {
                 width: 6000,
                 height: 4000,
             },
-        })
+        }
     }
 
-    /// The verdicts on photos taken at the same time.
+    /// A photo that is not blurred by itself, with edges of this contrast.
+    pub(crate) fn sharp(contrast: f32) -> Check {
+        Check::Measured(measured(0.9, contrast))
+    }
+
     pub(crate) fn verdicts<const N: usize>(checks: [Check; N]) -> [Verdict; N] {
         let photos: [Item; N] = std::array::from_fn(|idx| photo(&idx.to_string(), 0));
         let mut index = index_of(&photos);
@@ -339,7 +336,6 @@ pub(crate) mod tests {
         jpeg.media_type = FileCategory::Photo;
         let mut raw = photo("a.nef", 0);
         raw.jpeg_pair = Some(jpeg.path.clone());
-        // The JPEG came first and was checked by itself.
         let mut index = index_of(std::slice::from_ref(&jpeg));
         index.record(0, sharp(0.5));
         index.push(&raw);
@@ -356,14 +352,7 @@ pub(crate) mod tests {
 
     /// A photo that is blurred whatever the others are.
     pub(crate) fn blurred() -> Check {
-        let Check::Measured(mut measurement) = sharp(0.5) else {
-            unreachable!()
-        };
-        measurement.photo = Some(Reading {
-            detail: 0.1,
-            contrast: 0.5,
-        });
-        Check::Measured(measurement)
+        Check::Measured(measured(0.1, 0.5))
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! elsewhere):
 //! - [`ThumbnailCache`] — grid thumbnails, in `thumbnails/`
 //! - [`PreviewCache`] — full-screen previews, in `previews/`
-//! - [`SharpnessCache`] — sharpness measurements, in `sharpness/`
+//! - [`SharpnessCache`]: sharpness measurements, in `sharpness/`
 //!
 //! All are keyed by a hash of canonical path, file size, and mtime
 //! ([`cache_key_from_disk`]), so cached entries are invalidated when file
@@ -406,7 +406,8 @@ const THUMBNAIL_NAMESPACE: &str = "thumbnails";
 const PREVIEW_NAMESPACE: &str = "previews";
 const SHARPNESS_NAMESPACE: &str = "sharpness";
 
-/// The default cache root — the parent of the namespace directories — under the platform-appropriate cache location
+/// The default cache root (the parent of the namespace directories) under the
+/// platform-appropriate cache location
 /// (`ferrocull/` on Linux, `Ferrocull/` elsewhere). `None` when no platform
 /// cache directory can be determined.
 #[must_use]

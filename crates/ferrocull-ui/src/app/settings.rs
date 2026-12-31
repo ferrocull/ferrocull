@@ -210,3 +210,32 @@ impl Ferrocull {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        tests::{app, finish},
+        update,
+    };
+    use crate::messages::{Message, settings};
+
+    #[tokio::test]
+    async fn a_cache_move_goes_on_after_settings_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let new_root = dir.path().join("moved");
+        let mut send = |message| update(&mut state, Message::Settings(message));
+        drop(send(settings::Message::Open));
+        drop(send(settings::Message::CacheDirChosen(Some(
+            new_root.clone(),
+        ))));
+        let cache_move = send(settings::Message::ConfirmCacheDir);
+        drop(send(settings::Message::Close));
+        assert!(state.settings().is_none());
+        assert!(state.cache_move_in_flight, "forgotten with the dialog");
+
+        finish(&mut state, cache_move).await;
+        assert!(!state.cache_move_in_flight);
+        assert_eq!(state.cache_dir, Some(new_root));
+    }
+}

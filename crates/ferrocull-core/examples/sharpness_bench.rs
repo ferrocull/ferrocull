@@ -50,7 +50,6 @@ const BLURS: [(&str, Blur); 7] = [
     ("motion 16 px", Blur::Motion(16.0)),
 ];
 
-/// Pseudo-random numbers, the same in every run.
 struct Random(u64);
 
 impl Random {
@@ -70,7 +69,6 @@ impl Random {
     }
 }
 
-/// The pixels that one pixel is made of, as an offset and a weight each.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,

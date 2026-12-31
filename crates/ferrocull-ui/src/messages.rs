@@ -460,7 +460,6 @@ pub(crate) enum Message {
     FacesDetected(u64, PathBuf, Result<Faces, String>),
     /// For each of these photos, the sharpness measured when it was checked before.
     KeptSharpness(Vec<(usize, Option<Measurement>)>),
-    /// The sharpness of a photo, or why it could not be measured.
     SharpnessMeasured(usize, Result<Measurement, Arc<MeasureError>>),
     HooksComplete,
     SourcesRefreshed(Result<Vec<ferrocull_devices::StorageDevice>, ferrocull_devices::ScanError>),

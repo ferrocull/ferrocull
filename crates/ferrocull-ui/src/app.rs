@@ -361,7 +361,6 @@ struct Ferrocull {
     /// Shared on-disk cache of extracted full-screen preview JPEGs, opened once
     /// at startup. Distinct from `preview_cache` (in-memory GPU allocations).
     preview_disk_cache: Arc<PreviewCache>,
-    /// Sharpness measured in earlier checks, opened once at startup.
     sharpness_cache: Arc<SharpnessCache>,
     /// The caches are moving to another place, which goes on after Settings is
     /// closed.
@@ -399,7 +398,7 @@ struct Ferrocull {
     /// Monotonic generation to discard stale async preview loads.
     preview_generation: u64,
     faces: faces::Visit,
-    sharpness: sharpness::Queue,
+    sharpness: sharpness::Background,
     view_mode: ViewMode,
     /// Current date for "Today"/"Yesterday" headers. Updated on each message.
     today: jiff::civil::Date,
@@ -579,7 +578,7 @@ impl Ferrocull {
             preview_loading: HashMap::new(),
             preview_generation: 0,
             faces: faces::Visit::default(),
-            sharpness: sharpness::Queue::default(),
+            sharpness: sharpness::Background::default(),
             view_mode: ViewMode::Grid,
             today: jiff::ZonedDateTime::now().date(),
             window_scale: 1.0,
@@ -1314,7 +1313,6 @@ mod tests {
         drop(scan_batch(state, item, xmp));
     }
 
-    /// Find a photo again that a scan found before.
     pub(super) fn rescan(state: &mut Ferrocull, item: Item) -> Task<Message> {
         scan_batch(state, item, None)
     }
@@ -1336,9 +1334,13 @@ mod tests {
         dispatch(state, Message::ScanBatch(vec![event]))
     }
 
-    /// Handle `message` and all that follows from it.
     pub(super) async fn run(state: &mut Ferrocull, message: Message) {
-        let mut tasks = vec![update(state, message)];
+        let task = update(state, message);
+        finish(state, task).await;
+    }
+
+    pub(super) async fn finish(state: &mut Ferrocull, first: Task<Message>) {
+        let mut tasks = vec![first];
         while let Some(task) = tasks.pop() {
             let Some(mut actions) = iced_runtime::task::into_stream(task) else {
                 continue;

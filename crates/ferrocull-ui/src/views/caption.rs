@@ -8,7 +8,7 @@ use ferrocull_core::{ColorLabel, media::Item};
 use iced::{
     Color, Element, Fill,
     border::Radius,
-    widget::{Row, Space, container, row, text},
+    widget::{Row, Space, Text, container, row, text},
 };
 use jiff::Timestamp;
 
@@ -16,10 +16,11 @@ use super::{
     burst,
     rating::{StarEvent, star_rating_row, star_spacing},
     status::{self, Mark},
+    thumbnails::CellState,
 };
 use crate::{
     fonts, icons, kit,
-    media_view::{BlurState, BurstStatus, TagState},
+    media_view::{BlurState, BurstStatus},
     styles,
     theme::{radius, tokens},
 };
@@ -161,7 +162,7 @@ fn fit(content: Content<'_>, inner: u32) -> Vec<Part> {
     let blurred = match content.blur {
         BlurState::Clear => None,
         BlurState::All => Some((Part::Blurred(None), width::ICON)),
-        BlurState::Some(count) => {
+        BlurState::Partial(count) => {
             let width = width::ICON + width::GLYPH_GAP + width::text(&count.to_string());
             Some((Part::Blurred(Some(count)), width))
         }
@@ -234,20 +235,20 @@ pub(super) fn shorten(file_name: &str, most: u32) -> Option<String> {
 }
 
 /// The caption of `item` in `caption_width`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "card render state has no domain grouping"
-)]
-pub(crate) fn caption(
+pub(super) fn caption(
     item: &Item,
-    tag: TagState,
-    blur: BlurState,
+    state: CellState,
     burst: Option<BurstStatus>,
     is_pair: bool,
-    is_hovered: bool,
     hovered_star: Option<i8>,
     caption_width: f32,
 ) -> Element<'static, Event> {
+    let CellState {
+        tag,
+        blur,
+        is_hovered,
+        ..
+    } = state;
     let file_name = item
         .path
         .file_name()
@@ -313,7 +314,7 @@ fn line() -> Row<'static, Event> {
     Row::new().spacing(GAP).align_y(iced::Alignment::Center)
 }
 
-fn mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> {
+fn mono<'a>(content: impl text::IntoFragment<'a>) -> Text<'a> {
     text(content)
         .size(TEXT)
         .font(fonts::MONO)
@@ -346,24 +347,21 @@ fn burst_control(label: String, ink: Color, on_press: Event) -> Element<'static,
 }
 
 fn blurred_mark(count: Option<usize>, ink: Color) -> Element<'static, Event> {
-    let glyph = icons::blurred().size(TEXT).color(ink);
     let Some(count) = count else {
-        return glyph.into();
+        return icons::blurred().size(TEXT).color(ink).into();
     };
-    row![glyph, mono(count.to_string()).color(ink)]
-        .spacing(GLYPH_GAP)
-        .align_y(iced::Alignment::Center)
-        .into()
+    counted(icons::blurred(), count.to_string(), ink)
 }
 
 fn rating_mark(rating: i8, ink: Color) -> Element<'static, Event> {
-    row![
-        icons::star_filled().size(TEXT).color(ink),
-        mono(rating.to_string()).color(ink),
-    ]
-    .spacing(GLYPH_GAP)
-    .align_y(iced::Alignment::Center)
-    .into()
+    counted(icons::star_filled(), rating.to_string(), ink)
+}
+
+fn counted(glyph: Text<'static>, count: String, ink: Color) -> Element<'static, Event> {
+    row![glyph.size(TEXT).color(ink), mono(count).color(ink)]
+        .spacing(GLYPH_GAP)
+        .align_y(iced::Alignment::Center)
+        .into()
 }
 
 fn stars(rating: i8, hovered_star: Option<i8>, ink: Color) -> Element<'static, Event> {
@@ -388,11 +386,11 @@ mod tests {
     use jiff::Timestamp;
 
     use super::{
-        BlurState, BurstStatus, Content, Event, GAP, Mark, PADDING,
+        BlurState, BurstStatus, CellState, Content, Event, GAP, Mark, PADDING,
         Part::{self, Label, Pair, Rating, Stars},
-        TagState, caption, fit,
+        caption, fit,
     };
-    use crate::{headless, theme::tokens, views::status::tests::item};
+    use crate::{headless, media_view::TagState, theme::tokens, views::status::tests::item};
 
     const REJECTED: Part = Part::Mark(Mark::Rejected);
     const TAGGED: Part = Part::Mark(Mark::Tagged);
@@ -505,7 +503,7 @@ mod tests {
         assert_eq!(fit(blurred(EVERY_REJECTED), 300), [REJECTED, TAGGED]);
 
         let some = Content {
-            blur: BlurState::Some(3),
+            blur: BlurState::Partial(3),
             burst: Some(BURST),
             ..CLEAN
         };
@@ -597,11 +595,14 @@ mod tests {
                 let size = Size::new(inner + 2.0 * PADDING, 22.0);
                 let element = caption(
                     &frame(rating),
-                    TagState::Tagged,
-                    BlurState::Some(8),
+                    CellState {
+                        tag: TagState::Tagged,
+                        blur: BlurState::Partial(8),
+                        is_hovered,
+                        is_focused: false,
+                    },
                     Some(BURST),
                     true,
-                    is_hovered,
                     None,
                     size.width,
                 );
@@ -629,11 +630,14 @@ mod tests {
         let element = || {
             caption(
                 &frame(0),
-                TagState::Partial,
-                BlurState::Clear,
+                CellState {
+                    tag: TagState::Partial,
+                    blur: BlurState::Clear,
+                    is_hovered: true,
+                    is_focused: false,
+                },
                 Some(BURST),
                 false,
-                true,
                 None,
                 size.width,
             )
@@ -655,11 +659,14 @@ mod tests {
         let element = || {
             caption(
                 &frame(0),
-                TagState::Tagged,
-                BlurState::Clear,
+                CellState {
+                    tag: TagState::Tagged,
+                    blur: BlurState::Clear,
+                    is_hovered: true,
+                    is_focused: false,
+                },
                 None,
                 false,
-                true,
                 None,
                 size.width,
             )
@@ -689,10 +696,13 @@ mod tests {
         for (rating, tag, edge, inside) in table {
             let element = caption(
                 &frame(rating),
-                tag,
-                BlurState::Clear,
+                CellState {
+                    tag,
+                    blur: BlurState::Clear,
+                    is_hovered: false,
+                    is_focused: false,
+                },
                 None,
-                false,
                 false,
                 None,
                 size.width,

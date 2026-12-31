@@ -290,7 +290,6 @@ fn follow_subject(burst: &[&Measurement]) -> Vec<Option<Reading>> {
     readings
 }
 
-/// Half the width of the [`SMOOTHING`] kernel.
 const SMOOTHING_REACH: usize = 3;
 
 /// A normalized Gaussian with a deviation of 0.8 pixels, which takes away noise
@@ -310,7 +309,6 @@ const DIRECTIONS: u8 = 6;
 /// photo.
 const MARGIN: usize = SMOOTHING_REACH + 1 + LINE_REACH;
 
-/// Brightness and its change from pixel to pixel, row by row.
 struct Gradients {
     width: usize,
     height: usize,
@@ -323,7 +321,6 @@ struct Gradients {
 struct Tiles {
     left: usize,
     top: usize,
-    /// Size of one tile.
     width: usize,
     height: usize,
     /// Tiles along each side.
@@ -607,7 +604,6 @@ mod tests {
         value as u8
     }
 
-    /// Blocks of three pixels in pseudo-random greys around 128.
     fn texture(width: u32, height: u32, contrast: f32) -> RgbImage {
         RgbImage::from_fn(width, height, |x, y| {
             let hash =
@@ -617,7 +613,6 @@ mod tests {
         })
     }
 
-    /// `image` averaged over a square of `width` by `height` pixels.
     fn smeared(image: &RgbImage, width: u32, height: u32) -> RgbImage {
         let area = width * height;
         RgbImage::from_fn(image.width(), image.height(), |x, y| {
@@ -695,7 +690,6 @@ mod tests {
         assert!(measured(MIN_SIDE).is_some());
     }
 
-    /// The portrait with only its head blurred, next to a sharp background.
     #[test]
     fn a_portrait_with_a_soft_face_is_blurred_on_a_sharp_background() {
         // Large enough in the photo to be its subject.
@@ -813,9 +807,11 @@ mod tests {
     }
 
     #[test]
-    fn one_false_face_does_not_decide_for_a_burst() {
+    fn a_face_that_few_photos_show_does_not_decide_for_a_burst() {
         let mut burst = vec![photo(vec![], 0.7, 1.0); 8];
-        burst[3] = photo(vec![face(0.2, 0.1, 0.6, 0.2)], 0.7, 0.5);
+        for at in [3, 4] {
+            burst[at] = photo(vec![face(0.2, 0.1, 0.6, 0.2)], 0.7, 0.5);
+        }
         let scores = percents(&burst);
         assert_eq!(scores[3], Some(50));
         assert_eq!(scores[0], Some(100));

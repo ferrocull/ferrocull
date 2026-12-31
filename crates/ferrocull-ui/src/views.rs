@@ -47,10 +47,8 @@ fn position<'a, Message: 'a>(position: Option<usize>, total: usize) -> Element<'
     container(label).padding([0.0, spacing::XS]).into()
 }
 
-/// What is said of the photo shown, in one short note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Remark {
-    /// It is zoomed, but not on a face.
     Lost(Lost),
     /// It is the sharpest of its burst, or that much less sharp.
     Sharpness(Score),
@@ -88,7 +86,6 @@ impl Remark {
     }
 }
 
-/// `remark` in `ink`, or an empty element in its place.
 fn note<'a, Message: 'a>(
     remark: Option<Remark>,
     is_active: bool,
@@ -147,7 +144,6 @@ pub(crate) mod tests {
         zoom::Lost,
     };
 
-    /// Every remark, with the longest percentage.
     pub(crate) fn remarks() -> Vec<Remark> {
         let of_burst = |burst| Remark::of(None, verdicts(burst)[0]).unwrap();
         let of_lone = Remark::of(None, verdicts([blurred()])[0]).unwrap();
