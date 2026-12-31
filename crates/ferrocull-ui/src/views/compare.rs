@@ -5,7 +5,7 @@
 use ferrocull_core::media::Item;
 use iced::{
     Alignment, Element, Fill, Padding,
-    widget::{column, container, row, text, tooltip},
+    widget::{column, container, responsive, row, text, tooltip},
 };
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
         compare::{self, Layout, Pane},
     },
     styles,
-    theme::{Surface, spacing, tokens},
+    theme::{Surface, height, spacing, tokens},
     views::{self, status},
     widgets::{self, ViewState},
     zoom::Lost,
@@ -50,6 +50,19 @@ pub(crate) fn top_bar(
     )
 }
 
+/// Room for the longer label of a pane, "Candidate".
+const LABEL_WIDTH: f32 = 76.0;
+
+/// Room for the note of a pane, in its longer wording.
+const fn note_width(lost: Option<Lost>) -> f32 {
+    match lost {
+        None => 0.0,
+        Some(Lost::NoFace) => 86.0,
+        Some(Lost::DetectionFailed) => 127.0,
+        Some(Lost::NotFound) => 191.0,
+    }
+}
+
 /// Renders a single image pane, outlined when it is the active one.
 /// Doesn't know its pane identity for event routing: the parent maps `PaneEvent`.
 /// `label` is display text ("Select" or "Candidate").
@@ -76,13 +89,18 @@ pub(crate) fn image_pane(
     } else {
         tokens().ink_secondary_on_table
     };
-    let heading = row![
-        kit::quiet_in(text(label).size(kit::TEXT), label_ink).on_press(PaneEvent::Clicked),
-        status::chip(item, is_tagged, tokens().ink_on_table),
-        views::note(lost, is_active, tokens().ink_secondary_on_table),
-    ]
-    .spacing(spacing::XS)
-    .align_y(Alignment::Center);
+    let chip = status::Chip::new(item, is_tagged, tokens().ink_on_table);
+    let heading = responsive(move |size| {
+        row![
+            kit::quiet_in(text(label).size(kit::TEXT), label_ink).on_press(PaneEvent::Clicked),
+            chip.within(size.width - LABEL_WIDTH - note_width(lost) - 2.0 * spacing::XS),
+            views::note(lost, is_active, tokens().ink_secondary_on_table),
+        ]
+        .spacing(spacing::XS)
+        .align_y(Alignment::Center)
+        .into()
+    });
+    let heading = container(heading).height(height::CONTROL);
 
     container(column![heading, photograph, info].spacing(spacing::XS))
         .width(Fill)
@@ -179,9 +197,10 @@ pub(crate) fn compose(
 
 #[cfg(test)]
 mod tests {
-    use iced::{Color, Point, Size};
+    use ferrocull_core::media::Item;
+    use iced::{Color, Point, Rectangle, Size};
 
-    use super::{Lost, PaneEvent, image_pane};
+    use super::{LABEL_WIDTH, Lost, PaneEvent, image_pane, note_width};
     use crate::{headless, styles, theme::themes, views::status::tests::item};
 
     #[test]
@@ -214,25 +233,46 @@ mod tests {
         assert!(matches!(events[..], [PaneEvent::Clicked]));
     }
 
-    #[test]
-    fn a_note_stays_in_the_heading_of_a_narrow_pane() {
-        let renderer = headless::renderer();
-        let layout = |lost| {
-            let pane = image_pane(None, false, "Candidate", &item(0, false), true, lost, None);
-            let laid_out = headless::lay_out(&renderer, pane, Size::new(430.0, 400.0));
-            let content = &laid_out.children()[0];
-            let [heading, photograph, ..] = content.children() else {
-                panic!("a heading and a photograph");
-            };
-            let note = heading.children()[2].bounds();
-            let end = content.bounds().x + heading.bounds().x + note.x + note.width;
-            (heading.size().height, photograph.bounds(), note.width, end)
+    /// The heading of the active candidate `width` wide: its height, the place of
+    /// the photograph beneath, and the widths of the label, the chip and the note.
+    fn heading(item: &Item, lost: Option<Lost>, width: f32) -> (f32, Rectangle, [f32; 3]) {
+        let pane = image_pane(None, true, "Candidate", item, true, lost, None);
+        let laid_out = headless::lay_out(&headless::renderer(), pane, Size::new(width, 400.0));
+        let [heading, photograph, ..] = laid_out.children()[0].children() else {
+            panic!("a heading and a photograph");
         };
-        let clean = layout(None);
-        assert_eq!(clean.2, 0.0);
-        let noted = layout(Some(Lost::NotFound));
-        assert_eq!((noted.0, noted.1), (clean.0, clean.1));
-        assert!(noted.2 > 100.0, "the note shows");
-        assert!(noted.3 <= 430.0, "the note ends at {}", noted.3);
+        let mut line = heading;
+        while let [only] = line.children() {
+            line = only;
+        }
+        let [label, chip, note] = line.children() else {
+            panic!("a label, a chip and a note");
+        };
+        let widths = [label, chip, note].map(|part| part.size().width);
+        (heading.size().height, photograph.bounds(), widths)
+    }
+
+    /// Side by side in the smallest window, each pane is 438 wide.
+    #[test]
+    fn a_note_shows_whole_in_a_narrow_pane_beside_any_name() {
+        let mut long = item(-1, true);
+        long.path
+            .set_file_name("20260704_wedding_second-shooter_DSC_0001.NEF");
+        for item in [item(0, false), long] {
+            for lost in [Lost::NoFace, Lost::NotFound, Lost::DetectionFailed] {
+                let clean = heading(&item, None, 438.0);
+                let noted = heading(&item, Some(lost), 438.0);
+                assert_eq!((noted.0, noted.1), (clean.0, clean.1));
+                assert_eq!(clean.2[2], 0.0);
+                let [.., whole] = heading(&item, Some(lost), 1600.0).2;
+                let [label, chip, note] = noted.2;
+                assert_eq!(note, whole, "{lost:?} is cut off");
+                assert!(
+                    label <= LABEL_WIDTH && note <= note_width(Some(lost)),
+                    "{lost:?}"
+                );
+                assert!(chip > 100.0, "a name of {chip}");
+            }
+        }
     }
 }

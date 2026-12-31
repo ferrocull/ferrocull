@@ -59,7 +59,7 @@ pub(crate) fn top_bar(
         .width(Fill),
         piece(
             Pane::PreviewName,
-            status::chip(item, is_tagged, tokens().ink)
+            status::Chip::new(item, is_tagged, tokens().ink).whole()
         ),
         container(piece(
             Pane::PreviewClose,
