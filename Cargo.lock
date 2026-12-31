@@ -1157,6 +1157,8 @@ name = "ferrocull"
 version = "0.1.0"
 dependencies = [
  "ferrocull-ui",
+ "libc",
+ "tracing",
  "tracing-subscriber",
 ]
 

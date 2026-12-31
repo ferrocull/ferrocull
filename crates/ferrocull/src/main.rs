@@ -1,5 +1,21 @@
 //! Ferrocull binary entry point: installs tracing and starts the UI.
 
+/// Have glibc give the memory of every large buffer back when it is freed.
+///
+/// It raises the size from which it does so each time such a buffer is freed, up to
+/// 32 MB. From then on each thread keeps the pictures it decoded: checking the
+/// sharpness of 286 photos left 1.8 GB in use, and under 200 MB with a fixed size.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[expect(unsafe_code, reason = "glibc has no other way to set it from inside")]
+fn return_freed_memory() {
+    const LARGE: libc::c_int = 1024 * 1024;
+    // SAFETY: `mallopt` takes two integers and holds the locks of the allocator.
+    let is_set = unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE) } == 1;
+    if !is_set {
+        tracing::warn!("the allocator keeps large buffers after they are freed");
+    }
+}
+
 fn main() -> ferrocull_ui::Result {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -7,6 +23,9 @@ fn main() -> ferrocull_ui::Result {
                 .add_directive("ferrocull=debug".parse().expect("valid directive")),
         )
         .init();
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    return_freed_memory();
 
     ferrocull_ui::run()
 }
