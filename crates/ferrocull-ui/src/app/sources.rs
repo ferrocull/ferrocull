@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use ferrocull_core::{
+    FileCategory,
     media::{CaptureSettings, CaptureTime, Item},
     xmp::Metadata,
 };
 use ferrocull_devices::{
-    Filesystem, MountOptions, ScanError, ScannedFile, Source, StorageDevice, UnmountOptions, mount,
-    scan_directory, scan_storage, unmount,
+    Filesystem, MountOptions, ScanError, ScannedFile, Source, StorageDevice, mount, scan_directory,
+    scan_storage,
 };
 use iced::Task;
 
@@ -43,18 +44,10 @@ pub(super) fn update(state: &mut Ferrocull, msg: sources::Message) -> Task<Messa
             );
         }
         sources::Message::UnmountStorage(device_path) => {
-            let Some(device) = find_storage_device(&state.sources, &device_path) else {
-                return Task::none();
-            };
-
-            return Task::perform(
-                async move {
-                    unmount(&device, &UnmountOptions::default())
-                        .await
-                        .map_err(|e| e.to_string())
-                },
-                move |r| Message::UnmountResult(device_path, r),
-            );
+            let device = find_storage_device(&state.sources, &device_path);
+            if let Some(mount_point) = device.as_ref().and_then(StorageDevice::mount_point) {
+                state.request_unmount(device_path, mount_point.to_owned());
+            }
         }
         sources::Message::AddDirectoryClicked => {
             return pick_folder(|opt| {
@@ -72,7 +65,7 @@ pub(super) fn update(state: &mut Ferrocull, msg: sources::Message) -> Task<Messa
     Task::none()
 }
 
-fn find_storage_device(sources: &[Source], device_path: &Path) -> Option<StorageDevice> {
+pub(super) fn find_storage_device(sources: &[Source], device_path: &Path) -> Option<StorageDevice> {
     sources.iter().find_map(|s| match s {
         Source::Storage(d) if d.device_path == device_path => Some(d.clone()),
         _ => None,
@@ -180,6 +173,7 @@ impl Ferrocull {
     }
 
     pub(super) fn handle_unmount_result(&mut self, device_path: &Path, result: Result<(), String>) {
+        self.end_unmount(device_path);
         match result {
             Ok(()) => {
                 self.status_message = None;
@@ -236,13 +230,15 @@ impl Ferrocull {
 
     /// Handle EXIF loaded: create `Item` with `capture_time` already set.
     /// O(log n) insertion via `BTreeMap` `sorted_view` if item passes current filters.
+    ///
+    /// Returns the index of a photo whose sharpness is to be found out.
     pub(super) fn handle_exif_loaded(
         &mut self,
         scanned: ScannedFile,
         capture_time: CaptureTime,
         capture_settings: CaptureSettings,
         xmp_metadata: Option<&Metadata>,
-    ) {
+    ) -> Option<usize> {
         let jpeg_pair = scanned
             .paired
             .iter()
@@ -256,8 +252,8 @@ impl Ferrocull {
             })
             .cloned();
         let path = scanned.path;
-        if self.media.index_of(&path).is_some() {
-            return;
+        if let Some(idx) = self.media.index_of(&path) {
+            return self.is_worth_another_check(idx).then_some(idx);
         }
 
         // The fingerprint keying the stored culling state is derived from the
@@ -289,11 +285,7 @@ impl Ferrocull {
         // card that now shows that photo, and one that leaves nothing showing
         // it drops it, the way a filter does.
         let idx = self.media.insert(item, &self.config.params());
-        if let Some(focused) = self.focused_index
-            && !self.media.is_visible(focused)
-        {
-            self.focused_index = self.media.shown_stand_in(focused);
-        }
+        self.keep_focus_on_shown_photo();
         let tagged = self
             .arrivals_window
             .tag_for_arrival(culling.tagged, is_ingested);
@@ -305,6 +297,15 @@ impl Ferrocull {
         if tagged != culling.tagged {
             self.metadata
                 .set_tagged(std::slice::from_ref(&fingerprint), tagged);
+        }
+        (self.media.item(idx).media_type != FileCategory::Video).then_some(idx)
+    }
+
+    pub(super) fn keep_focus_on_shown_photo(&mut self) {
+        if let Some(focused) = self.focused_index
+            && !self.media.is_visible(focused)
+        {
+            self.focused_index = self.media.shown_stand_in(focused);
         }
     }
 }

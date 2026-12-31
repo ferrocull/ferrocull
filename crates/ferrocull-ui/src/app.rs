@@ -8,6 +8,7 @@ mod keys;
 mod preview;
 mod profile;
 mod settings;
+mod sharpness;
 mod shortcuts;
 mod sources;
 mod window;
@@ -23,7 +24,7 @@ use std::{
 use ferrocull_core::{
     AppSettings, ColorLabel, FileCategory, Hook, IngestConfig, JobCodeHistory, NamedProfile,
     Preferences, ViewPrefs,
-    cache::{PreviewCache, ThumbnailCache, default_cache_root},
+    cache::{PreviewCache, SharpnessCache, ThumbnailCache, default_cache_root},
     media::{DateSelection, FilterMode},
     metadata_store,
     persistence::{MediaDatabase, PanelWidths},
@@ -358,6 +359,8 @@ struct Ferrocull {
     /// Shared on-disk cache of extracted full-screen preview JPEGs, opened once
     /// at startup. Distinct from `preview_cache` (in-memory GPU allocations).
     preview_disk_cache: Arc<PreviewCache>,
+    /// Sharpness measured in earlier checks, opened once at startup.
+    sharpness_cache: Arc<SharpnessCache>,
     loaded_thumbs: HashMap<PathBuf, iced::widget::image::Handle>,
     /// Item indices whose thumbnails are currently in the load window (viewport
     /// plus overscan). Drives which thumbnails load and which are evicted as the
@@ -391,6 +394,7 @@ struct Ferrocull {
     /// Monotonic generation to discard stale async preview loads.
     preview_generation: u64,
     faces: faces::Visit,
+    sharpness: sharpness::Queue,
     view_mode: ViewMode,
     /// Current date for "Today"/"Yesterday" headers. Updated on each message.
     today: jiff::civil::Date,
@@ -505,6 +509,10 @@ impl Ferrocull {
             PreviewCache::open_in_root(&cache_root)
                 .unwrap_or_else(|e| panic!("cannot open preview cache: {e}")),
         );
+        let sharpness_cache = Arc::new(
+            SharpnessCache::open_in_root(&cache_root)
+                .unwrap_or_else(|e| panic!("cannot open sharpness cache: {e}")),
+        );
 
         Self {
             media: MediaView::new(),
@@ -544,6 +552,7 @@ impl Ferrocull {
             expanded_months: BTreeSet::new(),
             thumbnail_cache,
             preview_disk_cache,
+            sharpness_cache,
             loaded_thumbs: HashMap::new(),
             thumb_window: HashSet::new(),
             thumb_generation_dirty: false,
@@ -564,6 +573,7 @@ impl Ferrocull {
             preview_loading: HashMap::new(),
             preview_generation: 0,
             faces: faces::Visit::default(),
+            sharpness: sharpness::Queue::default(),
             view_mode: ViewMode::Grid,
             today: jiff::ZonedDateTime::now().date(),
             window_scale: 1.0,
@@ -998,7 +1008,8 @@ fn update(state: &mut Ferrocull, message: Message) -> Task<Message> {
     // after the state has settled. It is a cheap no-op when nothing relevant
     // changed (no cells entered or left the window).
     let sync = state.reconcile_thumbnail_window();
-    Task::batch([task, sync])
+    let check = state.check_sharpness();
+    Task::batch([task, sync, check])
 }
 
 #[expect(
@@ -1075,6 +1086,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
         }
 
         Message::ScanBatch(events) => {
+            let mut arrived = Vec::new();
             for event in events {
                 match event {
                     ScanEvent::ExifLoaded {
@@ -1083,12 +1095,12 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                         capture_settings,
                         xmp,
                     } => {
-                        state.handle_exif_loaded(
+                        arrived.extend(state.handle_exif_loaded(
                             *file,
                             capture_time,
                             *capture_settings,
                             xmp.as_ref(),
-                        );
+                        ));
                     }
                     ScanEvent::ThumbnailCached(path, result) => {
                         if let Err(error) = result {
@@ -1101,7 +1113,7 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
                     }
                 }
             }
-            Task::none()
+            state.take_arrivals_for_sharpness(arrived)
         }
         Message::ScanComplete(files) => state.handle_scan_complete(files),
         Message::ThumbnailsComplete => {
@@ -1209,6 +1221,14 @@ fn dispatch(state: &mut Ferrocull, message: Message) -> Task<Message> {
             state.window_size = size;
             // The toolbar may no longer have the button this opened from.
             state.popover = None;
+            Task::none()
+        }
+        Message::KeptSharpness(kept) => {
+            state.handle_kept_sharpness(kept);
+            Task::none()
+        }
+        Message::SharpnessMeasured(idx, result) => {
+            state.handle_sharpness_measured(idx, result);
             Task::none()
         }
         Message::HooksComplete | Message::Frame | Message::Noop => Task::none(),

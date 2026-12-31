@@ -24,6 +24,8 @@ use ferrocull_core::{
 };
 use jiff::Timestamp;
 
+use crate::sharpness::{Check, SharpnessIndex};
+
 /// The user-chosen filter/sort/grouping configuration that defines what the
 /// view shows, borrowed from the owning application state.
 ///
@@ -147,6 +149,8 @@ pub(crate) struct MediaView {
     /// Live count of rejected items (`rating == -1`), maintained alongside
     /// [`Self::rated_count`].
     rejected_count: usize,
+    /// What the sharpness check found, for every item.
+    checks: SharpnessIndex,
     /// Monotonic counter for grid render-cache invalidation.
     version: u64,
 }
@@ -569,8 +573,6 @@ impl MediaView {
         mutate: impl FnOnce(&mut Item),
     ) {
         let capture_time = self.items[idx].capture_time;
-        let was_passing = self.burst_order.contains(&(capture_time, idx));
-        let was_shown = self.is_visible(idx);
         let prev_rating = self.items[idx].rating;
 
         mutate(&mut self.items[idx]);
@@ -579,8 +581,17 @@ impl MediaView {
             "mutate_item must not change capture_time"
         );
         self.apply_rating_delta(prev_rating, self.items[idx].rating);
-        self.version += 1;
+        self.refilter(idx, params);
+    }
 
+    /// Bring the view in line with a change of what the filters and the sort order
+    /// see of `idx`.
+    fn refilter(&mut self, idx: usize, params: &ViewParams) {
+        self.version += 1;
+        let was_passing = self
+            .burst_order
+            .contains(&(self.items[idx].capture_time, idx));
+        let was_shown = self.is_visible(idx);
         let now_passing = passes(&self.items[idx], params, &self.hidden_jpeg_paths);
         if was_passing == now_passing {
             // Membership and `capture_time` unchanged → bursts untouched; only
@@ -592,6 +603,40 @@ impl MediaView {
             self.admit(idx, params);
         } else {
             self.retract(idx, params);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn checks(&self) -> &SharpnessIndex {
+        &self.checks
+    }
+
+    /// Record how far the sharpness check of `idx` is, and show what follows for it
+    /// and its burst.
+    ///
+    /// Focus is not touched here, as in [`Self::insert`].
+    pub(crate) fn record_check(&mut self, idx: usize, check: Check, params: &ViewParams) {
+        let changed = self.checks.record(idx, check);
+        self.show_verdicts(&changed, params);
+    }
+
+    /// Form the bursts that the sharpness check compares, after items were added.
+    ///
+    /// They are not those of the grid, which hold only what passes the filters.
+    pub(crate) fn regroup_for_sharpness(&mut self, params: &ViewParams) {
+        let changed = self
+            .checks
+            .regroup(&self.items, |path| self.item_index.get(path).copied());
+        self.show_verdicts(&changed, params);
+    }
+
+    fn show_verdicts(&mut self, changed: &[usize], params: &ViewParams) {
+        for &idx in changed {
+            self.refilter(idx, params);
+            let jpeg = self.items[idx].jpeg_pair.as_ref();
+            if let Some(jpeg) = jpeg.and_then(|path| self.index_of(path)) {
+                self.refilter(jpeg, params);
+            }
         }
     }
 
@@ -618,6 +663,7 @@ impl MediaView {
         let (rated, rejected) = rating_class(item.rating);
         self.rated_count += usize::from(rated);
         self.rejected_count += usize::from(rejected);
+        self.checks.push(&item);
         self.items.push(item);
         self.item_index.insert(path, idx);
         self.version += 1;

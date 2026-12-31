@@ -1,0 +1,549 @@
+//! Checks the sharpness of the loaded photos in the background.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use ferrocull_core::{
+    FileCategory,
+    cache::{PreviewCache, SharpnessCache, cache_key_from_disk},
+    sharpness::{self, Measurement},
+    thumbnail::extract_largest_preview,
+};
+use ferrocull_devices::{UnmountOptions, unmount};
+use iced::Task;
+
+use super::{Ferrocull, ViewMode, sources::find_storage_device};
+use crate::{messages::Message, sharpness::Check};
+
+/// Photos measured at the same time. Each one decodes a preview and looks for
+/// faces in it, which itself takes several threads.
+const MAX_MEASURED: usize = 4;
+
+#[derive(Default)]
+pub(super) struct Queue {
+    /// Photos being measured now.
+    running: HashSet<usize>,
+    /// Sources to unmount, by the path of their device.
+    unmounting: HashMap<PathBuf, Unmount>,
+}
+
+struct Unmount {
+    mount_point: PathBuf,
+    /// False while photos are read from it, which would make it fail.
+    is_sent: bool,
+}
+
+impl Unmount {
+    fn holds(&self, path: &Path) -> bool {
+        path.starts_with(&self.mount_point)
+    }
+}
+
+impl Ferrocull {
+    /// Start what the check can do now. Every message may be the one that makes room
+    /// for more, so this runs after each.
+    pub(super) fn check_sharpness(&mut self) -> Task<Message> {
+        let unmounts = self.unmount_unread_sources();
+        let mut measurements = Vec::new();
+        while let Some(idx) = self.next_to_measure() {
+            self.sharpness.running.insert(idx);
+            measurements.push(self.measure(idx));
+        }
+        Task::batch([unmounts, Task::batch(measurements)])
+    }
+
+    /// Take in the photos that a scan brought, and look for what an earlier check
+    /// kept of them. That reads nothing from their files, so it waits for nothing.
+    pub(super) fn take_arrivals_for_sharpness(&mut self, photos: Vec<usize>) -> Task<Message> {
+        if photos.is_empty() {
+            return Task::none();
+        }
+        self.media.regroup_for_sharpness(&self.config.params());
+        self.keep_focus_on_shown_photo();
+        let paths: Vec<(usize, PathBuf)> = photos
+            .into_iter()
+            .map(|idx| (idx, self.media.item(idx).path.clone()))
+            .collect();
+        let cache = Arc::clone(&self.sharpness_cache);
+        let missing = paths.iter().map(|&(idx, _)| (idx, None)).collect();
+        blocking(
+            move || {
+                paths
+                    .into_iter()
+                    .map(|(idx, path)| (idx, load_kept(&cache, &path)))
+                    .collect()
+            },
+            |result| Message::KeptSharpness(result.unwrap_or(missing)),
+        )
+    }
+
+    pub(super) fn handle_kept_sharpness(&mut self, kept: Vec<(usize, Option<Measurement>)>) {
+        for (idx, measurement) in kept {
+            self.record_check(idx, measurement.map_or(Check::Missing, Check::Measured));
+        }
+    }
+
+    pub(super) fn handle_sharpness_measured(
+        &mut self,
+        idx: usize,
+        result: Result<Measurement, String>,
+    ) {
+        self.sharpness.running.remove(&idx);
+        let check = match result {
+            Ok(measurement) => Check::Measured(measurement),
+            Err(error) => {
+                let path = self.media.item(idx).path.display();
+                tracing::warn!(%path, "sharpness not measured: {error}");
+                Check::Unreadable
+            }
+        };
+        self.record_check(idx, check);
+    }
+
+    /// Whether a photo that a scan found again is to be checked again, because it
+    /// could not be read before.
+    pub(super) fn is_worth_another_check(&self, idx: usize) -> bool {
+        *self.media.checks().check(idx) == Check::Unreadable
+            && self.media.item(idx).media_type != FileCategory::Video
+    }
+
+    /// The cursor stays on the photo that the photographer looks at, as when a scan
+    /// brings one that hides it.
+    fn record_check(&mut self, idx: usize, check: Check) {
+        self.media.record_check(idx, check, &self.config.params());
+        self.keep_focus_on_shown_photo();
+    }
+
+    /// Unmount a source once no photo is being read from it.
+    pub(super) fn request_unmount(&mut self, device_path: PathBuf, mount_point: PathBuf) {
+        self.sharpness
+            .unmounting
+            .entry(device_path)
+            .or_insert(Unmount {
+                mount_point,
+                is_sent: false,
+            });
+    }
+
+    pub(super) fn end_unmount(&mut self, device_path: &Path) {
+        self.sharpness.unmounting.remove(device_path);
+    }
+
+    fn unmount_unread_sources(&mut self) -> Task<Message> {
+        let mut unmounts = Vec::new();
+        let Queue {
+            running,
+            unmounting,
+        } = &mut self.sharpness;
+        unmounting.retain(|device_path, waiting| {
+            let is_read = running
+                .iter()
+                .any(|&idx| waiting.holds(&self.media.item(idx).path));
+            if waiting.is_sent || is_read {
+                return true;
+            }
+            let Some(device) = find_storage_device(&self.sources, device_path) else {
+                // It was pulled out while the unmount waited.
+                return false;
+            };
+            waiting.is_sent = true;
+            let device_path = device_path.clone();
+            unmounts.push(Task::perform(
+                async move {
+                    unmount(&device, &UnmountOptions::default())
+                        .await
+                        .map_err(|e| e.to_string())
+                },
+                move |result| Message::UnmountResult(device_path, result),
+            ));
+            true
+        });
+        Task::batch(unmounts)
+    }
+
+    /// The photo to measure now, if there is one and room for it.
+    ///
+    /// The photos in Preview or Compare come first, then those on screen, then the
+    /// rest in display order, and at last what the filters hide. Each one brings
+    /// along those of its burst, which its marks depend on, and those that a card
+    /// stands for.
+    fn next_to_measure(&self) -> Option<usize> {
+        if self.sharpness.running.len() >= MAX_MEASURED || self.has_more_urgent_work() {
+            return None;
+        }
+        let checks = self.media.checks();
+        let viewed = match &self.view_mode {
+            ViewMode::Grid => [None, None],
+            ViewMode::Preview(preview) => [Some(preview.index), None],
+            ViewMode::Compare(compare) => {
+                [Some(compare.select_index), Some(compare.candidate_index)]
+            }
+        };
+        let displayed = || {
+            let ascending = self.media.sorted_view().values();
+            let descending = self.media.sorted_view().values().rev();
+            let is_ascending = self.config.view.ascending;
+            ascending
+                .filter(move |_| is_ascending)
+                .chain(descending.filter(move |_| !is_ascending))
+                .copied()
+        };
+        let behind = |idx| {
+            let grouped = self.config.view.group_bursts;
+            let members = self.media.collapsed_burst_members(idx, grouped);
+            members.map_or_else(|| vec![idx], <[usize]>::to_vec)
+        };
+        viewed
+            .into_iter()
+            .flatten()
+            .chain(displayed().filter(|idx| self.thumb_window.contains(idx)))
+            .chain(displayed())
+            .flat_map(behind)
+            .chain(0..self.media.len())
+            .flat_map(|idx| checks.deciding_on(idx))
+            .find(|&idx| self.can_measure(idx))
+    }
+
+    fn can_measure(&self, idx: usize) -> bool {
+        *self.media.checks().check(idx) == Check::Missing
+            && self.media.checks().is_unfinished(idx)
+            && !self.sharpness.running.contains(&idx)
+            && self.is_loaded(idx)
+            && !self
+                .sharpness
+                .unmounting
+                .values()
+                .any(|unmount| unmount.holds(&self.media.item(idx).path))
+    }
+
+    /// Whether the photo belongs to a source that is on now. The files of the others
+    /// may be gone.
+    fn is_loaded(&self, idx: usize) -> bool {
+        let path = &self.media.item(idx).path;
+        let mut sources = self.config.selected_sources.iter();
+        sources.any(|source| path.starts_with(source))
+    }
+
+    /// Reading a card and decoding photos would slow these down.
+    fn has_more_urgent_work(&self) -> bool {
+        self.ingest_progress.is_some() || self.scan_in_flight() || !self.preview_loading.is_empty()
+    }
+
+    fn measure(&self, idx: usize) -> Task<Message> {
+        let path = self.media.item(idx).path.clone();
+        let previews = Arc::clone(&self.preview_disk_cache);
+        let cache = Arc::clone(&self.sharpness_cache);
+        blocking(
+            move || measure_photo(&previews, &cache, &path),
+            move |result| {
+                Message::SharpnessMeasured(idx, result.unwrap_or_else(|e| Err(e.to_string())))
+            },
+        )
+    }
+}
+
+fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    message: impl FnOnce(Result<T, tokio::task::JoinError>) -> Message + Send + 'static,
+) -> Task<Message> {
+    Task::perform(
+        async move { tokio::task::spawn_blocking(work).await },
+        message,
+    )
+}
+
+/// None as well when the file or what was kept of it cannot be read: measuring it
+/// tells what is wrong.
+fn load_kept(cache: &SharpnessCache, path: &Path) -> Option<Measurement> {
+    let key = cache_key_from_disk(path).ok()?;
+    cache.load(&key).unwrap_or_else(|e| {
+        tracing::warn!(path = %path.display(), "sharpness cache read failed: {e}");
+        None
+    })
+}
+
+/// Measure a photo in the preview that was kept of it, or in its file. That preview
+/// is not kept, since one of every photo of a card would fill the disk.
+fn measure_photo(
+    previews: &PreviewCache,
+    cache: &SharpnessCache,
+    path: &Path,
+) -> Result<Measurement, String> {
+    let key = cache_key_from_disk(path).map_err(|e| e.to_string())?;
+    let kept = previews.load(&key).unwrap_or_else(|e| {
+        tracing::warn!(path = %path.display(), "preview cache read failed: {e}");
+        None
+    });
+    let preview = match kept {
+        Some(preview) => preview,
+        None => extract_largest_preview(path).map_err(|e| e.to_string())?,
+    };
+    let measurement = sharpness::measure(&preview).map_err(|e| e.to_string())?;
+    if let Err(e) = cache.put(&key, &measurement) {
+        tracing::warn!(path = %path.display(), "sharpness cache write failed: {e}");
+    }
+    Ok(measurement)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use ferrocull_core::{
+        cache::{PreviewCache, SharpnessCache},
+        faces::PhotoSize,
+        sharpness::{Measurement, Reading},
+    };
+    use ferrocull_devices::{Filesystem, Source, StorageDevice};
+
+    use super::{
+        super::{
+            Ferrocull, IngestProgress,
+            tests::{app, arrive},
+            update,
+        },
+        MAX_MEASURED, load_kept, measure_photo,
+    };
+    use crate::{
+        messages::{Message, grid, preview, sources},
+        sharpness::Check,
+    };
+
+    fn measured(detail: f32, contrast: f32) -> Measurement {
+        Measurement {
+            photo: Some(Reading { detail, contrast }),
+            faces: Vec::new(),
+            photo_size: PhotoSize {
+                width: 6000,
+                height: 4000,
+            },
+        }
+    }
+
+    /// Add photos taken moments after `of`, under these names.
+    fn add_burst(state: &mut Ferrocull, of: usize, names: &[&str]) {
+        for name in names {
+            let mut item = state.media.item(of).clone();
+            item.path.set_file_name(name);
+            state.media.insert(item, &state.config.params());
+        }
+        state.media.regroup_for_sharpness(&state.config.params());
+    }
+
+    /// Say of every photo that nothing was kept of it.
+    fn find_nothing_kept(state: &mut Ferrocull) {
+        for idx in 0..state.media.len() {
+            state.record_check(idx, Check::Missing);
+        }
+    }
+
+    /// The photos in the order in which they are measured, one after the other.
+    fn order(state: &mut Ferrocull) -> Vec<usize> {
+        let mut order = Vec::new();
+        while let Some(idx) = state.next_to_measure() {
+            state.record_check(idx, Check::Unreadable);
+            order.push(idx);
+        }
+        order
+    }
+
+    #[test]
+    fn photos_on_screen_come_first_and_hidden_ones_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        add_burst(&mut state, 0, &["z"]);
+        state.media.mutate_item(0, &state.config.params(), |item| {
+            item.rating = 5;
+        });
+        state.config.selected_ratings.insert(0);
+        state.rebuild_view();
+        find_nothing_kept(&mut state);
+        state.thumb_window = [2].into();
+        assert_eq!(order(&mut state), [2, 3, 1, 0]);
+    }
+
+    #[test]
+    fn a_photo_brings_its_burst() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        add_burst(&mut state, 2, &["d", "e"]);
+        find_nothing_kept(&mut state);
+        // The burst is collapsed, so that only the first photo of it is a card.
+        state.thumb_window = [2].into();
+        assert_eq!(order(&mut state), [2, 3, 4, 0, 1]);
+    }
+
+    #[tokio::test]
+    async fn the_photo_in_preview_and_its_burst_go_before_what_is_on_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        add_burst(&mut state, 2, &["d", "e"]);
+        state.config.view.expand_bursts = true;
+        state.rebuild_view();
+        drop(update(
+            &mut state,
+            Message::Grid(grid::Message::OpenPreview(3)),
+        ));
+        state.preview_loading.clear();
+        find_nothing_kept(&mut state);
+        assert_eq!(order(&mut state), [3, 2, 4, 0, 1]);
+    }
+
+    #[tokio::test]
+    async fn no_more_than_the_limit_are_measured_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        add_burst(&mut state, 0, &["d", "e", "f", "g"]);
+        find_nothing_kept(&mut state);
+        drop(update(&mut state, Message::Noop));
+        assert_eq!(state.sharpness.running.len(), MAX_MEASURED);
+
+        // One that cannot be read makes room as well.
+        let ended = *state.sharpness.running.iter().next().unwrap();
+        let failure = Message::SharpnessMeasured(ended, Err("unreadable".to_owned()));
+        drop(update(&mut state, failure));
+        assert_eq!(state.sharpness.running.len(), MAX_MEASURED);
+        assert!(!state.sharpness.running.contains(&ended));
+    }
+
+    /// Each one ends by a message that says nothing of the check, which must go on.
+    #[tokio::test]
+    async fn nothing_starts_during_more_urgent_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        find_nothing_kept(&mut state);
+
+        state.thumbnail_jobs_in_flight = 1;
+        drop(update(&mut state, Message::Noop));
+        assert!(state.sharpness.running.is_empty(), "with a scan");
+
+        state.ingest_progress = Some(IngestProgress {
+            total_files: 1,
+            files_completed: 0,
+            total_bytes: 1,
+            bytes_copied: 0,
+            backups: 0,
+        });
+        drop(update(&mut state, Message::ThumbnailsComplete));
+        assert!(state.sharpness.running.is_empty(), "with an ingest");
+
+        drop(update(
+            &mut state,
+            Message::Grid(grid::Message::OpenPreview(0)),
+        ));
+        let ingested = Message::IngestComplete(
+            crate::messages::IngestResult {
+                successes: Vec::new(),
+                failures: Vec::new(),
+            },
+            crate::messages::PostIngest::default(),
+        );
+        drop(update(&mut state, ingested));
+        assert!(state.sharpness.running.is_empty(), "with a preview loading");
+
+        let generation = state.preview_generation;
+        let loading: Vec<PathBuf> = state.preview_loading.keys().cloned().collect();
+        for path in loading {
+            let failure = Message::PreviewLoaded(generation, path, Err("unreadable".to_owned()));
+            drop(update(&mut state, failure));
+        }
+        assert_eq!(state.sharpness.running.len(), 3, "once all have ended");
+        drop(update(
+            &mut state,
+            Message::Preview(preview::Message::Close),
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unmount_waits_for_the_photos_being_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        let device_path = PathBuf::from("/dev/card");
+        state.sources = vec![Source::Storage(StorageDevice {
+            name: "Card".to_owned(),
+            filesystem: Filesystem::Mounted(PathBuf::from("/src")),
+            device_path: device_path.clone(),
+            total_bytes: None,
+            used_bytes: None,
+            #[cfg(target_os = "linux")]
+            object_path: String::new(),
+        })];
+        state.record_check(0, Check::Missing);
+        drop(update(&mut state, Message::Noop));
+        assert!(state.sharpness.running.contains(&0));
+        let is_sent = |app: &Ferrocull| app.sharpness.unmounting[&device_path].is_sent;
+
+        let request = sources::Message::UnmountStorage(device_path.clone());
+        drop(update(&mut state, Message::Sources(request)));
+        assert!(!is_sent(&state));
+
+        state.record_check(1, Check::Missing);
+        let result = Message::SharpnessMeasured(0, Ok(measured(0.9, 0.5)));
+        drop(update(&mut state, result));
+        assert!(is_sent(&state));
+        assert!(
+            state.sharpness.running.is_empty(),
+            "a new check on the card"
+        );
+
+        let failure = Message::UnmountResult(device_path, Err("busy".to_owned()));
+        drop(update(&mut state, failure));
+        assert!(state.sharpness.running.contains(&1), "the check goes on");
+    }
+
+    #[tokio::test]
+    async fn an_unmounted_card_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        find_nothing_kept(&mut state);
+        state.config.selected_sources.clear();
+        drop(update(&mut state, Message::Noop));
+        assert!(state.sharpness.running.is_empty());
+    }
+
+    /// The thumbnails of a card opened again may still be loading.
+    #[tokio::test]
+    async fn a_kept_measurement_shows_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.thumbnail_jobs_in_flight = 1;
+        let mut photo = state.media.item(0).clone();
+        photo.path = PathBuf::from("/src/d");
+        arrive(&mut state, photo, None);
+        let kept = vec![(3, Some(measured(0.1, 0.5)))];
+        drop(update(&mut state, Message::KeptSharpness(kept)));
+        assert!(state.media.checks().verdict(3).is_blurred);
+
+        drop(update(&mut state, Message::ThumbnailsComplete));
+        assert!(state.sharpness.running.is_empty(), "nothing is read again");
+    }
+
+    #[tokio::test]
+    async fn a_photo_that_was_unreadable_is_checked_again_after_a_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = app(&dir);
+        state.record_check(0, Check::Unreadable);
+        state.record_check(1, Check::Measured(measured(0.9, 0.5)));
+        assert!(state.is_worth_another_check(0));
+        assert!(!state.is_worth_another_check(1));
+    }
+
+    #[test]
+    fn a_photo_is_read_once_and_its_preview_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let previews = PreviewCache::open_in_root(dir.path()).unwrap();
+        let cache = SharpnessCache::open_in_root(dir.path()).unwrap();
+        let path = dir.path().join("photo.jpg");
+        assert_eq!(load_kept(&cache, &path), None, "no such file");
+        image::RgbImage::new(64, 64).save(&path).unwrap();
+        assert_eq!(load_kept(&cache, &path), None);
+
+        let measurement = measure_photo(&previews, &cache, &path).unwrap();
+        assert_eq!(load_kept(&cache, &path), Some(measurement));
+        let kept = |name: &str| std::fs::read_dir(dir.path().join(name)).unwrap().count();
+        assert_eq!((kept("previews"), kept("sharpness")), (0, 1));
+    }
+}

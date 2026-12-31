@@ -309,6 +309,7 @@ use ferrocull_core::{
     Hook,
     faces::Faces,
     media::{CaptureSettings, CaptureTime},
+    sharpness::Measurement,
     xmp::Metadata,
 };
 use ferrocull_devices::ScannedFile;
@@ -454,6 +455,10 @@ pub(crate) enum Message {
     /// The faces of a photo, or why they could not be searched for, with the
     /// number of the visit to the preview that asked.
     FacesDetected(u64, PathBuf, Result<Faces, String>),
+    /// For each of these photos, the sharpness measured when it was checked before.
+    KeptSharpness(Vec<(usize, Option<Measurement>)>),
+    /// The sharpness of a photo, or why it could not be measured.
+    SharpnessMeasured(usize, Result<Measurement, String>),
     HooksComplete,
     SourcesRefreshed(Result<Vec<ferrocull_devices::StorageDevice>, ferrocull_devices::ScanError>),
     MountResult(PathBuf, Result<PathBuf, String>),

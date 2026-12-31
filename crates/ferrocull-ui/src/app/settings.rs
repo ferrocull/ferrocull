@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use ferrocull_core::cache::{self, PreviewCache, ThumbnailCache};
+use ferrocull_core::cache::{self, PreviewCache, SharpnessCache, ThumbnailCache};
 use ferrocull_devices::ScannedFile;
 use iced::Task;
 
@@ -160,8 +160,12 @@ fn handle_cache_moved(
     let preview = PreviewCache::open_in_root(&new_root)
         .unwrap_or_else(|e| panic!("reopen preview cache at {}: {e}", new_root.display()));
 
+    let sharpness = SharpnessCache::open_in_root(&new_root)
+        .unwrap_or_else(|e| panic!("reopen sharpness cache at {}: {e}", new_root.display()));
+
     state.thumbnail_cache = Arc::new(thumbnail);
     state.preview_disk_cache = Arc::new(preview);
+    state.sharpness_cache = Arc::new(sharpness);
     state.cache_dir = Some(new_root);
     state.persist_settings();
     if let Some(s) = state.settings_mut() {
