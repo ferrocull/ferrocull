@@ -673,6 +673,11 @@ impl MediaView {
     }
 
     fn show_verdicts(&mut self, changed: &[usize], params: &ViewParams) {
+        // Only this filter depends on verdicts. Refiltering for nothing would rebuild
+        // the date tree and the grid rows, which `version` stands for.
+        if !params.blurred_only {
+            return;
+        }
         for &idx in changed {
             self.refilter(idx, params);
             let jpeg = self.items[idx].jpeg_pair.as_ref();
@@ -1663,6 +1668,19 @@ mod tests {
         view.mutate_item(0, &params.view(), |item| item.rating = 5);
         let v3 = view.version();
         assert!(v3 > v2, "mutate_item must bump version");
+    }
+
+    #[test]
+    fn a_verdict_rebuilds_nothing_unless_the_filter_depends_on_it() {
+        for blurred_only in [false, true] {
+            let mut params = Params::new();
+            params.blurred_only = blurred_only;
+            let mut view = build_incremental(&[item_at("a.raw", 0, 0)], &params);
+            let before = view.version();
+            view.record_check(0, blurred(), &params.view());
+            assert_eq!(view.version() != before, blurred_only);
+            assert_eq!(view.blur_state(0, true), BlurState::All);
+        }
     }
 
     #[test]
